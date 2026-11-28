@@ -19,11 +19,14 @@ Replace the two logins with the handbook's list. `--jq` is `gh`'s own filter, so
 The body is valid only when all of these hold:
 
 1. Line 1 is `Shift record | slice <milestone> | written <timestamp>`. `<milestone>` is this shift's slice. `<timestamp>` is ISO 8601 with an explicit offset, such as `2026-11-29T14:20:00+01:00`.
-2. Three field lines follow, in this order, each exactly once:
+2. Four field lines follow, in this order, each exactly once:
+   - `Shift: <shift-id>`
    - `Active coordinator: <thread-id>`
    - `Side chat: <thread-id, or none>`
    - `Predecessor: <thread-id, or none>`
-3. Every thread id is a non-empty token with no spaces.
+3. Every thread id and the shift id is a non-empty token with no spaces.
+
+The **shift id** is the `written` timestamp of the shift's first record, the one Generation 1 posts. Every later record of that shift copies it unchanged, and a new shift gets a new id. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`), so an E1 from an older shift never matches this one.
 
 ## Unreadable records
 
@@ -41,7 +44,7 @@ Records are never edited. A stale record names a predecessor or a retired thread
 
 Right after `playbook-registry.sh takeover`, the successor runs these checks, in order:
 
-1. **Post the record.** Write a new record with `Active coordinator:` set to its own thread id, `Side chat:` set to the side chat's id (or `none`), and `Predecessor:` set to the retired thread id. This repairs any stale record.
+1. **Post the record.** Write a new record with `Shift:` copied unchanged from the predecessor's record, `Active coordinator:` set to its own thread id, `Side chat:` set to the side chat's id (or `none`), and `Predecessor:` set to the retired thread id. This repairs any stale record.
 2. **Read it back.** Run the lookup. It must validate and name the successor. If the newest trusted record names a different thread, stop and report it in the shift report, because the record is contested.
 3. **Check the heartbeat.** A heartbeat bound to the successor's own thread id must exist. The predecessor's heartbeat stops on its next run, because its record no longer names that thread, and the predecessor deletes it at retirement. If no heartbeat is bound to the successor, schedule one now (`heartbeat.md`).
 4. **Notify the side chat.** Queue `Relay target is now <successor-thread-id>; resolve it from the newest Shift record.` The side chat re-sends any unacknowledged answers when it runs (`decisions-chat.md`, Acknowledgement).

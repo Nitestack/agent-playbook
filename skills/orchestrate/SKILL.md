@@ -30,6 +30,7 @@ Run this startup in **every** context: Generation 1, each in-place renewal, and 
    A record that fails validation counts as unreadable. Never fall back to an older one. If no trusted record exists, post one with `gh issue comment <shift-issue>`:
    ```text
    Shift record | slice <milestone> | written <ISO 8601 with offset>
+   Shift: <shift id: this record's written time on Generation 1, copied unchanged after>
    Active coordinator: <this thread-id>
    Side chat: <side-chat thread-id, or none>
    Predecessor: <thread-id, or none>
