@@ -1133,6 +1133,290 @@ expect_deny "gate: a draining coordinator cannot remove a worktree path" "$COORD
 expect_allow "gate: a draining coordinator may remove a snapshot by path" "$COORD" \
   "$(bash_call 'playbook-registry.sh review remove --path /tmp/x')" "${drain_env_s[@]}"
 
+# ── Coordinator worktrees: two git worktree add shapes under the worktrees root ──
+# Only `git worktree add -b <branch> <path> origin/<default>` (a worker's worktree) and
+# `git worktree add --detach <path> <oid>` (a review worktree) pass. Each must be the
+# only command on its line, for an active coordinator, with <path> under
+# $PLAYBOOK_WORKTREES_ROOT, and <branch> must not be protected.
+wtroot=$tmp/worktrees
+mkdir -p "$wtroot"
+ln -s "$out" "$wtroot/escape-link"
+wcoords=$tmp/wt-coordinators.json
+cat >"$wcoords" <<'JSON'
+{
+  "wc-active": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0 },
+  "wc-drain": { "state": "draining", "draining": true, "handoff_marker": "M-WC" },
+  "wc-cand": { "state": "candidate", "draining": false, "predecessor": "wc-drain", "handoff_marker": "M-WC", "generation": 1, "started_at": "2020-01-01T00:00:00Z" },
+  "wc-retired": { "state": "retired", "draining": true, "successor": "wc-active" }
+}
+JSON
+WC_ACT=(PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-active PLAYBOOK_WORKTREES_ROOT="$wtroot")
+WC_DRAIN=(PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-drain PLAYBOOK_WORKTREES_ROOT="$wtroot")
+WC_CAND=(PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-cand PLAYBOOK_WORKTREES_ROOT="$wtroot")
+WC_RET=(PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-retired PLAYBOOK_WORKTREES_ROOT="$wtroot")
+oid40=$(printf 'a%.0s' $(seq 40))
+oid64=$(printf 'b%.0s' $(seq 64))
+
+for c in \
+  "git worktree add -b feature/a $wtroot/feature-a origin/main" \
+  "git worktree add -b feature/b $wtroot/feature-b origin/main 2>&1" \
+  "git worktree add --detach $wtroot/review-1 $oid40" \
+  "git worktree add --detach $wtroot/review-2 $oid64"; do
+  expect_allow "worktree: allowed: $c" "$COORD" "$(bash_call "$c")" "${WC_ACT[@]}"
+done
+expect_allow "worktree: the default root is the state directory" "$COORD" \
+  "$(bash_call "git worktree add -b feature/d $home/.local/state/agent-playbook/worktrees/feature-d origin/main")" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-active
+expect_allow "worktree: PLAYBOOK_DEFAULT_BRANCH names the base" "$COORD" \
+  "$(bash_call "git worktree add -b feature/e $wtroot/feature-e origin/trunk")" "${WC_ACT[@]}" PLAYBOOK_DEFAULT_BRANCH=trunk
+expect_allow "worktree: a branch in the protected list is refused, others pass" "$COORD" \
+  "$(bash_call "git worktree add -b feature/f $wtroot/feature-f origin/main")" "${WC_ACT[@]}" PLAYBOOK_PROTECTED_BRANCHES=release
+
+for c in \
+  "git worktree add -b feature/a /tmp/elsewhere origin/main" \
+  "git worktree add -b feature/a $wtroot origin/main" \
+  "git worktree add -b feature/a $wtroot/../escape origin/main" \
+  "git worktree add -b feature/a $wtroot/x/../../escape origin/main" \
+  "git worktree add -b feature/a $wtroot/escape-link/x origin/main" \
+  "git worktree add -b feature/a $wtroot-other/x origin/main" \
+  "git worktree add -b feature/a relative-dir origin/main" \
+  "git worktree add -b feature/a \"$wtroot/my dir\" origin/main" \
+  "git worktree add -b feature/a \$wtroot/x origin/main" \
+  "git worktree add -b feature/a $wtroot/\$X origin/main" \
+  "git worktree add -b feature/a $wtroot/* origin/main" \
+  "git worktree add -b feature/a ~/x origin/main" \
+  "git worktree add -b main $wtroot/main origin/main" \
+  "git worktree add -b master $wtroot/master origin/main" \
+  "git worktree add -b develop $wtroot/develop origin/main" \
+  "git worktree add -b -x $wtroot/dash origin/main" \
+  "git worktree add -b refs/heads/feature/x $wtroot/refs origin/main" \
+  "git worktree add -b feature..x $wtroot/dots origin/main" \
+  "git worktree add -b HEAD $wtroot/head origin/main" \
+  "git worktree add -b feature/a $wtroot/a origin/feature/x" \
+  "git worktree add -b feature/a $wtroot/a HEAD" \
+  "git worktree add -b feature/a $wtroot/a main" \
+  "git worktree add -b feature/a $wtroot/a origin/main^" \
+  "git worktree add -b feature/a $wtroot/a origin/main extra" \
+  "git worktree add -b feature/a $wtroot/a" \
+  "git worktree add -B feature/a $wtroot/a origin/main" \
+  "git worktree add --force -b feature/a $wtroot/a origin/main" \
+  "git worktree add --no-checkout -b feature/a $wtroot/a origin/main" \
+  "git worktree add --orphan feature/a $wtroot/a" \
+  "git worktree add --detach $wtroot/r main" \
+  "git worktree add --detach $wtroot/r ${oid40:0:39}" \
+  "git worktree add --detach $wtroot/r $(printf 'A%.0s' $(seq 40))" \
+  "git worktree add --detach $wtroot/r $oid40 extra" \
+  "git worktree add --detach $wtroot/../r $oid40" \
+  "git worktree add --detach /tmp/elsewhere $oid40" \
+  "git worktree add -b feature/a $wtroot/a origin/main && rm -rf $out" \
+  "git worktree add -b feature/a $wtroot/a origin/main && git status" \
+  "git worktree add -b feature/a $wtroot/a origin/main; ls" \
+  "git worktree add -b feature/a $wtroot/a origin/main | cat" \
+  "git worktree add -b feature/a $wtroot/a origin/main & ls" \
+  "git worktree add -b feature/a $wtroot/a origin/main > $out/log" \
+  "git worktree add -b feature/a $wtroot/a \$(echo origin/main)" \
+  "git -C $tmp worktree add -b feature/a $wtroot/a origin/main" \
+  "git -c core.hooksPath=/x worktree add -b feature/a $wtroot/a origin/main" \
+  "/usr/bin/git worktree add -b feature/a $wtroot/a origin/main" \
+  "GIT_DIR=$tmp/x git worktree add -b feature/a $wtroot/a origin/main" \
+  "git worktree remove $wtroot/review-1" \
+  "git worktree prune"; do
+  expect_deny "worktree: denied: $c" "$COORD" "$(bash_call "$c")" "${WC_ACT[@]}"
+done
+expect_deny "worktree: a newline chains a second command" "$COORD" \
+  "$(bash_call "git worktree add -b feature/a $wtroot/a origin/main"$'\n'"ls")" "${WC_ACT[@]}"
+expect_deny "worktree: a configured default branch is protected" "$COORD" \
+  "$(bash_call "git worktree add -b trunk $wtroot/trunk origin/trunk")" "${WC_ACT[@]}" PLAYBOOK_DEFAULT_BRANCH=trunk
+expect_deny "worktree: a branch in the configured protected list is refused" "$COORD" \
+  "$(bash_call "git worktree add -b release $wtroot/release origin/main")" "${WC_ACT[@]}" PLAYBOOK_PROTECTED_BRANCHES=release
+expect_deny "worktree: the default root does not admit a sibling of the state directory" "$COORD" \
+  "$(bash_call "git worktree add -b feature/d $home/.local/state/agent-playbook/worktrees-x/d origin/main")" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-active
+
+# Not active: a draining, candidate or retired coordinator creates no worktree.
+for c in "git worktree add -b feature/a $wtroot/s origin/main" "git worktree add --detach $wtroot/s $oid40"; do
+  expect_deny "worktree: draining may not create: $c" "$COORD" "$(bash_call "$c")" "${WC_DRAIN[@]}"
+  expect_deny "worktree: candidate may not create: $c" "$COORD" "$(bash_call "$c")" "${WC_CAND[@]}"
+  expect_deny "worktree: retired may not create: $c" "$COORD" "$(bash_call "$c")" "${WC_RET[@]}"
+done
+
+# ── Review worktrees: the snapshot lives in a worktree, the reviewer sees only the snapshot ──
+# The worktree root is the path key (it is the reviewer's launch directory); the
+# reviewer guard confines Read, Grep and Glob to <root>/.playbook-review.
+wsrc=$tmp/wsrc
+mkdir -p "$wsrc"
+git -C "$wsrc" init -q -b main
+git -C "$wsrc" config user.name fixture
+git -C "$wsrc" config user.email fixture@example.invalid
+git -C "$wsrc" config commit.gpgsign false
+git -C "$wsrc" config core.hooksPath ''
+echo one >"$wsrc/a.txt"
+mkdir -p "$wsrc/sub"
+echo '# doc' >"$wsrc/sub/doc.md"
+ln -s ../../.git "$wsrc/link-git"
+ln -s ../../ "$wsrc/escape-dir"
+ln -s "$out/secret.txt" "$wsrc/link-out"
+git -C "$wsrc" add -A
+git -C "$wsrc" commit -qm base
+wbase=$(git -C "$wsrc" rev-parse HEAD)
+echo two >"$wsrc/a.txt"
+git -C "$wsrc" add -A
+git -C "$wsrc" commit -qm head
+whead=$(git -C "$wsrc" rev-parse HEAD)
+
+wrev=$tmp/wt-reviews.json
+echo '{}' >"$wrev"
+# wregistry <command...>: run from $tmp with the worktrees root and the path registries.
+wregistry() {
+  (cd "$tmp" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_WORKTREES_ROOT="$wtroot" \
+    PLAYBOOK_REVIEW_REGISTRY="$wrev" PLAYBOOK_WORKER_REGISTRY="$tmp/wt-workers.json" \
+    PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" "$@")
+}
+REVW=(PLAYBOOK_REVIEW_REGISTRY="$wrev")
+
+# The coordinator may build one, or adopt one, and a draining coordinator may not.
+expect_allow "review worktree: an active coordinator may build one" "$COORD" \
+  "$(bash_call "playbook-registry.sh review snapshot --worktree $wsrc $wbase $whead")" "${WC_ACT[@]}"
+expect_allow "review worktree: an active coordinator may adopt one" "$COORD" \
+  "$(bash_call "playbook-registry.sh review snapshot --worktree-dir $wtroot/own-1 $wsrc $wbase $whead")" "${WC_ACT[@]}"
+expect_deny "review worktree: a draining coordinator may not build one" "$COORD" \
+  "$(bash_call "playbook-registry.sh review snapshot --worktree $wsrc $wbase $whead")" "${WC_DRAIN[@]}"
+
+wout=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree --with-base "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || wout=""
+wwt=$(sed -n 1p <<<"$wout")
+wsnap=$(sed -n 2p <<<"$wout")
+check "review worktree: built, and prints the worktree root then the snapshot root" test -n "$wwt" -a -d "$wsnap/tree"
+check "review worktree: git lists it as a worktree of the source" \
+  bash -c "git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $wwt'"
+check "review worktree: the snapshot is the head tree" grep -qx two "$wsnap/tree/a.txt"
+check "review worktree: the base is in base/" grep -qx one "$wsnap/base/a.txt"
+check "review worktree: the snapshot has no .git" test ! -e "$wsnap/tree/.git"
+check "review worktree: the worktree's .git is a link file" test -f "$wwt/.git"
+check "review worktree: the registry key is the worktree root" \
+  jq -e --arg k "$wwt" --arg r "$wsnap" '.[$k].snapshot_root == $r and .[$k].worktree == $k and (keys | length) == 1' "$wrev"
+
+GUARD_DIR=$wwt expect_allow "review worktree: the reviewer reads inside the snapshot" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$wsnap/tree/a.txt\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_allow "review worktree: a relative Read counts from the worktree root" "$REVIEWER" \
+  "$(cwd_call Read '{"file_path":".playbook-review/tree/a.txt"}' "$wwt")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: the reviewer cannot read the worktree's .git link" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$wwt/.git\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: the reviewer cannot read .git through the snapshot's .." "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$wsnap/../.git\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: a checkout file outside the snapshot is unreadable" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$wwt/a.txt\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: a snapshot symlink to .git is refused" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$wsnap/tree/link-git\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: a snapshot symlink to the worktree root is refused" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$wsnap/tree/escape-dir/.git\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: a snapshot symlink out of the worktree is refused" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$wsnap/tree/link-out\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: Grep of the worktree root is refused" "$REVIEWER" \
+  "$(tool_call Grep "{\"pattern\":\"x\",\"path\":\"$wwt\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: Grep through a symlink to the root is refused" "$REVIEWER" \
+  "$(tool_call Grep "{\"pattern\":\"x\",\"path\":\"$wsnap/tree/escape-dir\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_allow "review worktree: Grep inside the snapshot is allowed" "$REVIEWER" \
+  "$(tool_call Grep "{\"pattern\":\"x\",\"path\":\"$wsnap/tree\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: Glob of the worktree root is refused" "$REVIEWER" \
+  "$(tool_call Glob "{\"pattern\":\"*\",\"path\":\"$wwt\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: a Glob pattern with .. is refused" "$REVIEWER" \
+  "$(tool_call Glob "{\"pattern\":\"../*\",\"path\":\"$wsnap\"}")" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: the reviewer has no shell in the worktree" "$REVIEWER" \
+  "$(bash_call 'cat a.txt')" "${REVW[@]}"
+GUARD_DIR=$wwt expect_deny "review worktree: the reviewer has no shell in the snapshot" "$REVIEWER" \
+  "$(bash_call 'ls')" "${REVW[@]}"
+
+# Failure leaves nothing behind: a head with a submodule cannot be exported.
+gsrc=$tmp/gsrc
+mkdir -p "$gsrc"
+git -C "$gsrc" init -q -b main
+git -C "$gsrc" config user.name fixture
+git -C "$gsrc" config user.email fixture@example.invalid
+git -C "$gsrc" config commit.gpgsign false
+git -C "$gsrc" config core.hooksPath ''
+echo x >"$gsrc/a"
+git -C "$gsrc" add -A
+git -C "$gsrc" commit -qm base
+gbase=$(git -C "$gsrc" rev-parse HEAD)
+git -C "$gsrc" update-index --add --cacheinfo "160000,$gbase,sub"
+git -C "$gsrc" commit -qm gitlink
+ghead=$(git -C "$gsrc" rev-parse HEAD)
+gcount_before=$(git -C "$gsrc" worktree list --porcelain | grep -c '^worktree ')
+dcount_before=$(find "$wtroot" -mindepth 1 -maxdepth 1 -name 'review.*' | wc -l)
+refuses "review worktree: a submodule head is refused" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree "$gsrc" "$gbase" "$ghead"
+check "review worktree: the failed build leaves no worktree" \
+  test "$(git -C "$gsrc" worktree list --porcelain | grep -c '^worktree ')" -eq "$gcount_before"
+check "review worktree: the failed build leaves no directory" \
+  test "$(find "$wtroot" -mindepth 1 -maxdepth 1 -name 'review.*' | wc -l)" -eq "$dcount_before"
+
+# A head that tracks .playbook-review cannot take the snapshot directory: refused, nothing left behind.
+git -C "$gsrc" checkout -q --detach "$gbase"
+echo x >"$gsrc/.playbook-review"
+git -C "$gsrc" add -A
+git -C "$gsrc" commit -qm tracked
+gtracked=$(git -C "$gsrc" rev-parse HEAD)
+dcount_before2=$(find "$wtroot" -mindepth 1 -maxdepth 1 -name 'review.*' | wc -l)
+refuses "review worktree: a tracked .playbook-review is refused" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree "$gsrc" "$gbase" "$gtracked"
+check "review worktree: the tracked-name refusal leaves no directory" \
+  test "$(find "$wtroot" -mindepth 1 -maxdepth 1 -name 'review.*' | wc -l)" -eq "$dcount_before2"
+
+# Adoption: an existing worktree is taken only when it is a clean, detached worktree of
+# this repository at head, under the worktrees root.
+git -C "$wsrc" worktree add -q --detach "$wtroot/own-1" "$whead"
+check "review worktree: an adopted worktree at head is registered" \
+  wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree-dir "$wtroot/own-1" "$wsrc" "$wbase" "$whead"
+check "review worktree: the adopted key is the worktree root" \
+  jq -e --arg k "$wtroot/own-1" 'has($k) and .[$k].worktree == $k' "$wrev"
+git -C "$wsrc" worktree add -q --detach "$wtroot/own-2" "$wbase"
+refuses "review worktree: an adopted worktree at another commit is refused" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree-dir "$wtroot/own-2" "$wsrc" "$wbase" "$whead"
+git -C "$wsrc" worktree add -q --detach "$wtroot/own-3" "$whead"
+echo dirty >"$wtroot/own-3/dirty"
+refuses "review worktree: a dirty worktree is refused" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree-dir "$wtroot/own-3" "$wsrc" "$wbase" "$whead"
+git -C "$wsrc" worktree add -q -b review-branch "$wtroot/own-4" "$whead"
+refuses "review worktree: a worktree on a branch is refused" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree-dir "$wtroot/own-4" "$wsrc" "$wbase" "$whead"
+git -C "$wsrc" worktree add -q --detach "$tmp/outside-wt" "$whead"
+refuses "review worktree: an adopted worktree outside the root is refused" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree-dir "$tmp/outside-wt" "$wsrc" "$wbase" "$whead"
+check "review worktree: a refused adoption writes no snapshot" \
+  test ! -e "$wtroot/own-2/.playbook-review" -a ! -e "$wtroot/own-3/.playbook-review"
+other=$tmp/other
+mkdir -p "$other"
+git -C "$other" init -q -b main
+git -C "$other" -c user.name=f -c user.email=f@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m other
+git -C "$other" worktree add -q --detach "$wtroot/other-1" "$(git -C "$other" rev-parse HEAD)"
+refuses "review worktree: a worktree of another repository is refused" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree-dir "$wtroot/other-1" "$wsrc" "$wbase" "$whead"
+refuses "review worktree: --worktree-dir needs a directory" wregistry bash "$hooks/playbook-registry.sh" \
+  review snapshot --worktree-dir "" "$wsrc" "$wbase" "$whead"
+
+# Teardown: review remove --path removes the snapshot, the registration and the worktree.
+check "review worktree: review remove --path removes the built worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$wwt"
+check "review worktree: the worktree directory and snapshot are gone" test ! -e "$wwt" -a ! -e "$wsnap"
+check "review worktree: git no longer lists it" \
+  bash -c "! git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $wwt'"
+check "review worktree: the registration is gone" jq -e --arg k "$wwt" 'has($k) | not' "$wrev"
+check "review worktree: review remove --path removes an adopted worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$wtroot/own-1"
+check "review worktree: the adopted worktree directory is gone" test ! -e "$wtroot/own-1"
+
+# A tampered entry that points outside the root unregisters but leaves the worktree alone.
+jq --arg k "$(realpath "$tmp/outside-wt")" --arg c "$(realpath "$wsrc/.git")" \
+  '. + {($k): {snapshot_root: ($k + "/nosnap"), package_id: "nosnap", worktree: $k, common_dir: $c}}' \
+  "$wrev" >"$wrev.tmp" && mv -f -- "$wrev.tmp" "$wrev"
+check "review worktree: a worktree outside the root is unregistered but left in place" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$tmp/outside-wt"
+check "review worktree: the outside worktree still exists" test -e "$tmp/outside-wt/.git"
+rm -rf -- "$tmp/outside-wt"
+git -C "$wsrc" worktree prune
+unknown_out=$(wregistry bash "$hooks/playbook-registry.sh" review remove --path "$wwt" 2>&1)
+check "review remove: an unknown key is named, not silently ignored" grep -q 'no review registration' <<<"$unknown_out"
+
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

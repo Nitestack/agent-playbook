@@ -13,6 +13,8 @@
 #   playbook-registry.sh worker add --path <worktree> [branch]
 #   playbook-registry.sh worker add <thread-id> <worktree> [branch]
 #   playbook-registry.sh worker remove --path <worktree> | <thread-id>
+#   playbook-registry.sh review snapshot --worktree [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
+#   playbook-registry.sh review snapshot --worktree-dir <dir> [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review add <thread-id> <snapshot-root>
@@ -39,7 +41,8 @@
 #
 # Path registrations bind a child before its thread exists. `worker add --path`
 # and `review snapshot --path` key the entry by the canonical worktree or snapshot
-# root. Launch the child with that directory as its working directory, and its
+# root; `review snapshot --worktree` keys it by the review worktree root. Launch the
+# child with that directory as its working directory, and its
 # first tool call is guarded: the guards resolve the session directory with
 # realpath and match the deepest registered directory that contains it. Remove the
 # entry with `worker remove --path` or `review remove --path` once the child has
@@ -52,6 +55,17 @@
 # beside them, everything is made read-only, and the snapshot is registered: under
 # its thread id, or under its root with --path. `review remove` unregisters it and
 # deletes the snapshot only when it is the one `review snapshot` made.
+#
+# `review snapshot --worktree` is the form for a reviewer launched into a T3 Code
+# worktree (T3 accepts only git worktrees as a launch directory). It makes a detached
+# review worktree of head-oid under $PLAYBOOK_WORKTREES_ROOT (default
+# ~/.local/state/agent-playbook/worktrees), builds the snapshot in its
+# .playbook-review/ subdirectory and registers the WORKTREE ROOT as the path key. The
+# reviewer guard then confines Read, Grep and Glob to that subdirectory, so the
+# worktree's .git and checkout stay unreadable. It prints the worktree root, then the
+# snapshot root. `--worktree-dir <dir>` takes a review worktree that a coordinator
+# created with `git worktree add --detach`, instead of making one. `review remove
+# --path <worktree-root>` removes the snapshot, the registration and the worktree.
 
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -527,15 +541,110 @@ register_review() {
   return "$status"
 }
 
-# review_snapshot [--path] [--with-base] [--fetch <remote> <ref>] [<thread-id>] <repo> <base-oid> <head-oid>
-# With --path the snapshot is keyed by its root and no thread id is given.
+# drop_worktree <common-dir> <worktree>: remove a review worktree. Only a worktree under
+# the worktrees root is removed; anything else is left in place with a warning.
+drop_worktree() {
+  local common=$1 wt=$2 root
+  root=$(realpath -m -- "$(worktrees_root)") || die "cannot resolve the worktrees root"
+  if [ "$wt" = "$root" ] || ! path_inside "$wt" "$root"; then
+    echo "playbook-registry: $wt is outside $root; left in place" >&2
+    return 0
+  fi
+  git --git-dir="$common" worktree remove --force "$wt" >&2 \
+    || die "could not remove the review worktree $wt; remove it with git"
+}
+
+# undo_review <common-dir> <worktree> <created> <snapshot>: undo a failed review
+# worktree. The snapshot is removed only if this call made it (<snapshot> is then
+# non-empty); the worktree only if this call created it (<created> is 1).
+undo_review() {
+  [ -z "$4" ] || discard "$4"
+  if [ "$3" = 1 ]; then
+    drop_worktree "$1" "$2"
+  fi
+}
+
+# review_worktree <repo> <base> <head> <with-base> [<existing-worktree>]: builds the
+# snapshot inside a review worktree and registers the worktree root as its path key.
+# Without an existing worktree a new detached one is made at <head> under the
+# worktrees root; with one, it must be a clean, detached worktree of <repo> at <head>
+# under that root. Prints the worktree root, then the snapshot root.
+review_worktree() {
+  local repo=$1 base=$2 head=$3 with_base=$4 given=${5:-} root common wt snap pid created=0
+  root=$(realpath -m -- "$(worktrees_root)") || die "cannot resolve the worktrees root"
+  common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) \
+    || die "$repo is not a git repository"
+  if [ -n "$given" ]; then
+    wt=$(realpath -e -- "$given" 2>/dev/null) || wt=""
+    [ -n "$wt" ] && [ -d "$wt" ] || die "review worktree $given is not a directory"
+    if [ "$wt" = "$root" ] || ! path_inside "$wt" "$root"; then
+      die "review worktree $wt must lie under the worktrees root $root"
+    fi
+    [ "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$common" ] \
+      || die "$wt is not a worktree of $repo"
+    [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ] \
+      || die "review worktree $wt is not at $head"
+    if git -C "$wt" symbolic-ref -q HEAD >/dev/null 2>&1; then
+      die "review worktree $wt must be detached, not on a branch"
+    fi
+    [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || die "review worktree $wt is not clean"
+  else
+    mkdir -p -- "$root" || die "cannot create the worktrees root $root"
+    wt=$(mktemp -d -p "$root" review.XXXXXX) || die "cannot create a review worktree directory"
+    if ! git -C "$repo" worktree add --detach "$wt" "$head" >&2; then
+      rmdir -- "$wt" 2>/dev/null || true
+      die "could not create a review worktree at $head"
+    fi
+    created=1
+    wt=$(realpath -e -- "$wt")
+  fi
+  snap=$wt/.playbook-review
+  if [ -e "$snap" ] || ! mkdir -- "$snap"; then
+    undo_review "$common" "$wt" "$created" ""
+    die "cannot create the snapshot directory $snap"
+  fi
+  if ! build_snapshot "$repo" "$base" "$head" "$snap" "$with_base"; then
+    undo_review "$common" "$wt" "$created" "$snap"
+    die "could not build the snapshot of $head (see above)"
+  fi
+  pid=$(basename -- "$snap")
+  lock_take "$reviews"
+  if ! write_registry "$reviews" '
+    if has($k) then error("review: \($k) is already registered")
+    else .[$k] = {snapshot_root: $r, package_id: $p, worktree: $k, common_dir: $c} end
+  ' --arg k "$wt" --arg r "$snap" --arg p "$pid" --arg c "$common"; then
+    lock_release
+    undo_review "$common" "$wt" "$created" "$snap"
+    die "could not register the review worktree $wt"
+  fi
+  lock_release
+  printf '%s\n%s\n' "$wt" "$snap"
+}
+
+# review_snapshot [--path | --worktree | --worktree-dir <dir>] [--with-base] [--fetch <remote> <ref>] [<thread-id>] <repo> <base-oid> <head-oid>
+# With --path the snapshot is keyed by its root and no thread id is given. With
+# --worktree or --worktree-dir the snapshot lives in a review worktree (review_worktree).
 review_snapshot() {
-  local with_base=0 fetch=0 by_path=0 fetch_remote="" fetch_ref="" tid="" repo base head root pid oid
+  local with_base=0 fetch=0 by_path=0 by_wt=0 wt_given=0 wt_dir="" fetch_remote="" fetch_ref=""
+  local tid="" repo base head root pid oid
   while [ $# -gt 0 ]; do
     case $1 in
       --path)
         by_path=1
         shift
+        ;;
+      --worktree)
+        by_path=1
+        by_wt=1
+        shift
+        ;;
+      --worktree-dir)
+        [ $# -ge 2 ] || usage
+        by_path=1
+        by_wt=1
+        wt_given=1
+        wt_dir=$2
+        shift 2
         ;;
       --with-base)
         with_base=1
@@ -569,6 +678,11 @@ review_snapshot() {
     [[ $oid =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "$oid is not a full commit id"
     git -C "$repo" cat-file -e "$oid^{commit}" 2>/dev/null || die "$oid is not a commit in $repo"
   done
+  if [ "$by_wt" = 1 ]; then
+    if [ "$wt_given" = 1 ] && [ -z "$wt_dir" ]; then die "--worktree-dir needs a directory"; fi
+    review_worktree "$repo" "$base" "$head" "$with_base" "$wt_dir"
+    return
+  fi
   root=$(mktemp -d -t playbook-review.XXXXXX) || die "cannot create a snapshot directory"
   if ! build_snapshot "$repo" "$base" "$head" "$root" "$with_base"; then
     discard "$root"
@@ -589,13 +703,19 @@ review_snapshot() {
 }
 
 # review_remove_key <key>: read and drop the entry under the lock, so a concurrent
-# rebind is not clobbered; then delete the snapshot only if this entry made it.
+# rebind is not clobbered; then delete the snapshot only if this entry made it, and
+# the review worktree if the entry has one.
 review_remove_key() {
-  local key=$1 root="" pid=""
+  local key=$1 root="" pid="" wt="" common=""
   lock_take "$reviews"
   if [ -r "$reviews" ]; then
+    if ! jq -e --arg k "$key" 'has($k)' "$reviews" >/dev/null 2>&1; then
+      echo "playbook-registry: no review registration for $key; a review worktree is removed by its root" >&2
+    fi
     root=$(jq -r --arg k "$key" '.[$k].snapshot_root // ""' "$reviews" 2>/dev/null) || root=""
     pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
+    wt=$(jq -r --arg k "$key" '.[$k].worktree // ""' "$reviews" 2>/dev/null) || wt=""
+    common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
   fi
   if ! write_registry "$reviews" 'del(.[$k])' --arg k "$key"; then
     lock_release
@@ -605,6 +725,9 @@ review_remove_key() {
   if [ -n "$root" ] && [ -n "$pid" ] && [ -f "$root/.playbook-snapshot" ] \
     && [ "$(snapshot_package "$root")" = "$pid" ]; then
     discard "$root"
+  fi
+  if [ -n "$wt" ] && [ -n "$common" ]; then
+    drop_worktree "$common" "$wt"
   fi
 }
 

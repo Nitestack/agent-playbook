@@ -15,6 +15,11 @@
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
+#   - create a worktree with exactly one of two shapes, as the only command on the
+#     line: `git worktree add -b <branch> <path> origin/<default>` (a worker's) or
+#     `git worktree add --detach <path> <oid>` (a review's). <path> must lie under
+#     $PLAYBOOK_WORKTREES_ROOT, <branch> must not be protected, and nothing else is
+#     allowed to change the repository (see worktree_add_allowed),
 #   - run read-only gh (pr view/list/diff/checks/status, issue view/list/status,
 #     run list/view, repo view), `gh issue create|comment` and GET-only `gh api`,
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
@@ -167,6 +172,88 @@ retired_segment_allowed() {
   return 1
 }
 
+# worktree_add_allowed: W is `git worktree add`. Only two shapes pass, and only for an
+# active coordinator, as the sole command on its line:
+#   git worktree add -b <branch> <path> origin/<default>   a worker's worktree
+#   git worktree add --detach <path> <oid>                  a review worktree
+# <path> is absolute and made of plain characters, so no shell expansion can change
+# it after this check; it contains no `..`, and it resolves strictly inside
+# $PLAYBOOK_WORKTREES_ROOT. <branch> is a plain name that is neither protected nor the
+# default branch. <default> is $PLAYBOOK_DEFAULT_BRANCH (default main). <oid> is a full
+# commit id. Sets REASON and returns 1 when denied.
+worktree_add_allowed() {
+  local LC_ALL=C n=${#GIT_ARGS[@]} default=${PLAYBOOK_DEFAULT_BRANCH:-main}
+  local branch="" base="" oid="" path root canon
+  if [ "$STATE" != active ]; then
+    REASON="git worktree add needs an active coordinator; this one is $STATE"
+    return 1
+  fi
+  if [ "${#CMDS[@]}" -ne 1 ]; then
+    REASON="git worktree add must be the only command on its line"
+    return 1
+  fi
+  if [ "${#GIT_DIRS[@]}" -ne 0 ]; then
+    REASON="git worktree add takes no -C"
+    return 1
+  fi
+  case ${GIT_ARGS[1]:-} in
+    -b)
+      if [ "$n" -ne 5 ]; then
+        REASON="git worktree add -b takes exactly: -b <branch> <path> origin/$default"
+        return 1
+      fi
+      branch=${GIT_ARGS[2]}
+      path=${GIT_ARGS[3]}
+      base=${GIT_ARGS[4]}
+      ;;
+    --detach)
+      if [ "$n" -ne 4 ]; then
+        REASON="git worktree add --detach takes exactly: --detach <path> <oid>"
+        return 1
+      fi
+      path=${GIT_ARGS[2]}
+      oid=${GIT_ARGS[3]}
+      ;;
+    *)
+      REASON="git worktree add is allowed only as '-b <branch> <path> origin/$default' or '--detach <path> <oid>'"
+      return 1
+      ;;
+  esac
+
+  if ! [[ $path =~ ^/[A-Za-z0-9._/+-]+$ ]] || has_dotdot "$path"; then
+    REASON="the worktree path must be absolute, use plain characters and contain no '..': $path"
+    return 1
+  fi
+  root=$(realpath -m -- "$(worktrees_root)") || return 1
+  canon=$(realpath -m -- "$path") || return 1
+  if [ "$canon" = "$root" ] || ! path_inside "$canon" "$root"; then
+    REASON="the worktree path must lie under the worktrees root $root: $path"
+    return 1
+  fi
+
+  if [ -n "$branch" ]; then
+    if ! [[ $branch =~ ^[A-Za-z0-9][A-Za-z0-9._/+-]*$ ]] || [[ $branch == *..* || $branch == refs/* || $branch == HEAD ]]; then
+      REASON="the worktree branch must be a plain branch name: $branch"
+      return 1
+    fi
+    if protected_branch "$branch" || [ "$branch" = "$default" ]; then
+      REASON="the worktree branch must not be protected or the default branch: $branch"
+      return 1
+    fi
+    if [ "$base" != "origin/$default" ]; then
+      REASON="the worktree base must be origin/$default, not $base"
+      return 1
+    fi
+    return 0
+  fi
+
+  if ! [[ $oid =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    REASON="a review worktree needs a full commit id, not $oid"
+    return 1
+  fi
+  return 0
+}
+
 # gh_allowed: W is a gh command. Sets REASON and returns 1 when it is not allowed.
 gh_allowed() {
   local i=1 n=${#W[@]} w group="" verb="" method=""
@@ -285,6 +372,10 @@ segment_allowed() {
       if [ -n "$GIT_BAD" ]; then
         REASON=$GIT_BAD
         return 1
+      fi
+      if [ "$GIT_SUB" = worktree ] && [ "${GIT_ARGS[0]:-}" = add ]; then
+        worktree_add_allowed
+        return
       fi
       if git_is_readonly; then return 0; fi
       REASON="git ${GIT_SUB:-?} can change the repository; coordinators only run read-only git"

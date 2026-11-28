@@ -135,6 +135,27 @@ has_dotdot() {
   [[ $1 == .. || $1 == ../* || $1 == */.. || $1 == */../* ]]
 }
 
+# worktrees_root: where a coordinator may create worker worktrees, and where
+# review worktrees are made: $PLAYBOOK_WORKTREES_ROOT, default
+# ~/.local/state/agent-playbook/worktrees. Resolve it with realpath -m before use.
+worktrees_root() {
+  printf '%s' "${PLAYBOOK_WORKTREES_ROOT:-${HOME:-}/.local/state/agent-playbook/worktrees}"
+}
+
+# ── Branches ───────────────────────────────────────────────────────────
+
+# protected_branch <name>: true when <name> is one of $PLAYBOOK_PROTECTED_BRANCHES
+# (default "main master develop"). Shared by the worker and coordinator guards.
+protected_branch() {
+  local b
+  local -a list
+  read -ra list <<<"${PLAYBOOK_PROTECTED_BRANCHES:-main master develop}"
+  for b in "${list[@]}"; do
+    [ "$1" = "$b" ] && return 0
+  done
+  return 1
+}
+
 # ── Shell command parsing ──────────────────────────────────────────────
 #
 # parse_command <string> splits a shell command line into simple commands.

@@ -88,7 +88,6 @@ if [ -z "$WT" ] || [ ! -d "$WT" ]; then
 fi
 tool=$(jq -r '.tool_name // ""' <<<"$HOOK_INPUT") || deny "worker-guard: unreadable hook input"
 BRANCH=${PLAYBOOK_WORKER_BRANCH:-$ENTRY_BRANCH}
-read -ra PROTECTED <<<"${PLAYBOOK_PROTECTED_BRANCHES:-main master develop}"
 
 # BASE: the directory relative paths count from.
 BASE=$(tool_cwd)
@@ -127,14 +126,6 @@ inside_wt() {
   local p
   p=$(resolve_word "$1") || return 1
   path_inside "$p" "$WT"
-}
-
-protected_branch() {
-  local b
-  for b in "${PROTECTED[@]}"; do
-    [ "$1" = "$b" ] && return 0
-  done
-  return 1
 }
 
 # short_ref <ref>: a branch name without refs/heads/ or a remote prefix.

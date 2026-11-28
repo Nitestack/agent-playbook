@@ -6,7 +6,9 @@
 # (${PLAYBOOK_REVIEW_REGISTRY:-$HOME/.local/state/agent-playbook/review-threads.json}),
 # or when the session directory ($PWD, resolved with realpath) is a registered
 # snapshot root or lies inside one (a path key written by
-# `playbook-registry.sh review snapshot --path`; the deepest one wins). The
+# `playbook-registry.sh review snapshot --path`, or a review worktree root written
+# by `review snapshot --worktree`, whose snapshot_root is a subdirectory of it; the
+# deepest one wins). The
 # lookup happens before stdin is read. Missing or malformed registry, or no match,
 # exit 0 at once. A session whose directory was removed is denied while any path
 # key is registered.
