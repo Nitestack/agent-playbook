@@ -64,8 +64,12 @@
 # `review snapshot --branch <b>` key the entry "branch:<b>"; the guards match the
 # branch of the session directory (see guard-lib.sh). Register before the launch,
 # and remove the entry after the child has finished (`worker remove --branch`,
-# `review remove --branch`). A branch can be registered once per registry, and never
-# a protected or the default branch. A review branch must start with `review/`. The
+# `review remove --branch`). The first match of a branch key records the worktree of
+# the session as a path key in the same registry (sticky binding), so a detached HEAD
+# in that worktree, during a rebase, stays guarded. Removing the branch removes that
+# path key with it, in the same locked write. A second worktree on the same branch is
+# refused by its guard, and nothing is recorded for it. A branch can be registered once
+# per registry, and never a protected or the default branch. A review branch must start with `review/`. The
 # review teardown also removes the worktree T3 Code made on the review branch and
 # deletes the branch, when it holds no commit beyond origin/<default> and the worktree
 # is clean; otherwise both are kept and named on stderr.
@@ -508,11 +512,21 @@ worker_add_branch() {
   ' --arg k "branch:$b" --arg b "$b"
 }
 
-# worker remove --branch <branch>: unregister the branch. Run it after the worker has
-# finished, because the worker is unguarded from this moment on.
+# JQ_BRANCH_DROP: a jq filter that drops the branch key $k and every path key that a
+# branch binding recorded for $b (guard-lib.sh, record_sticky_path). Used with
+# --arg k "branch:<b>" and --arg b "<b>", in one locked write.
+JQ_BRANCH_DROP='
+  def sticky_of($b): (.key | startswith("/")) and ((.value | type) == "object")
+    and (.value.branch_bound == true) and (.value.branch == $b);
+  with_entries(select(((.key == $k) or sticky_of($b)) | not))
+'
+
+# worker remove --branch <branch>: unregister the branch and the path key its first match
+# recorded. Run it after the worker has finished, because the worker is unguarded from
+# this moment on.
 worker_remove_branch() {
   [ -n "$1" ] || die "the branch must not be empty"
-  update "$workers" 'del(.[$k])' --arg k "branch:$1"
+  update "$workers" "$JQ_BRANCH_DROP" --arg k "branch:$1" --arg b "$1"
 }
 
 # ── Review snapshots ───────────────────────────────────────────────────
@@ -880,7 +894,7 @@ review_remove_branch() {
     pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
     common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
   fi
-  if ! write_registry "$reviews" 'del(.[$k])' --arg k "$key"; then
+  if ! write_registry "$reviews" "$JQ_BRANCH_DROP" --arg k "$key" --arg b "$name"; then
     lock_release
     die "could not update $reviews"
   fi

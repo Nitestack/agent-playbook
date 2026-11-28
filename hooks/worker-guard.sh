@@ -13,10 +13,14 @@
 # the environment, then the thread entry, then the path key, then the branch key.
 # A branch-bound session's worktree is the toplevel of its session directory, so
 # on T3 Code the guard binds the worktree T3 created on that branch. A detached
-# HEAD or a directory outside a repository matches no branch key. A branch-bound
-# worker may not switch, rename or delete its branch, because that would unbind it.
-# Otherwise exit 0 before reading stdin. The worktree is resolved with realpath;
-# if it does not resolve to a directory every tool call is denied (fail closed). A
+# HEAD or a directory outside a repository matches no branch key. The first match of
+# a branch key records the session's worktree toplevel as a branch-bound path key in
+# the same registry, so a detached HEAD in that worktree (a rebase) stays bound. A second
+# worktree on the same branch is denied with the reason; a registry that cannot be locked
+# or written denies the call. A branch-bound worker may not switch, rename or delete its
+# branch, because that would unbind it. Otherwise exit 0 before reading stdin. The
+# worktree is resolved with realpath; if it does not resolve to a directory every tool
+# call is denied (fail closed). A
 # session whose directory was removed is denied while any path or branch key is
 # registered.
 #
@@ -72,6 +76,7 @@ if [ -z "$WORKTREE" ]; then
   case $prc in
     0) ;;
     1) exit 0 ;;
+    3) deny "worker-guard: $SESSION_DENY" ;;
     *)
       # The session directory is gone, so it cannot be matched. Refuse while a
       # worktree or branch is registered; otherwise this session is not ours.

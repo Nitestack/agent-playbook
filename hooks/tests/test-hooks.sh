@@ -1567,6 +1567,8 @@ GUARD_DIR=$bk/wt-rev expect_deny "branch review: the reviewer has no shell" "$RE
 GUARD_DIR=$bk/wt-b expect_allow "branch review: an unregistered branch is not guarded" "$REVIEWER" \
   "$(tool_call Read "{\"file_path\":\"$out/secret.txt\"}")" "${BKR[@]}"
 
+check "branch review: the first match recorded the review worktree as a path key" \
+  jq -e --arg p "$bkrev_wt" '.[$p].branch == "review/1-abc" and .[$p].branch_bound == true' "$bkrev"
 # Teardown: the snapshot, the registration, the T3 worktree and the review branch go.
 check "branch teardown: review remove --branch removes the registration" \
   bkreg_run review remove --branch review/1-abc
@@ -1576,6 +1578,8 @@ check "branch teardown: the review worktree is removed" \
 check "branch teardown: the review branch with no commit beyond origin/main is deleted" \
   bash -c "! git -C '$bkrepo' rev-parse -q --verify refs/heads/review/1-abc"
 check "branch teardown: the registration is gone" jq -e 'has("branch:review/1-abc") | not' "$bkrev"
+check "branch teardown: the path key of the review worktree is gone with it" \
+  jq -e --arg p "$bkrev_wt" 'has($p) | not' "$bkrev"
 # A review branch with a commit beyond origin/main keeps its branch; its clean worktree still goes.
 git -C "$bkrepo" worktree add -q -b review/2-keep "$bk/wt-keep" "$bkhead"
 keep_root=$(bkreg_run review snapshot --branch review/2-keep "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || keep_root=""
@@ -1588,6 +1592,178 @@ check "branch teardown: the kept branch's stderr names it" grep -q 'review/2-kee
 check "branch teardown: worker remove --branch unregisters" bkreg_run worker remove --branch feature/b1
 GUARD_DIR=$bk/wt-a expect_allow "branch teardown: an unregistered branch is no longer guarded" "$WORKER" \
   "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+
+# ── Sticky path binding: the first branch match records the worktree as a path key ──
+# On the first branch-key match the guard records a path key for the worktree toplevel
+# of the session, in the same registry, in one locked write. Later lookups match that
+# key first, so a detached HEAD in the worktree (a rebase) stays guarded. A second
+# worktree on the same branch is refused. A registry that cannot be written, or that is
+# locked, denies the call: the guard fails closed.
+sk=$tmp/sticky
+skreg=$sk/workers.json
+skrev=$sk/reviews.json
+mkdir -p "$sk"
+echo '{}' >"$skreg"
+echo '{}' >"$skrev"
+SKW=(PLAYBOOK_WORKER_REGISTRY="$skreg")
+
+# skreg_run <args...>: playbook-registry.sh with the sticky test registries.
+skreg_run() {
+  (cd "$tmp" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_WORKER_REGISTRY="$skreg" \
+    PLAYBOOK_REVIEW_REGISTRY="$skrev" PLAYBOOK_COORDINATOR_REGISTRY="$pcoord" \
+    PLAYBOOK_WORKTREES_ROOT="$sk/worktrees" bash "$hooks/playbook-registry.sh" "$@")
+}
+
+# reg_same <file> <checksum>: the file still has that checksum (cksum of its bytes).
+reg_same() { [ "$(cksum <"$1")" = "$2" ]; }
+
+# expect_deny_with <name> <pattern> <guard> <json> [VAR=value ...]: a deny whose reason
+# on stderr matches <pattern>.
+expect_deny_with() {
+  local name=$1 pattern=$2 guard=$3 json=$4
+  shift 4
+  run_guard "$guard" "$json" "$@"
+  if [ "$RC" -eq 2 ] && grep -q -- "$pattern" <<<"$ERR" \
+    && jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$OUT" >/dev/null 2>&1; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL (expected deny with '$pattern', exit $RC): $name -- stdout: $OUT stderr: $ERR"
+  fi
+}
+
+# sticky_expect <rc> <name> <registry> <branch> <toplevel>: record_sticky_path returns <rc>.
+sticky_expect() {
+  local want=$1 name=$2 got=0
+  shift 2
+  (
+    . "$hooks/guard-lib.sh"
+    record_sticky_path "$@"
+  ) >/dev/null 2>&1 || got=$?
+  if [ "$got" = "$want" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL (record_sticky_path returned $got, expected $want): $name"
+  fi
+}
+
+git -C "$bkrepo" worktree add -q -b feature/s1 "$sk/wt-s1" "$bkbase"
+git -C "$bkrepo" worktree add -q -f "$sk/wt-s2" feature/s1
+git -C "$bkrepo" worktree add -q -b feature/rb "$sk/wt-rb" "$bkbase"
+git -C "$bkrepo" worktree add -q -b feature/wf "$sk/wt-wf" "$bkbase"
+git -C "$bkrepo" worktree add -q -b feature/lk "$sk/wt-lk" "$bkbase"
+git -C "$bkrepo" worktree add -q -b review/9-sk "$sk/wt-rv" "$bkbase"
+
+# record_sticky_path, unit level: the verdicts and the no-overwrite rule, on fixtures.
+ureg=$sk/unit.json
+echo '{"branch:feature/u1": {"branch": "feature/u1"}}' >"$ureg"
+sticky_expect 0 "record: the first record writes the path key" "$ureg" feature/u1 "$sk/u1-wt"
+check "record: the path key holds the branch entry, worktree and branch_bound" \
+  jq -e --arg p "$sk/u1-wt" '.[$p] == {branch: "feature/u1", worktree: $p, branch_bound: true}' "$ureg"
+before=$(cksum <"$ureg")
+sticky_expect 0 "record: a repeat record of the same worktree is a no-op" "$ureg" feature/u1 "$sk/u1-wt"
+check "record: the repeat leaves the registry byte-identical" reg_same "$ureg" "$before"
+sticky_expect 3 "record: a second worktree on the same branch is refused" "$ureg" feature/u1 "$sk/u1-wt2"
+check "record: the refused second worktree adds no key" reg_same "$ureg" "$before"
+jq -n --arg p "$sk/u2-wt" '{"branch:feature/u2": {branch: "feature/u2"}, ($p): {branch: "other", worktree: $p}}' >"$sk/unit2.json"
+before2=$(cksum <"$sk/unit2.json")
+sticky_expect 3 "record: a path key held by another entry is never overwritten" "$sk/unit2.json" feature/u2 "$sk/u2-wt"
+check "record: the held key is left as it was" reg_same "$sk/unit2.json" "$before2"
+echo '{}' >"$sk/unit3.json"
+sticky_expect 4 "record: a branch key that is gone cannot be recorded" "$sk/unit3.json" feature/u3 "$sk/u3-wt"
+echo '{"branch:feature/u4": {"branch": "feature/u4"}}' >"$sk/unit4.json"
+mkdir "$sk/unit4.json.lock"
+sticky_expect 4 "record: a registry locked by another writer fails closed" "$sk/unit4.json" feature/u4 "$sk/u4-wt"
+rmdir "$sk/unit4.json.lock"
+check "record: the locked registry gained no key" jq -e 'keys == ["branch:feature/u4"]' "$sk/unit4.json"
+
+# The worker guard: the first match records the worktree, a repeat changes nothing.
+check "sticky: worker add --branch registers feature/s1" skreg_run worker add --branch feature/s1
+GUARD_DIR=$sk/wt-s1 expect_allow "sticky: the first match on the branch binds the worktree" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$sk/wt-s1/a.rs\"}")" "${SKW[@]}"
+check "sticky: the first match records the worktree toplevel as a branch-bound path key" \
+  jq -e --arg p "$(realpath "$sk/wt-s1")" '.[$p] == {branch: "feature/s1", worktree: $p, branch_bound: true}' "$skreg"
+before=$(cksum <"$skreg")
+GUARD_DIR=$sk/wt-s1 expect_allow "sticky: a repeat match in the worktree is allowed" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$sk/wt-s1/b.rs\"}")" "${SKW[@]}"
+check "sticky: a repeat match leaves the registry byte-identical" reg_same "$skreg" "$before"
+
+# A detached HEAD during a rebase stays guarded through the path key.
+check "rebase: worker add --branch registers feature/rb" skreg_run worker add --branch feature/rb
+echo rb >"$sk/wt-rb/a.txt"
+git -C "$sk/wt-rb" commit -qam rb
+GUARD_DIR=$sk/wt-rb expect_allow "rebase: the branch-bound session edits its worktree before the rebase" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$sk/wt-rb/a.rs\"}")" "${SKW[@]}"
+git -C "$sk/wt-rb" rebase -q main >/dev/null 2>&1 || true
+check "rebase: the rebase stopped on a conflict" bash -c "git -C '$sk/wt-rb' status | grep -q 'rebase in progress'"
+check "rebase: HEAD is detached mid-rebase" bash -c "! git -C '$sk/wt-rb' symbolic-ref -q HEAD >/dev/null"
+GUARD_DIR=$sk/wt-rb expect_deny "rebase: a detached HEAD stays guarded: a write outside the worktree is denied" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${SKW[@]}"
+GUARD_DIR=$sk/wt-rb expect_allow "rebase: a detached HEAD: a write inside the worktree is allowed" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$sk/wt-rb/a.txt\"}")" "${SKW[@]}"
+GUARD_DIR=$sk/wt-rb expect_deny "rebase: a detached HEAD: a push to main is denied" "$WORKER" \
+  "$(bash_call "git -C $sk/wt-rb push origin main")" "${SKW[@]}"
+GUARD_DIR=$sk/wt-rb expect_deny "rebase: a detached HEAD: the bound branch cannot be switched" "$WORKER" \
+  "$(bash_call "git -C $sk/wt-rb switch main")" "${SKW[@]}"
+GUARD_DIR=$sk/wt-rb expect_allow "rebase: a detached HEAD: the rebase may continue in the worktree" "$WORKER" \
+  "$(bash_call "git -C $sk/wt-rb rebase --continue")" "${SKW[@]}"
+
+# A second worktree on the same branch is refused with a reason, and gets no binding.
+GUARD_DIR=$sk/wt-s2 expect_deny_with "second worktree: a session on the same branch in another worktree is refused" \
+  "already bound to another worktree" "$WORKER" "$(tool_call Edit "{\"file_path\":\"$sk/wt-s2/a.rs\"}")" "${SKW[@]}"
+check "second worktree: the refused worktree gets no path key" \
+  jq -e --arg p "$(realpath "$sk/wt-s2")" 'has($p) | not' "$skreg"
+GUARD_DIR=$sk/wt-s1 expect_allow "second worktree: the first worktree stays bound and writable" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$sk/wt-s1/c.rs\"}")" "${SKW[@]}"
+GUARD_DIR=$sk/wt-s1 expect_deny "second worktree: the first worktree is still guarded" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${SKW[@]}"
+
+# Removal clears the branch key and its path key together, and nothing else.
+check "remove: worker remove --branch removes the branch key" skreg_run worker remove --branch feature/s1
+check "remove: the path key of the bound worktree is removed with it" \
+  jq -e --arg p "$(realpath "$sk/wt-s1")" 'has($p) | not' "$skreg"
+check "remove: the path key of another branch is kept" \
+  jq -e --arg p "$(realpath "$sk/wt-rb")" 'has($p)' "$skreg"
+GUARD_DIR=$sk/wt-s1 expect_allow "remove: the removed worktree is no longer guarded" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${SKW[@]}"
+
+# A registry that cannot be written denies the first call and leaves no trace.
+check "write failure: worker add --branch registers feature/wf" skreg_run worker add --branch feature/wf
+mkdir -p "$sk/shim"
+printf '#!/bin/sh\nexit 1\n' >"$sk/shim/mv"
+chmod +x "$sk/shim/mv"
+before=$(cksum <"$skreg")
+GUARD_DIR=$sk/wt-wf expect_deny_with "write failure: a registry that cannot be written denies the first call" \
+  "could not record" "$WORKER" "$(tool_call Edit "{\"file_path\":\"$sk/wt-wf/a.rs\"}")" "${SKW[@]}" PATH="$sk/shim:$PATH"
+check "write failure: the registry is unchanged" reg_same "$skreg" "$before"
+check "write failure: no lock is left behind" test ! -e "$skreg.lock"
+check "write failure: no temporary file is left behind" bash -c "! ls '$sk'/workers.json.* >/dev/null 2>&1"
+GUARD_DIR=$sk/wt-wf expect_allow "write failure: once the registry is writable the first call binds" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$sk/wt-wf/a.rs\"}")" "${SKW[@]}"
+
+# A registry locked by another writer also denies the first call, and binds nothing.
+check "lock: worker add --branch registers feature/lk" skreg_run worker add --branch feature/lk
+mkdir "$skreg.lock"
+before=$(cksum <"$skreg")
+GUARD_DIR=$sk/wt-lk expect_deny_with "lock: a registry held by another writer denies the first call" \
+  "could not record" "$WORKER" "$(tool_call Edit "{\"file_path\":\"$sk/wt-lk/a.rs\"}")" "${SKW[@]}"
+check "lock: the registry gained no path key while locked" reg_same "$skreg" "$before"
+rmdir "$skreg.lock"
+GUARD_DIR=$sk/wt-lk expect_allow "lock: once the lock is released the first call binds" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$sk/wt-lk/a.rs\"}")" "${SKW[@]}"
+
+# The reviewer guard shares the rule: a review branch records its worktree and fails closed.
+jq -n --arg k "branch:review/9-sk" '{($k): {snapshot_root: "/nonexistent-snapshot", package_id: "p", branch: "review/9-sk"}}' >"$skrev"
+mkdir "$skrev.lock"
+GUARD_DIR=$sk/wt-rv expect_deny_with "reviewer: a locked review registry denies the first call" \
+  "could not record" "$REVIEWER" "$(tool_call Read "{\"file_path\":\"$sk/wt-rv/a.md\"}")" PLAYBOOK_REVIEW_REGISTRY="$skrev"
+rmdir "$skrev.lock"
+GUARD_DIR=$sk/wt-rv expect_deny_with "reviewer: once the lock is released the call binds, then the snapshot check denies" \
+  "snapshot_root does not resolve" "$REVIEWER" "$(tool_call Read "{\"file_path\":\"$sk/wt-rv/a.md\"}")" \
+  PLAYBOOK_REVIEW_REGISTRY="$skrev"
+check "reviewer: the review worktree is recorded as a path key" \
+  jq -e --arg p "$(realpath "$sk/wt-rv")" '.[$p].branch == "review/9-sk" and .[$p].branch_bound == true' "$skrev"
 
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

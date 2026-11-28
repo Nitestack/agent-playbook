@@ -125,26 +125,89 @@ session_branch() {
   branch=$(git -C "$here" symbolic-ref --short -q HEAD 2>/dev/null) || return 1
   [ -n "$branch" ] || return 1
   top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || return 1
+  top=$(realpath -e -- "$top") || return 1
   printf '%s\n%s\n' "$branch" "$top"
+}
+
+# Sticky path binding. The first time a branch key matches a session, the worktree
+# toplevel of the session is recorded as a path key, so the session stays bound while
+# its HEAD is detached (a rebase, a checkout --detach). The path key is a top-level key
+# of the same registry, and its value is the branch entry plus "worktree" (the path)
+# and "branch_bound": true. The guards read such a key as a path key; "branch_bound"
+# tells them the entry binds a branch, so the session may not leave that branch.
+
+# record_sticky_path <registry> <branch> <toplevel>: record the path key of a branch-bound
+# worktree in one locked write. The lock is the one the registry script takes
+# (<registry>.lock, a directory made with mkdir), held for a few milliseconds.
+# Returns:
+#   0  the key is recorded, or it already holds exactly that value (idempotent);
+#   3  refused: the branch is bound to another worktree, or the path is held by another
+#      entry; an existing key is never overwritten;
+#   4  cannot record: the lock is held for about 3 seconds, the registry is unreadable,
+#      not a {...} map, has no branch key for <branch>, or cannot be written.
+# The caller denies the call on any code but 0. Nothing is written on a failure.
+record_sticky_path() {
+  local file=$1 branch=$2 top=$3 tries=0 res verdict tmp=""
+  [ -r "$file" ] || return 4
+  until mkdir -- "$file.lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    if ((tries >= 30)); then return 4; fi
+    sleep 0.1
+  done
+  res=$(jq -c --arg b "$branch" --arg t "$top" '
+    (.["branch:" + $b]) as $be
+    | (if ($be | type) != "object" then {verdict: "missing"}
+       elif has($t) then
+         {verdict: (if .[$t] == ($be + {worktree: $t, branch_bound: true}) then "same" else "taken" end)}
+       elif any(to_entries[]; (.key | startswith("/")) and ((.value | type) == "object")
+                and (.value.branch_bound == true) and (.value.branch == $b)) then {verdict: "other"}
+       else {verdict: "ok", registry: (.[$t] = ($be + {worktree: $t, branch_bound: true}))}
+       end)
+  ' "$file" 2>/dev/null) || res=""
+  verdict=$(jq -r '.verdict // ""' <<<"$res" 2>/dev/null) || verdict=""
+  local rc=4
+  case $verdict in
+    same) rc=0 ;;
+    taken | other) rc=3 ;;
+    ok)
+      if tmp=$(mktemp -- "$file.XXXXXX") && jq -c '.registry' <<<"$res" >"$tmp" && mv -f -- "$tmp" "$file"; then
+        rc=0
+      fi
+      ;;
+  esac
+  if [ "$rc" != 0 ] && [ -n "$tmp" ]; then rm -f -- "$tmp"; fi
+  rm -rf -- "$file.lock"
+  return "$rc"
 }
 
 # find_session_entry <registry>: the registry entry that binds this session, by
 # precedence: the thread id, then the deepest path key that holds the session
-# directory, then the branch key of the session's branch. Sets ENTRY (the entry JSON),
-# SESSION_BRANCH (the branch a branch key matched, else empty) and SESSION_TOPLEVEL
-# (the worktree root of that branch, else empty). Returns 0 when bound, 1 when nothing
-# binds the session, and 2 when the session directory is gone while a path or branch
-# key exists: the caller must then fail closed.
+# directory, then the branch key of the session's branch. A branch match records the
+# worktree as a path key (record_sticky_path), so later calls match it first.
+# Sets ENTRY (the entry JSON), SESSION_BRANCH (the branch the session is bound to by a
+# branch key or a branch-bound path key, else empty), SESSION_TOPLEVEL (the worktree
+# root of that branch, else empty) and SESSION_DENY (the reason when the binding is refused).
+# Returns 0 when bound, 1 when nothing binds the session, 2 when the session directory is
+# gone while a path or branch key exists, and 3 when the session's branch cannot be bound
+# to this worktree (or the binding could not be recorded). 2 and 3 mean the caller must
+# deny every tool; a deny is safe because nothing is written on a refusal.
 find_session_entry() {
-  local file=$1 tid prc=0 info branch
+  local file=$1 tid prc=0 info branch top rec=0
   ENTRY=""
   SESSION_BRANCH=""
   SESSION_TOPLEVEL=""
+  SESSION_DENY=""
   tid=$(thread_id)
   if [ -n "$tid" ] && ENTRY=$(registry_entry "$file" "$tid"); then return 0; fi
   ENTRY=$(pwd_path_entry "$file") || prc=$?
   case $prc in
-    0) return 0 ;;
+    0)
+      if [ "$(jq -r '.branch_bound // false' <<<"$ENTRY")" = true ]; then
+        SESSION_BRANCH=$(jq -r '.branch // ""' <<<"$ENTRY")
+        SESSION_TOPLEVEL=$(jq -r '.worktree // ""' <<<"$ENTRY")
+      fi
+      return 0
+      ;;
     2)
       if registry_has_session_keys "$file"; then return 2; fi
       return 1
@@ -152,10 +215,21 @@ find_session_entry() {
   esac
   if registry_has_branch_keys "$file" && info=$(session_branch); then
     branch=${info%%$'\n'*}
+    top=${info#*$'\n'}
     if ENTRY=$(registry_branch_entry "$file" "$branch"); then
-      SESSION_BRANCH=$branch
-      SESSION_TOPLEVEL=${info#*$'\n'}
-      return 0
+      record_sticky_path "$file" "$branch" "$top" || rec=$?
+      if [ "$rec" = 0 ]; then
+        SESSION_BRANCH=$branch
+        SESSION_TOPLEVEL=$top
+        return 0
+      fi
+      if [ "$rec" = 3 ]; then
+        SESSION_DENY="branch $branch is already bound to another worktree, or $top is held by another registry entry; this worktree cannot take the branch. Finish the bound session, then unregister the branch with playbook-registry.sh (worker or review remove --branch $branch)"
+      else
+        SESSION_DENY="could not record the worktree $top for branch $branch: the registry is locked or cannot be written"
+      fi
+      ENTRY=""
+      return 3
     fi
   fi
   ENTRY=""

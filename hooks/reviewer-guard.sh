@@ -13,7 +13,9 @@
 # `playbook-registry.sh review snapshot --branch <review/...>`, which is how T3 Code
 # binds a reviewer whose launch directory is a worktree on that branch. Precedence
 # is the thread id, the path key, then the branch key (find_session_entry in
-# guard-lib.sh). The lookup happens before stdin is read. Missing or malformed
+# guard-lib.sh). The first branch match records the review worktree as a path key, so a
+# detached HEAD there stays bound; a second worktree on the same branch is denied. The
+# lookup and that recording happen before stdin is read. Missing or malformed
 # registry, or no match, exit 0 at once. A session whose directory was removed is
 # denied while any path or branch key is registered.
 #
@@ -47,6 +49,7 @@ find_session_entry "$registry" || prc=$?
 case $prc in
   0) ;;
   1) exit 0 ;;
+  3) deny "reviewer-guard: $SESSION_DENY" ;;
   *)
     deny "reviewer-guard: the session directory was removed and cannot be matched to a review snapshot; refusing all tools"
     ;;
