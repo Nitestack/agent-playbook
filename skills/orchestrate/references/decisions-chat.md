@@ -8,7 +8,7 @@ Owner decisions live in **one separate chat per shift**. The main orchestrator t
 
 ## When
 
-- Create the side chat the first time an owner decision blocks a slice. Create it with the host's thread-launch capability, with no workspace write. Its launch message names the shift-record issue, `<shift-issue>`. Record its thread id in a new shift record comment on that issue (`SKILL.md` section 1, step 5). Never write it into a heartbeat prompt.
+- Create the side chat the first time an owner decision blocks a slice. Create it with the host's thread-launch capability, with no workspace write. Its launch message names the shift-record issue, `<shift-issue>`, the slice and the trusted authors, so its lookup works from its first run. Record its thread id in a new shift record comment on that issue (`SKILL.md` section 1, step 5). Never write it into a heartbeat prompt.
 - Reuse it for the whole shift. Do not open a second one for a second decision.
 - It is not enrolled as a coordinator, does not run the startup, and never dispatches, merges or edits.
 
@@ -28,13 +28,27 @@ Send at most three questions per message, so the owner can keep up. Send the res
 
 ## Answer flow
 
-1. The owner answers in the side chat. The side chat relays the owner's **exact words**, keyed by E-id, as a queued message to the active coordinator named in the newest shift record. It does not paraphrase.
-2. The main thread records the decision as a comment on the linked issue with `gh issue comment`: the E-id, the owner's exact words, and a timestamp from `date -Iseconds` (ISO 8601 with an explicit offset). The coordinator guard allows `gh issue comment` and does not allow `gh pr comment`, so the issue is the record even when the decision concerns a PR.
+1. The owner answers in the side chat. The side chat relays the owner's **exact words**, keyed by E-id, as a queued message to the active coordinator named in the newest trusted shift record (`references/shift-record.md`). It does not paraphrase. The answer stays unacknowledged until the Acknowledgement check below passes.
+2. The main thread records the decision as a comment on the question's **record issue**: the issue in its Source line, or `<shift-issue>` when the Source is a PR. The comment's first line is `Decision <E-id> recorded | <timestamp>`, with the timestamp from `date -Iseconds` (ISO 8601 with an explicit offset). The next lines carry the E-id's exact words. Before posting, check whether a comment with that first line already exists, and skip the post if it does, so a re-sent answer is recorded once. The coordinator guard allows `gh issue comment` and does not allow `gh pr comment`, so the issue is the record even when the decision concerns a PR.
 3. The main thread unblocks only what that decision allows.
+
+## Acknowledgement
+
+A relay is not a record. The coordinator can be retired after it receives an answer and before it records it, so the side chat keeps every answer unacknowledged until the record exists.
+
+- The side chat keeps an `Unacked:` line (see Open list). For each unacknowledged E-id it stores the owner's exact words, the record issue and the thread it was last relayed to.
+- An E-id is acknowledged when a trusted author has commented on its record issue with a first line that starts with `Decision <E-id> recorded |`. Check it with `gh issue view <record-issue> --json comments` and the same author filter as the shift-record lookup.
+- On every side-chat run, in this order:
+  1. Read the newest trusted shift record.
+  2. Drop each unacknowledged E-id that is now acknowledged.
+  3. Re-send every remaining one, with its E-id and exact words, to the record's active coordinator as a queued message, and update the `Unacked:` line with that target.
+- A side-chat run starts on any owner message and on any queued notice from the coordinator. The heartbeat queues a run whenever `Unacked:` lists an E-id (`bootstrap-repo`, `heartbeat.template.md`, step 4), so an answer held across a takeover is re-sent within one heartbeat.
+
+Re-sending is safe. The coordinator checks for an existing `Decision <E-id> recorded` comment before it posts one.
 
 ## Relay target
 
-The side chat has no fixed coordinator. Before each relay it reads the newest shift record on `<shift-issue>` with `gh issue view`, a read-only call, and relays to the active coordinator that record names. If the record cannot be read, it holds the answer, does not relay it, and tells the owner so. When a rotation posts a new record, the successor's queued message is only a notice: the record decides the target.
+The side chat has no fixed coordinator. Before each relay it reads the newest trusted shift record on `<shift-issue>` (lookup and validation in `references/shift-record.md`) and relays to the active coordinator that record names. If the record is unreadable, it holds the answer in `Unacked:`, does not relay it, and tells the owner so. When a rotation posts a new record, the successor's queued message is only a notice: the record decides the target.
 
 Binding rules:
 
@@ -44,7 +58,12 @@ Binding rules:
 
 ## Open list
 
-The side chat keeps one `Open:` line, rewritten with each message. It lists the open E-ids and the slice each one blocks. The heartbeat reads that line through the side-chat id in the shift record, so the list never has to be copied into a prompt.
+The side chat keeps two lines, rewritten with each message:
+
+- `Open:` lists the open E-ids and the slice each one blocks.
+- `Unacked:` lists each relayed E-id that no `Decision <E-id> recorded` comment acknowledges yet, with its record issue and the thread it was last relayed to. It is `none` when every relayed answer is acknowledged.
+
+The heartbeat reads both lines through the side-chat id in the shift record, so the lists never have to be copied into a prompt.
 
 ## Cleanup
 

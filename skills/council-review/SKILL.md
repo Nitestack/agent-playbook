@@ -38,7 +38,7 @@ A council is a discussion, not parallel monologues: every reviewer reads and ans
 
 ## 3. Bounded Convergence
 1. Apply all validated fixes in one revised artifact. Record what changed and what was rejected, with reasons.
-2. Stop when every panel member returns `CONSENSUS` within the current board, which usually takes two or three rounds.
+2. Stop when every seat in the owner-approved panel returns `CONSENSUS` within the current board, which usually takes two or three rounds. A reduced quorum counts only when the owner has accepted it under section 3a. Until then, the council does not reach consensus.
 3. If a real trade-off remains (scope, UX, credentials, cost or policy), stop debating. Escalate a numbered decision list to the owner, with a `(Recommended)` default for each item.
 4. **Revisions start a new cycle.** R1–R3 are pinned to one artifact revision. When the artifact is revised, verify the revised artifact with a **fresh cycle on a fresh board**. The new brief may name the changed sections as the focus, but reviewers still start cold. Do not carry round files across revisions.
 

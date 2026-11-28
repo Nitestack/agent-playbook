@@ -30,6 +30,10 @@ Read `references/REVIEW.template.md`, `references/orchestration.template.md` and
 2. **`docs/orchestration.md`:** from `orchestration.template.md`, Tier 1 sections only. Keep it short.
 3. **Structural lints:** add an AST or compiler rule only for a failure that has actually recurred.
 4. **UI smoke gate (UI repos only):** one production-build browser check. UI changes are verified in a real browser, not only by tests.
+5. **Spike ignore:** add `.spikes/` to the repo's committed `.gitignore`. Spikes write their repos there (`orchestrate`, "Probes and spikes"), and worktrees inherit the ignore once that commit is on the default branch they are created from.
+   - **New repo, no `.gitignore`:** create one containing the line `.spikes/`.
+   - **Existing repo:** append `.spikes/` in its own commit. Then check it from the repo root and from a linked worktree: `git check-ignore -q .spikes/probe` must succeed in both. Do not write it to `.git/info/exclude`, which is not shared with worktrees.
+   - **Tier 2 repo:** the `.gitignore` change is a policy path and needs the owner's signed approval on the exact head.
 
 ## Tier 2: multi-host publishing (only when several hosts publish)
 
