@@ -24,7 +24,7 @@ Read `references/AGENTS.template.md`, `references/CLAUDE.template.md`, `referenc
 
 Trigger: two or more agents work in parallel, UI changes need browser checks, or a defect escaped review.
 
-Read `references/REVIEW.template.md`, `references/orchestration.template.md` and `references/stack-packs.md`.
+Read `references/REVIEW.template.md`, `references/orchestration.template.md` and `references/stack-packs.md`. The heartbeat prompt in `references/heartbeat.template.md` is read by the `orchestrate` skill when it schedules a heartbeat. Do not copy it into the repo.
 
 1. **`REVIEW.md`:** from `REVIEW.template.md`. Reviewers are fresh and read-only. A second provider is optional.
 2. **`docs/orchestration.md`:** from `orchestration.template.md`, Tier 1 sections only. Keep it short.

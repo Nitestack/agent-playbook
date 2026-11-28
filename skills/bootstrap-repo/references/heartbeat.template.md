@@ -1,0 +1,35 @@
+# Heartbeat Prompt Template
+
+Used by the `orchestrate` skill when it schedules a thread-bound heartbeat. Copy the skeleton once, fill its five placeholders, and paste it as the prompt. Do not rewrite it on later wakeups. The prompt holds no state: the active coordinator and the side chat are read from the shift record at run time.
+
+## Skeleton
+
+```text
+Heartbeat for orchestrator thread <thread-id>. Slice: <milestone>. Project: <owner>/<repo>. Shift record: issue <shift-issue>. Reporting language: <language>.
+
+Run these steps in order, then stop the turn.
+
+1. Resolve the shift record. Read the newest comment on issue <shift-issue> whose body starts with "Shift record": `gh issue view <shift-issue> --json comments --jq '[.comments[].body | select(startswith("Shift record"))] | last'`. If its "Active coordinator" is not <thread-id>, stop here without running the rest: this heartbeat is stale. Otherwise keep its "Side chat" value.
+2. Run the wakeup pass in the `orchestrate` skill, section 4, steps 1 to 5, once: verify completions, advance PRs, refill slots, sweep, and check rotation. For a rotation, follow `orchestrate` section 5. Never steer a child. Never wait in a loop.
+3. Children: list live child threads and subagents with the host's task or thread listing, including unregistered subagents. Do not use `playbook-registry.sh status` for this, because it reports only the coordinator. Report every child whose terminal result you have not read yet.
+4. Owner items: if the side chat is not "none", read its `Open:` line with the host's thread read capability. Quote the E-ids and the slices they block. Do not ask owner decisions in this thread.
+5. Report the delta since the last run in the reporting language. Write every timestamp as ISO 8601 with an explicit offset from `date -Iseconds`, for example 2026-11-29T14:20:00+01:00. Write "no change" when nothing changed.
+6. Stop the turn.
+```
+
+## Placeholders
+
+| Placeholder | Value | Set |
+|---|---|---|
+| `<thread-id>` | The orchestrator thread this heartbeat is bound to | once |
+| `<milestone>` | The milestone slice of the shift | once |
+| `<owner>/<repo>` | The project's forge repository | once |
+| `<shift-issue>` | The slice's tracking issue that holds the shift record comments | once |
+| `<language>` | The owner's stated reporting language | once |
+
+Every other value is read at run time: the active coordinator and side chat from the shift record, PR state from the forge, and children from the host listing.
+
+## Rules
+
+- If a placeholder has no value yet, write `none` and do not guess.
+- Keep the prompt free of PR numbers, E-ids, task ids and side-chat ids. Those change, so they are read at run time.
