@@ -70,12 +70,21 @@ RC=0
 OUT=""
 ERR=""
 
+# GUARD_DIR, when set, is the directory the guard process runs in (the session
+# directory that path registrations match). GUARD_GONE=1 runs it from a directory
+# that was removed while the shell stood in it, so bash leaves $PWD empty.
+
 # run_guard <guard> <json> [VAR=value ...]: sets RC, OUT and ERR.
 run_guard() {
-  local guard=$1 json=$2
+  local guard=$1 json=$2 d
   shift 2
   RC=0
-  OUT=$(env -i PATH="$PATH" HOME="$home" "$@" bash "$hooks/$guard" <<<"$json" 2>"$tmp/stderr") || RC=$?
+  if [ "${GUARD_GONE:-0}" = 1 ]; then
+    d=$(mktemp -d -p "$tmp" gone.XXXXXX)
+    OUT=$(cd "$d" && rmdir "$d" && env -i PATH="$PATH" HOME="$home" "$@" bash "$hooks/$guard" <<<"$json" 2>"$tmp/stderr") || RC=$?
+  else
+    OUT=$(cd "${GUARD_DIR:-.}" && env -i PATH="$PATH" HOME="$home" "$@" bash "$hooks/$guard" <<<"$json" 2>"$tmp/stderr") || RC=$?
+  fi
   ERR=$(cat "$tmp/stderr")
 }
 
@@ -501,8 +510,11 @@ check "snapshot: read-only" test ! -w "$root/tree/a.txt"
 check "snapshot: registry points at it" jq -e --arg r "$root" '.["rev-snap"].snapshot_root == $r' "$reviews_reg"
 expect_allow "snapshot: the reviewer reads the tree" "$REVIEWER" \
   "$(tool_call Read "{\"file_path\":\"$root/tree/a.txt\"}")" "${regenv[@]}" T3CODE_THREAD_ID=rev-snap
+# shift-2 enrolled while shift-1 drained, so it is a candidate now, not active. This
+# case checks that a live coordinator may build a snapshot, so it uses an active one.
+check "drain: a coordinator that enrolls after the drain is active" registry bash "$hooks/playbook-registry.sh" coordinator add shift-3
 expect_allow "coord: may build a snapshot" "$COORD" \
-  "$(bash_call "playbook-registry.sh review snapshot rev-x $src $snap_base $snap_head")" "${regenv[@]}" T3CODE_THREAD_ID=shift-2
+  "$(bash_call "playbook-registry.sh review snapshot rev-x $src $snap_base $snap_head")" "${regenv[@]}" T3CODE_THREAD_ID=shift-3
 if registry bash "$hooks/playbook-registry.sh" review snapshot rev-bad "$src" HEAD "$snap_head" >/dev/null 2>&1; then
   fail=$((fail + 1))
   echo "FAIL: snapshot: a mutable ref must be refused"
@@ -544,7 +556,7 @@ open_stdin_guard() {
   mkfifo "$fifo"
   (exec sleep 30 >"$fifo") &
   hold=$!
-  env -i PATH="$PATH" HOME="$home" "$@" timeout 2 bash "$hooks/$guard" <"$fifo" >/dev/null 2>&1 || rc=$?
+  (cd "${GUARD_DIR:-.}" && env -i PATH="$PATH" HOME="$home" "$@" timeout 2 bash "$hooks/$guard" <"$fifo" >/dev/null 2>&1) || rc=$?
   kill "$hold" 2>/dev/null
   wait "$hold" 2>/dev/null
   RC=$rc
@@ -856,6 +868,270 @@ check "self-enroll: the retired entry keeps its successor" \
   jq -e '.["E-ret"].state == "retired" and .["E-ret"].successor == "E-new"' "$states"
 expect_deny "self-enroll: an enrolled retired entry is still inert" "$COORD" \
   "$(tool_call mcp__t3-code__delegate_task '{"prompt":"x"}')" PLAYBOOK_COORDINATOR_REGISTRY="$states" T3CODE_THREAD_ID=E-ret
+
+# ── Path registrations: bound before launch, matched by session directory ──
+# A worktree or snapshot root is registered before its child is launched into it.
+# The guards match the session directory ($PWD, resolved with realpath) against the
+# registered directories, so the first tool call of that child is already guarded.
+pth=$tmp/pathreg
+pwt=$pth/wt-a
+pwt_b=$pth/wt-b
+mkdir -p "$pwt/src/deep" "$pwt/inner/x" "$pwt_b" "$pth/wt-a-other" "$pth/unregistered"
+ln -s "$pwt_b" "$pth/wt-b-link"
+preg=$pth/workers.json
+empty_wreg=$pth/empty-workers.json
+prev=$pth/reviews.json
+pcoord=$pth/coordinators.json
+echo '{}' >"$preg"
+echo '{}' >"$empty_wreg"
+echo '{}' >"$prev"
+echo '{}' >"$pcoord"
+PWA=(PLAYBOOK_WORKER_REGISTRY="$preg")
+PREV=(PLAYBOOK_REVIEW_REGISTRY="$prev")
+
+# pregistry <cwd> <registry args...>: run playbook-registry.sh from <cwd> with the
+# path test registries. The cwd is the registering shell (path_key refuses a key
+# that contains it).
+pregistry() {
+  local dir=$1
+  shift
+  (cd "$dir" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_WORKER_REGISTRY="$preg" \
+    PLAYBOOK_REVIEW_REGISTRY="$prev" PLAYBOOK_COORDINATOR_REGISTRY="$pcoord" \
+    bash "$hooks/playbook-registry.sh" "$@")
+}
+
+check "path: worker add --path registers a worktree before its launch" \
+  pregistry "$pth" worker add --path "$pwt" feature/a
+check "path: the entry is keyed by the canonical worktree" \
+  jq -e --arg k "$(realpath "$pwt")" '.[$k].worktree == $k and .[$k].branch == "feature/a"' "$preg"
+check "path: a trailing slash and a symlink register the real worktree" \
+  pregistry "$pth" worker add --path "$pth/wt-b-link/"
+check "path: the symlink registration is keyed by the real path" \
+  jq -e --arg k "$(realpath "$pwt_b")" 'has($k)' "$preg"
+check "path: a nested worktree registers under its own key" \
+  pregistry "$pth" worker add --path "$pwt/inner" inner-b
+refuses "path: the file-system root cannot be registered" pregistry "$pth" worker add --path /
+refuses "path: the home directory cannot be registered" pregistry "$pth" worker add --path "$home"
+refuses "path: a directory that contains the registering shell is refused" pregistry "$pwt" worker add --path "$pwt"
+refuses "path: an ancestor of the registering shell is refused" pregistry "$pwt/src/deep" worker add --path "$pth"
+refuses "path: a missing directory is refused" pregistry "$pth" worker add --path "$pth/absent"
+refuses "path: a thread id that starts with a slash is refused" pregistry "$pth" worker add /x "$pwt"
+check "path: refused registrations leave no key behind" \
+  jq -e --arg h "$(realpath "$home")" '((has("/") | not) and (has($h) | not))' "$preg"
+
+# Guard activation by session directory (no thread id, no environment).
+GUARD_DIR=$pwt/src/deep expect_allow "path: a session in a registered worktree edits inside it" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$pwt/src/a.rs\"}")" "${PWA[@]}"
+GUARD_DIR=$pwt/src/deep expect_deny "path: the same session cannot edit outside it" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${PWA[@]}"
+GUARD_DIR=$pth/unregistered expect_allow "path: an unregistered session directory is not guarded" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${PWA[@]}"
+GUARD_DIR=$pth/wt-a-other expect_allow "path: a sibling sharing the name prefix is not inside" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${PWA[@]}"
+GUARD_DIR=$pth/wt-b-link expect_deny "path: a session reached through a symlink is matched" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${PWA[@]}"
+GUARD_DIR=$pwt/inner/x expect_allow "path: the deepest registration wins inside its tree" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$pwt/inner/y.rs\"}")" "${PWA[@]}"
+GUARD_DIR=$pwt/inner/x expect_deny "path: the nested worktree cannot edit its parent" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$pwt/src/a.rs\"}")" "${PWA[@]}"
+GUARD_DIR=$pwt/inner/x expect_allow "path: a nested worker pushes its own branch" "$WORKER" \
+  "$(bash_call "git -C $pwt/inner push origin inner-b")" "${PWA[@]}"
+GUARD_DIR=$pwt/inner/x expect_deny "path: a nested worker cannot push its parent's branch" "$WORKER" \
+  "$(bash_call "git -C $pwt/inner push origin feature/a")" "${PWA[@]}"
+GUARD_DIR=$pwt/src/deep expect_allow "path: a registered worker pushes its branch" "$WORKER" \
+  "$(bash_call "git -C $pwt push origin feature/a")" "${PWA[@]}"
+GUARD_DIR=$pwt/src/deep expect_deny "path: a registered worker cannot push main" "$WORKER" \
+  "$(bash_call "git -C $pwt push origin main")" "${PWA[@]}"
+
+# The session directory decides activation, not the directory named in the hook JSON.
+GUARD_DIR=$pwt/src/deep expect_deny "premise: the session directory activates the guard, not the JSON cwd" "$WORKER" \
+  "$(cwd_call Edit "{\"file_path\":\"$out/x\"}" "$out")" "${PWA[@]}"
+GUARD_DIR=$pth/unregistered expect_allow "premise: a registered JSON cwd does not activate an unregistered session" "$WORKER" \
+  "$(cwd_call Edit "{\"file_path\":\"$out/x\"}" "$pwt")" "${PWA[@]}"
+
+# Precedence: environment, then the thread's own entry, then the session directory.
+check "path: a thread-id worker entry for the second worktree" \
+  pregistry "$pth" worker add w-p "$pwt_b" feature/b
+GUARD_DIR=$pwt/src/deep expect_deny "precedence: the thread entry wins over the session directory" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$pwt/src/a.rs\"}")" "${PWA[@]}" T3CODE_THREAD_ID=w-p
+GUARD_DIR=$pwt/src/deep expect_allow "precedence: without a thread id the session directory applies" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$pwt/src/a.rs\"}")" "${PWA[@]}"
+GUARD_DIR=$pwt/src/deep expect_deny "precedence: an unlisted thread id still gets the session directory" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${PWA[@]}" T3CODE_THREAD_ID=unlisted
+GUARD_DIR=$pwt/src/deep expect_deny "precedence: the environment worktree wins over the session directory" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$pwt/src/a.rs\"}")" "${PWA[@]}" PLAYBOOK_WORKER_WORKTREE="$wt"
+GUARD_DIR=$pwt/src/deep expect_allow "precedence: the environment worktree is the one that is writable" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$wt/src/a.rs\"}")" "${PWA[@]}" PLAYBOOK_WORKER_WORKTREE="$wt"
+
+# The inactive guard exits before it reads stdin.
+GUARD_DIR=$pth/unregistered open_stdin_guard "$WORKER" "${PWA[@]}"
+if [ "$RC" -eq 0 ]; then
+  pass=$((pass + 1))
+else
+  fail=$((fail + 1))
+  echo "FAIL: path: an unregistered session must exit before reading stdin (rc $RC)"
+fi
+
+# Control: an active guard reads stdin, so the probe above can tell the two apart (124 = timed out).
+GUARD_DIR=$pwt/src/deep open_stdin_guard "$WORKER" "${PWA[@]}"
+if [ "$RC" -eq 124 ]; then
+  pass=$((pass + 1))
+else
+  fail=$((fail + 1))
+  echo "FAIL: path: an active guard must read stdin, so the stdin probe is meaningful (rc $RC)"
+fi
+GUARD_DIR=$pth/unregistered open_stdin_guard "$REVIEWER" "${PREV[@]}"
+if [ "$RC" -eq 0 ]; then
+  pass=$((pass + 1))
+else
+  fail=$((fail + 1))
+  echo "FAIL: path review: an unregistered session must exit before reading stdin (rc $RC)"
+fi
+
+# A removed session directory cannot be matched: refused while any path key exists.
+GUARD_GONE=1 expect_deny "path: a removed session directory is refused while worktrees are registered" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${PWA[@]}"
+GUARD_GONE=1 expect_allow "path: a removed session directory is ignored when no path is registered" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" PLAYBOOK_WORKER_REGISTRY="$empty_wreg"
+GUARD_GONE=1 expect_allow "path: a removed session directory is ignored when the registry is missing" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" PLAYBOOK_WORKER_REGISTRY="$pth/absent.json"
+
+# Teardown: removing a path unguards that directory; the thread form leaves paths alone.
+check "teardown: worker remove --path unregisters the worktree" \
+  pregistry "$pth" worker remove --path "$pwt"
+check "teardown: the nested registration is untouched" \
+  jq -e --arg k "$(realpath "$pwt/inner")" 'has($k)' "$preg"
+GUARD_DIR=$pwt/src/deep expect_allow "teardown: the removed worktree no longer guards its session" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${PWA[@]}"
+check "teardown: worker remove <thread-id> leaves path keys alone" pregistry "$pth" worker remove w-p
+check "teardown: a path key survives a thread-form removal" \
+  jq -e --arg k "$(realpath "$pwt_b")" 'has($k)' "$preg"
+
+# ── Review snapshots keyed by root ─────────────────────────────────────
+root_p=$(pregistry "$pth" review snapshot --path "$src" "$snap_base" "$snap_head" 2>"$tmp/check-err") || root_p=""
+check "path review: snapshot --path builds and prints its root" test -n "$root_p" -a -f "$root_p/tree/a.txt"
+check "path review: the snapshot is keyed by its root, with no thread id" \
+  jq -e --arg r "$root_p" '.[$r].snapshot_root == $r and (keys | length) == 1' "$prev"
+root_pb=$(pregistry "$pth" review snapshot --path --with-base "$src" "$snap_base" "$snap_head" 2>"$tmp/check-err") || root_pb=""
+check "path review: --with-base bundles the base under a path-keyed root" grep -qx one "$root_pb/base/a.txt"
+check "path review: --with-base keeps the head under tree/" grep -qx two "$root_pb/tree/a.txt"
+check "path review: the --with-base root is keyed by its own path" jq -e --arg r "$root_pb" '.[$r].snapshot_root == $r' "$prev"
+check "path review: remove --path unregisters a --with-base snapshot" pregistry "$pth" review remove --path "$root_pb"
+check "path review: remove --path deletes a --with-base snapshot" test ! -e "$root_pb"
+GUARD_DIR=$root_p/tree expect_allow "path review: the reviewer reads inside its root" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$root_p/tree/a.txt\"}")" "${PREV[@]}"
+GUARD_DIR=$root_p/tree expect_deny "path review: the reviewer cannot read outside its root" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$out/secret.txt\"}")" "${PREV[@]}"
+GUARD_DIR=$root_p/tree expect_deny "path review: the reviewer has no shell" "$REVIEWER" \
+  "$(bash_call 'ls')" "${PREV[@]}"
+GUARD_DIR=$root_p/tree expect_allow "path review: a relative Read counts from the session directory" "$REVIEWER" \
+  "$(cwd_call Read '{"file_path":"a.txt"}' "$root_p/tree")" "${PREV[@]}"
+mkdir -p "${root_p}-other"
+GUARD_DIR=${root_p}-other expect_allow "path review: a sibling sharing the root prefix is not inside" "$REVIEWER" \
+  "$(bash_call 'ls')" "${PREV[@]}"
+ln -s "$root_p" "$pth/snap-link"
+GUARD_DIR=$pth/snap-link expect_deny "path review: a session reached through a symlink is matched" "$REVIEWER" \
+  "$(bash_call 'ls')" "${PREV[@]}"
+GUARD_GONE=1 expect_deny "path review: a removed session directory is refused while roots are registered" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$root_p/tree/a.txt\"}")" "${PREV[@]}"
+label_root=$(pregistry "$pth" review snapshot codex-pr-9 "$src" "$snap_base" "$snap_head" 2>"$tmp/check-err") || label_root=""
+check "path review: a label-keyed snapshot (Codex) is registered under the label" \
+  jq -e --arg r "$label_root" '.["codex-pr-9"].snapshot_root == $r' "$prev"
+GUARD_DIR=$label_root expect_allow "path review: a label-keyed snapshot stays unguarded for a Codex shell" "$REVIEWER" \
+  "$(bash_call 'ls')" "${PREV[@]}"
+check "path review: review remove <label> unregisters it" pregistry "$pth" review remove codex-pr-9
+check "path review: review remove <label> deletes its snapshot" test ! -e "$label_root"
+
+mkdir -p "$pth/mismatch-root"
+echo 'package_id=someone-else' >"$pth/mismatch-root/.playbook-snapshot"
+jq --arg r "$pth/mismatch-root" '. + {($r): {snapshot_root: $r, package_id: "expected"}}' "$prev" >"$prev.tmp" && mv -f -- "$prev.tmp" "$prev"
+check "path review: remove --path leaves a snapshot with another package id" \
+  pregistry "$pth" review remove --path "$pth/mismatch-root"
+check "path review: the mismatched snapshot still exists" test -f "$pth/mismatch-root/.playbook-snapshot"
+refuses "path review: a mutable ref is refused for --path" pregistry "$pth" review snapshot --path "$src" HEAD "$snap_head"
+check "path review: remove --path unregisters the root" pregistry "$pth" review remove --path "$root_p"
+check "path review: remove --path deletes the snapshot" test ! -e "$root_p"
+check "path review: the root entry is gone" jq -e --arg r "$root_p" 'has($r) | not' "$prev"
+
+# ── Successor enrollment during a drain: candidate, never active ───────
+sreg=$pth/succ.json
+cat >"$sreg" <<'JSON'
+{ "SP": { "state": "active", "draining": false, "generation": 4, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 1, "slice": "wave-s" } }
+JSON
+check "succ: P drains under marker M-SUCC" as_thread "$sreg" SP drain M-SUCC
+check "succ: a new thread that enrolls during the drain is bound as a candidate" \
+  as_thread "$sreg" S-NEW coordinator add S-NEW
+check "succ: the candidate records its predecessor, marker, slice and generation" \
+  jq -e '.["S-NEW"].state == "candidate" and .["S-NEW"].predecessor == "SP" and .["S-NEW"].handoff_marker == "M-SUCC" and .["S-NEW"].slice == "wave-s" and .["S-NEW"].generation == 4 and .SP.candidate == "S-NEW"' "$sreg"
+check "succ: re-running the enrollment keeps the candidate" as_thread "$sreg" S-NEW coordinator add S-NEW
+check "succ: the re-run changes nothing" jq -e '.["S-NEW"].state == "candidate" and .SP.candidate == "S-NEW"' "$sreg"
+refuses "succ: a second thread is refused while a candidate is bound" as_thread "$sreg" S-LATE coordinator add S-LATE
+check "succ: the refused thread is not registered" jq -e 'has("S-LATE") | not' "$sreg"
+SUCC_S=(PLAYBOOK_COORDINATOR_REGISTRY="$sreg" T3CODE_THREAD_ID=S-NEW)
+expect_deny "succ: the candidate cannot dispatch" "$COORD" \
+  "$(tool_call mcp__t3-code__delegate_task '{"prompt":"x"}')" "${SUCC_S[@]}"
+expect_allow "succ: the candidate may re-run its own enrollment" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator add S-NEW')" "${SUCC_S[@]}"
+expect_deny "succ: the candidate cannot enroll another thread" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator add S-LATE')" "${SUCC_S[@]}"
+expect_deny "succ: the candidate cannot register a worktree by path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker add --path /tmp/x')" "${SUCC_S[@]}"
+check "succ: the candidate takes over from P at the marker" as_thread "$sreg" S-NEW takeover SP M-SUCC
+check "succ: takeover promotes the auto-bound candidate to active" \
+  jq -e '.["S-NEW"].state == "active" and .["S-NEW"].generation == 5 and .["S-NEW"].predecessor == "SP"' "$sreg"
+check "succ: takeover retires the predecessor" jq -e '.SP.state == "retired" and .SP.successor == "S-NEW"' "$sreg"
+
+# Abort: the auto-bound candidate is retired and kept, and a later enrollment does not revive it.
+ab2=$pth/succ-abort.json
+cat >"$ab2" <<'JSON'
+{ "AP": { "state": "active", "draining": false, "generation": 2, "started_at": "2020-01-01T00:00:00Z", "slice": "wave-a" } }
+JSON
+check "succ-abort: AP drains under M-AB2" as_thread "$ab2" AP drain M-AB2
+check "succ-abort: a successor enrolls and is bound" as_thread "$ab2" AS coordinator add AS
+check "succ-abort: abort under the right marker restores AP" as_thread "$ab2" AP abort M-AB2
+check "succ-abort: the bound candidate is retired and AP has no candidate" \
+  jq -e '.AS.state == "retired" and .AP.state == "active" and (.AP | has("candidate") | not)' "$ab2"
+check "succ-abort: a retired candidate that enrolls again stays retired" as_thread "$ab2" AS coordinator add AS
+check "succ-abort: it is still retired" jq -e '.AS.state == "retired"' "$ab2"
+
+# Slice and two-drain guards: enrollment is refused when it would be ambiguous.
+sl2=$pth/succ-slice.json
+cat >"$sl2" <<'JSON'
+{ "BP": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "slice": "wave-x" } }
+JSON
+as_thread "$sl2" BP drain M-SL2 >"$tmp/drain-text" 2>&1
+check "succ: the drain output tells the successor to enroll first" grep -q 'coordinator add' "$tmp/drain-text"
+refuses "succ: a thread for another slice is refused" as_thread "$sl2" BS-other coordinator add BS-other wave-y
+check "succ: a thread for the draining slice binds" as_thread "$sl2" BS coordinator add BS wave-x
+check "succ: the bound thread is a candidate" jq -e '.BS.state == "candidate" and .BS.slice == "wave-x"' "$sl2"
+SL2_S=(PLAYBOOK_COORDINATOR_REGISTRY="$sl2" T3CODE_THREAD_ID=BS)
+expect_deny "succ: a candidate cannot add a worktree by path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker add --path /tmp/x')" "${SL2_S[@]}"
+
+two=$pth/succ-two.json
+cat >"$two" <<'JSON'
+{ "CP": { "state": "draining", "draining": true, "handoff_marker": "M-C", "slice": "wave-c" },
+  "DP": { "state": "draining", "draining": true, "handoff_marker": "M-D", "slice": "wave-d" } }
+JSON
+refuses "succ: enrollment is refused while two shifts drain" as_thread "$two" CS coordinator add CS
+check "succ: two draining shifts bind nothing" jq -e 'has("CS") | not' "$two"
+
+# Coordinator gates for the path commands.
+drain_env_s=(PLAYBOOK_COORDINATOR_REGISTRY="$tmp/coordinators.json" T3CODE_THREAD_ID=coord-drain)
+expect_allow "gate: an active coordinator may register a worktree by path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker add --path /tmp/x')" "${COORD_ENV[@]}"
+expect_allow "gate: an active coordinator may remove a worktree path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker remove --path /tmp/x')" "${COORD_ENV[@]}"
+expect_allow "gate: an active coordinator may register a snapshot by path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review snapshot --path /r /a b')" "${COORD_ENV[@]}"
+expect_allow "gate: an active coordinator may remove a snapshot by path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review remove --path /tmp/x')" "${COORD_ENV[@]}"
+expect_deny "gate: a draining coordinator cannot register a worktree" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker add --path /tmp/x')" "${drain_env_s[@]}"
+expect_deny "gate: a draining coordinator cannot remove a worktree path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker remove --path /tmp/x')" "${drain_env_s[@]}"
+expect_allow "gate: a draining coordinator may remove a snapshot by path" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review remove --path /tmp/x')" "${drain_env_s[@]}"
 
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

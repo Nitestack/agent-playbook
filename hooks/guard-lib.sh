@@ -54,6 +54,44 @@ registry_entry() {
   printf '%s' "$entry"
 }
 
+# Path keys: a registry may also hold entries keyed by an absolute canonical
+# directory (a worktree or a snapshot root). Such an entry covers that directory
+# and everything below it, so it binds a child launched into the directory before
+# the child has a thread id. Thread ids never start with "/", so the two key
+# spaces cannot collide. The deepest registered directory that contains the
+# session directory wins.
+
+# registry_path_entry <file> <canonical-dir>: print the entry of the deepest path
+# key that equals <canonical-dir> or contains it; return 1 when there is none.
+registry_path_entry() {
+  local file=$1 dir=$2 entry
+  [ -r "$file" ] || return 1
+  entry=$(jq -c --arg d "$dir" '
+    [ to_entries[] | . as $e
+      | select(($e.key | startswith("/")) and (($d == $e.key) or ($d | startswith($e.key + "/")))) ]
+    | sort_by(.key | length) | last // empty | .value
+  ' "$file" 2>/dev/null) || return 1
+  [ -n "$entry" ] || return 1
+  printf '%s' "$entry"
+}
+
+# pwd_path_entry <file>: registry_path_entry for the session directory, which is
+# the guard's $PWD (set by the harness; bash validates it on startup). Returns 0
+# with the entry, 1 when no path key contains the directory, and 2 when $PWD is
+# empty: bash leaves it empty once the directory was removed, so it cannot be
+# named and the caller must decide without a match.
+pwd_path_entry() {
+  local here
+  [ -n "${PWD:-}" ] || return 2
+  here=$(realpath -m -- "$PWD") || return 2
+  registry_path_entry "$1" "$here"
+}
+
+# registry_has_path_keys <file>: true when the registry holds any path-keyed entry.
+registry_has_path_keys() {
+  [ -r "$1" ] && jq -e 'keys | any(startswith("/"))' "$1" >/dev/null 2>&1
+}
+
 # ── Hook input ─────────────────────────────────────────────────────────
 
 # tool_command: the shell command of a Bash-like tool call. Codex passes

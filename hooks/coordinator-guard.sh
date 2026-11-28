@@ -20,17 +20,18 @@
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
 #     `sudo [-n] -u publisher <broker>`),
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
-#     remove, worker add|remove, coordinator add, and coordinator remove of any
-#     other entry that is not retired.
+#     remove (thread or --path form), worker add|remove (thread or --path form),
+#     coordinator add, and coordinator remove of any other entry that is not retired.
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
 #   Agent/Task, run_scheduled_task_now, t3_queue) are denied. The handoff successor
 #   may be launched only with the entry's "handoff_marker" in the call input, the
 #   bound "candidate" may be messaged, a one-shot schedule may carry the marker,
 #   publish-broker may only run `status`, and the registry accepts bind-candidate,
-#   abort, status, show and review remove.
+#   abort, status, show and review remove. Worker and snapshot registrations are
+#   frozen, because a registration removed while its child runs unguards it.
 # candidate: dispatch-disabled. No Agent/Task, delegate, subagent, launch, send,
-#   scheduled run, queue or publish-broker. The registry accepts takeover, status
-#   and show only. Read tools and read-only shell remain.
+#   scheduled run, queue or publish-broker. The registry accepts takeover, status,
+#   show, and its own `coordinator add` (a no-op). Read tools and read-only shell remain.
 # retired: inert. Only teardown and read tools (unwatch_pull_request,
 #   delete_scheduled_task, pull_request_read, t3_thread_read, list_*, Read, Grep,
 #   Glob) and shell lines that run `playbook-registry.sh show|status` pass.
@@ -114,6 +115,12 @@ registry_allowed() {
       return 0
       ;;
     candidate:takeover:* | candidate:status:* | candidate:show:*) return 0 ;;
+    candidate:coordinator:add)
+      # A candidate may re-run its own enrollment (a no-op); it may not enroll others.
+      if [ "${W[3]:-}" = "$tid" ]; then return 0; fi
+      REASON="a candidate may only enroll itself"
+      return 1
+      ;;
     retired:status:* | retired:show:*) return 0 ;;
   esac
   REASON="playbook-registry ${cmd:-?} ${arg} is not allowed while this coordinator is $STATE"

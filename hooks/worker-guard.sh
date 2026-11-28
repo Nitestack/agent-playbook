@@ -4,9 +4,13 @@
 # Active when $PLAYBOOK_WORKER_WORKTREE is set, or when the calling thread
 # ($PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID) is listed in the worker registry
 # (${PLAYBOOK_WORKER_REGISTRY:-$HOME/.local/state/agent-playbook/worker-threads.json},
-# entry {"worktree": ..., "branch": ...}). The environment wins over the entry.
-# Otherwise exit 0 before reading stdin. The worktree is resolved with realpath;
-# if it does not resolve to a directory every tool call is denied (fail closed).
+# entry {"worktree": ..., "branch": ...}), or when the session directory ($PWD,
+# resolved with realpath) is a registered worktree or lies inside one. A path key
+# is the canonical worktree written by `playbook-registry.sh worker add --path`;
+# the deepest one wins. The environment wins over the entries. Otherwise exit 0
+# before reading stdin. The worktree is resolved with realpath; if it does not
+# resolve to a directory every tool call is denied (fail closed). A session whose
+# directory was removed is denied while any path key is registered.
 #
 # Relative paths count from the directory the tool runs in: the call's
 # `workdir`/`cwd` (Codex) or the session `cwd` (Claude Code), else the worktree.
@@ -45,15 +49,34 @@ here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 # shellcheck source=guard-lib.sh
 . "$here/guard-lib.sh"
 
-# The environment binds first; otherwise the worker registry entry of this thread.
-# Both lookups happen before stdin is read, so an inactive guard never blocks.
+# The environment binds first; then the worker registry entry of this thread; then
+# the path-keyed entry of the session directory (a worktree registered before its
+# child was launched into it). All three lookups happen before stdin is read, so
+# an inactive guard never blocks.
 WORKTREE=${PLAYBOOK_WORKER_WORKTREE:-}
 ENTRY_BRANCH=""
 if [ -z "$WORKTREE" ]; then
-  tid=$(thread_id)
-  [ -n "$tid" ] || exit 0
   wreg=${PLAYBOOK_WORKER_REGISTRY:-$HOME/.local/state/agent-playbook/worker-threads.json}
-  entry=$(registry_entry "$wreg" "$tid") || exit 0
+  tid=$(thread_id)
+  entry=""
+  if [ -n "$tid" ] && entry=$(registry_entry "$wreg" "$tid"); then
+    :
+  else
+    prc=0
+    entry=$(pwd_path_entry "$wreg") || prc=$?
+    case $prc in
+      0) ;;
+      1) exit 0 ;;
+      *)
+        # The session directory is gone, so it cannot be matched. Refuse when a
+        # worktree is registered by path; otherwise this session is not ours.
+        if registry_has_path_keys "$wreg"; then
+          deny "worker-guard: the session directory was removed and cannot be matched to a registered worktree; refusing all tools"
+        fi
+        exit 0
+        ;;
+    esac
+  fi
   WORKTREE=$(jq -r '.worktree // ""' <<<"$entry")
   ENTRY_BRANCH=$(jq -r '.branch // ""' <<<"$entry")
 fi

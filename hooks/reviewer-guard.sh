@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # PreToolUse guard for independent reviewer threads (fresh, read-only context).
 #
-# Active only when the thread id ($PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID) is
+# Active when the thread id ($PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID) is
 # listed in the review registry
-# (${PLAYBOOK_REVIEW_REGISTRY:-$HOME/.local/state/agent-playbook/review-threads.json}).
-# Unset variable, missing/unreadable/malformed registry or an unlisted thread
-# exit 0 at once.
+# (${PLAYBOOK_REVIEW_REGISTRY:-$HOME/.local/state/agent-playbook/review-threads.json}),
+# or when the session directory ($PWD, resolved with realpath) is a registered
+# snapshot root or lies inside one (a path key written by
+# `playbook-registry.sh review snapshot --path`; the deepest one wins). The
+# lookup happens before stdin is read. Missing or malformed registry, or no match,
+# exit 0 at once. A session whose directory was removed is denied while any path
+# key is registered.
 #
 # The registry entry of a reviewer must carry "snapshot_root": the .git-free,
 # read-only directory the review is confined to. Only these tools are allowed:
@@ -31,10 +35,25 @@ here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 # shellcheck source=guard-lib.sh
 . "$here/guard-lib.sh"
 
-tid=$(thread_id)
-[ -n "$tid" ] || exit 0
 registry=${PLAYBOOK_REVIEW_REGISTRY:-$HOME/.local/state/agent-playbook/review-threads.json}
-entry=$(registry_entry "$registry" "$tid") || exit 0
+tid=$(thread_id)
+entry=""
+if [ -n "$tid" ] && entry=$(registry_entry "$registry" "$tid"); then
+  :
+else
+  prc=0
+  entry=$(pwd_path_entry "$registry") || prc=$?
+  case $prc in
+    0) ;;
+    1) exit 0 ;;
+    *)
+      if registry_has_path_keys "$registry"; then
+        deny "reviewer-guard: the session directory was removed and cannot be matched to a review snapshot; refusing all tools"
+      fi
+      exit 0
+      ;;
+  esac
+fi
 
 HOOK_INPUT=$(cat)
 tool=$(jq -r '.tool_name // ""' <<<"$HOOK_INPUT") || deny "reviewer-guard: unreadable hook input"
