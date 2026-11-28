@@ -25,7 +25,8 @@
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
 #     `sudo [-n] -u publisher <broker>`),
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
-#     remove (thread or --path form), worker add|remove (thread or --path form),
+#     remove (thread, --path or --branch form), worker add|remove (thread, --path or
+#     --branch form),
 #     coordinator add, and coordinator remove of any other entry that is not retired.
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
 #   Agent/Task, run_scheduled_task_now, t3_queue) are denied. The handoff successor

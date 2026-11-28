@@ -87,9 +87,79 @@ pwd_path_entry() {
   registry_path_entry "$1" "$here"
 }
 
-# registry_has_path_keys <file>: true when the registry holds any path-keyed entry.
-registry_has_path_keys() {
-  [ -r "$1" ] && jq -e 'keys | any(startswith("/"))' "$1" >/dev/null 2>&1
+# registry_has_session_keys <file>: true when the registry holds a path key or a
+# branch key, that is, an entry that can bind a session without its thread id.
+registry_has_session_keys() {
+  [ -r "$1" ] && jq -e 'keys | any(startswith("/") or startswith("branch:"))' "$1" >/dev/null 2>&1
+}
+
+# Branch keys: a registry may also hold entries keyed by "branch:<name>". Such an
+# entry binds the session whose current branch is <name>. T3 Code creates a child's
+# worktree at launch, so its path is unknown beforehand, but its branch is known and
+# the registration can precede the launch. The branch is read from the session
+# directory with symbolic-ref: a detached HEAD, or a directory outside any repository,
+# matches nothing. Thread ids never start with "branch:", so the key spaces are disjoint.
+
+# registry_has_branch_keys <file>: true when the registry holds any branch key.
+registry_has_branch_keys() {
+  [ -r "$1" ] && jq -e 'keys | any(startswith("branch:"))' "$1" >/dev/null 2>&1
+}
+
+# registry_branch_entry <file> <branch>: print the entry keyed branch:<branch>; return
+# 1 when the file is missing or holds no such entry.
+registry_branch_entry() {
+  local file=$1 entry
+  [ -r "$file" ] || return 1
+  entry=$(jq -c --arg k "branch:$2" '.[$k] | select(type == "object")' "$file" 2>/dev/null) || return 1
+  [ -n "$entry" ] || return 1
+  printf '%s' "$entry"
+}
+
+# session_branch: print the branch the session directory ($PWD, resolved with
+# realpath) is on, then the toplevel of its worktree on the next line. Fails when
+# $PWD is empty or gone, outside a repository, or on a detached HEAD.
+session_branch() {
+  local here top branch
+  [ -n "${PWD:-}" ] || return 1
+  here=$(realpath -m -- "$PWD") || return 1
+  branch=$(git -C "$here" symbolic-ref --short -q HEAD 2>/dev/null) || return 1
+  [ -n "$branch" ] || return 1
+  top=$(git -C "$here" rev-parse --show-toplevel 2>/dev/null) || return 1
+  printf '%s\n%s\n' "$branch" "$top"
+}
+
+# find_session_entry <registry>: the registry entry that binds this session, by
+# precedence: the thread id, then the deepest path key that holds the session
+# directory, then the branch key of the session's branch. Sets ENTRY (the entry JSON),
+# SESSION_BRANCH (the branch a branch key matched, else empty) and SESSION_TOPLEVEL
+# (the worktree root of that branch, else empty). Returns 0 when bound, 1 when nothing
+# binds the session, and 2 when the session directory is gone while a path or branch
+# key exists: the caller must then fail closed.
+find_session_entry() {
+  local file=$1 tid prc=0 info branch
+  ENTRY=""
+  SESSION_BRANCH=""
+  SESSION_TOPLEVEL=""
+  tid=$(thread_id)
+  if [ -n "$tid" ] && ENTRY=$(registry_entry "$file" "$tid"); then return 0; fi
+  ENTRY=$(pwd_path_entry "$file") || prc=$?
+  case $prc in
+    0) return 0 ;;
+    2)
+      if registry_has_session_keys "$file"; then return 2; fi
+      return 1
+      ;;
+  esac
+  if registry_has_branch_keys "$file" && info=$(session_branch); then
+    branch=${info%%$'\n'*}
+    if ENTRY=$(registry_branch_entry "$file" "$branch"); then
+      SESSION_BRANCH=$branch
+      SESSION_TOPLEVEL=${info#*$'\n'}
+      return 0
+    fi
+  fi
+  ENTRY=""
+  return 1
 }
 
 # ── Hook input ─────────────────────────────────────────────────────────

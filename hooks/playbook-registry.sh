@@ -10,15 +10,17 @@
 #   playbook-registry.sh bind-candidate <candidate-thread-id>
 #   playbook-registry.sh takeover <predecessor-thread-id> <handoff-marker>
 #   playbook-registry.sh abort <handoff-marker>
+#   playbook-registry.sh worker add --branch <branch>
 #   playbook-registry.sh worker add --path <worktree> [branch]
 #   playbook-registry.sh worker add <thread-id> <worktree> [branch]
-#   playbook-registry.sh worker remove --path <worktree> | <thread-id>
+#   playbook-registry.sh worker remove --branch <branch> | --path <worktree> | <thread-id>
+#   playbook-registry.sh review snapshot --branch <branch> [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot --worktree [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot --worktree-dir <dir> [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review add <thread-id> <snapshot-root>
-#   playbook-registry.sh review remove --path <snapshot-root> | <thread-id>
+#   playbook-registry.sh review remove --branch <branch> | --path <snapshot-root> | <thread-id>
 #   playbook-registry.sh show coordinator|review|worker
 #
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
@@ -55,6 +57,18 @@
 # beside them, everything is made read-only, and the snapshot is registered: under
 # its thread id, or under its root with --path. `review remove` unregisters it and
 # deletes the snapshot only when it is the one `review snapshot` made.
+#
+# Branch registrations are the T3 Code form. T3 Code creates the child's worktree at
+# launch and checks out exactly the branch the launch names, so the branch is known
+# before the launch and the path is not. `worker add --branch <b>` and
+# `review snapshot --branch <b>` key the entry "branch:<b>"; the guards match the
+# branch of the session directory (see guard-lib.sh). Register before the launch,
+# and remove the entry after the child has finished (`worker remove --branch`,
+# `review remove --branch`). A branch can be registered once per registry, and never
+# a protected or the default branch. A review branch must start with `review/`. The
+# review teardown also removes the worktree T3 Code made on the review branch and
+# deletes the branch, when it holds no commit beyond origin/<default> and the worktree
+# is clean; otherwise both are kept and named on stderr.
 #
 # `review snapshot --worktree` is the form for a reviewer launched into a T3 Code
 # worktree (T3 accepts only git worktrees as a launch directory). It makes a detached
@@ -458,6 +472,49 @@ worker_remove_path() {
   update "$workers" 'del(.[$k])' --arg k "$key"
 }
 
+# ── Branches ───────────────────────────────────────────────────────────
+
+# check_branch <name>: a plain branch name that git accepts, which is neither HEAD,
+# nor protected, nor the default branch. Dies otherwise.
+check_branch() {
+  local name=$1 default=${PLAYBOOK_DEFAULT_BRANCH:-main}
+  case $name in
+    '' | -*) die "the branch name must not be empty or start with -" ;;
+  esac
+  git check-ref-format --branch "$name" >/dev/null 2>&1 || die "$name is not a valid branch name"
+  [ "$name" != HEAD ] || die "HEAD is not a branch name"
+  if protected_branch "$name" || [ "$name" = "$default" ]; then
+    die "$name is protected or the default branch; a branch registration must not name it"
+  fi
+}
+
+# branch_registered <file> <branch>: die when the registry already keys <branch>.
+branch_registered() {
+  if [ -r "$1" ] && jq -e --arg k "branch:$2" 'has($k)' "$1" >/dev/null 2>&1; then
+    die "branch $2 is already registered in $1"
+  fi
+}
+
+# worker add --branch <branch>: registers the branch of a worker that T3 Code launches
+# on it. The branch must not already key an entry, nor be the branch of another worker
+# entry (a thread-form or path-form one), because two bindings would push the same branch.
+worker_add_branch() {
+  local b=$1
+  check_branch "$b"
+  branch_registered "$workers" "$b"
+  update "$workers" '
+    if has($k) or any(.[]; (.branch // "") == $b) then error("worker add: branch \($b) is already registered to an entry")
+    else .[$k] = {branch: $b} end
+  ' --arg k "branch:$b" --arg b "$b"
+}
+
+# worker remove --branch <branch>: unregister the branch. Run it after the worker has
+# finished, because the worker is unguarded from this moment on.
+worker_remove_branch() {
+  [ -n "$1" ] || die "the branch must not be empty"
+  update "$workers" 'del(.[$k])' --arg k "branch:$1"
+}
+
 # ── Review snapshots ───────────────────────────────────────────────────
 
 # snapshot_package <root>: the package_id recorded in a snapshot's marker file.
@@ -626,6 +683,7 @@ review_worktree() {
 # --worktree or --worktree-dir the snapshot lives in a review worktree (review_worktree).
 review_snapshot() {
   local with_base=0 fetch=0 by_path=0 by_wt=0 wt_given=0 wt_dir="" fetch_remote="" fetch_ref=""
+  local by_branch=0 branch="" common=""
   local tid="" repo base head root pid oid
   while [ $# -gt 0 ]; do
     case $1 in
@@ -646,6 +704,13 @@ review_snapshot() {
         wt_dir=$2
         shift 2
         ;;
+      --branch)
+        [ $# -ge 2 ] || usage
+        by_path=1
+        by_branch=1
+        branch=$2
+        shift 2
+        ;;
       --with-base)
         with_base=1
         shift
@@ -660,7 +725,12 @@ review_snapshot() {
       *) break ;;
     esac
   done
-  if [ "$by_path" = 1 ]; then
+  if [ "$by_branch" = 1 ]; then
+    [ $# -eq 3 ] || usage
+    [ "$by_wt" = 0 ] || die "--branch cannot be combined with --worktree or --worktree-dir"
+    check_review_branch "$branch"
+    repo=$1 base=$2 head=$3
+  elif [ "$by_path" = 1 ]; then
     [ $# -eq 3 ] || usage
     repo=$1 base=$2 head=$3
   else
@@ -678,6 +748,10 @@ review_snapshot() {
     [[ $oid =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "$oid is not a full commit id"
     git -C "$repo" cat-file -e "$oid^{commit}" 2>/dev/null || die "$oid is not a commit in $repo"
   done
+  if [ "$by_branch" = 1 ]; then
+    common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) \
+      || die "$repo is not a git repository"
+  fi
   if [ "$by_wt" = 1 ]; then
     if [ "$wt_given" = 1 ] && [ -z "$wt_dir" ]; then die "--worktree-dir needs a directory"; fi
     review_worktree "$repo" "$base" "$head" "$with_base" "$wt_dir"
@@ -690,7 +764,12 @@ review_snapshot() {
   fi
   root=$(realpath -e -- "$root")
   pid=$(basename -- "$root")
-  if [ "$by_path" = 1 ]; then
+  if [ "$by_branch" = 1 ]; then
+    if ! register_branch_review "$branch" "$root" "$pid" "$common"; then
+      discard "$root"
+      die "could not register the review branch $branch"
+    fi
+  elif [ "$by_path" = 1 ]; then
     if ! register_review "$root" "$root" "$pid"; then
       discard "$root"
       die "could not register the snapshot root $root"
@@ -731,13 +810,102 @@ review_remove_key() {
   fi
 }
 
-# review_remove <thread-id> | --path <snapshot-root>
+# check_review_branch <branch>: a review branch is named review/<pr>-<short-head>, and
+# it must be a plain branch that is not protected and not registered yet.
+check_review_branch() {
+  case $1 in
+    review/*) ;;
+    *) die "a review branch must start with review/, not $1" ;;
+  esac
+  check_branch "$1"
+  branch_registered "$reviews" "$1"
+}
+
+# register_branch_review <branch> <root> <package-id> <common-dir>: the branch key of a
+# review. The caller holds nothing; the registration takes the lock itself.
+register_branch_review() {
+  local status=0
+  lock_take "$reviews"
+  write_registry "$reviews" '
+    if has($k) then error("review: branch \($b) is already registered")
+    else .[$k] = {snapshot_root: $r, package_id: $p, branch: $b, common_dir: $c} end
+  ' --arg k "branch:$1" --arg b "$1" --arg r "$2" --arg p "$3" --arg c "$4" || status=1
+  lock_release
+  return "$status"
+}
+
+# drop_review_branch <common-dir> <branch>: remove the worktree that holds the review
+# branch (T3 Code made it; git refuses a dirty one), then delete the branch when it has
+# no commit beyond origin/<default>. Anything else is kept and named on stderr.
+drop_review_branch() {
+  local common=$1 name=$2 ref default=${PLAYBOOK_DEFAULT_BRANCH:-main} listing main wt ahead
+  ref="refs/heads/$name"
+  listing=$(git --git-dir="$common" worktree list --porcelain) || {
+    echo "playbook-registry: cannot list the worktrees of $common; $ref is kept" >&2
+    return 0
+  }
+  main=$(sed -n '1s/^worktree //p' <<<"$listing")
+  wt=$(awk -v r="branch $ref" '/^worktree /{p=substr($0, 10)} $0 == r {print p; exit}' <<<"$listing")
+  if [ -n "$wt" ] && [ "$wt" != "$main" ]; then
+    if ! git --git-dir="$common" worktree remove "$wt" >&2; then
+      echo "playbook-registry: review worktree $wt is not clean or not removable; $ref is kept" >&2
+      return 0
+    fi
+  fi
+  git --git-dir="$common" rev-parse -q --verify "$ref" >/dev/null 2>&1 || return 0
+  if ! git --git-dir="$common" rev-parse -q --verify "refs/remotes/origin/$default" >/dev/null 2>&1; then
+    echo "playbook-registry: refs/remotes/origin/$default is missing; $ref is kept" >&2
+    return 0
+  fi
+  ahead=$(git --git-dir="$common" rev-list --count "$ref" --not "refs/remotes/origin/$default") || return 0
+  if [ "$ahead" != 0 ]; then
+    echo "playbook-registry: $ref has $ahead commit(s) beyond origin/$default; kept" >&2
+    return 0
+  fi
+  git --git-dir="$common" branch -D -- "$name" >&2 || echo "playbook-registry: could not delete $ref" >&2
+}
+
+# review_remove_branch <branch>: the teardown of a branch-keyed review. It unregisters the
+# branch, deletes the snapshot when this review made it, then drops the review worktree
+# and branch (drop_review_branch). The registry entry is read and removed under one lock.
+review_remove_branch() {
+  local name=$1 key root="" pid="" common=""
+  key="branch:$name"
+  lock_take "$reviews"
+  if [ -r "$reviews" ]; then
+    if ! jq -e --arg k "$key" 'has($k)' "$reviews" >/dev/null 2>&1; then
+      echo "playbook-registry: no review registration for branch $name" >&2
+    fi
+    root=$(jq -r --arg k "$key" '.[$k].snapshot_root // ""' "$reviews" 2>/dev/null) || root=""
+    pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
+    common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
+  fi
+  if ! write_registry "$reviews" 'del(.[$k])' --arg k "$key"; then
+    lock_release
+    die "could not update $reviews"
+  fi
+  lock_release
+  if [ -n "$root" ] && [ -n "$pid" ] && [ -f "$root/.playbook-snapshot" ] \
+    && [ "$(snapshot_package "$root")" = "$pid" ]; then
+    discard "$root"
+  fi
+  if [ -n "$common" ]; then
+    drop_review_branch "$common" "$name"
+  fi
+}
+
+# review_remove <thread-id> | --path <snapshot-root> | --branch <branch>
 review_remove() {
   local key
   if [ "$1" = --path ]; then
     [ -n "${2:-}" ] || die "the snapshot root must not be empty"
     key=$(realpath -m -- "$2") || die "cannot resolve $2"
     review_remove_key "$key"
+    return
+  fi
+  if [ "$1" = --branch ]; then
+    [ -n "${2:-}" ] || die "the branch must not be empty"
+    review_remove_branch "$2"
     return
   fi
   [ -n "$1" ] || die "the thread id must not be empty"
@@ -810,7 +978,10 @@ case $1 in
     need $# 2 5
     case $2 in
       add)
-        if [ "${3:-}" = --path ]; then
+        if [ "${3:-}" = --branch ]; then
+          need $# 4 4
+          worker_add_branch "$4"
+        elif [ "${3:-}" = --path ]; then
           need $# 4 5
           worker_add_path "${4:-}" "${5:-}"
         else
@@ -819,7 +990,10 @@ case $1 in
         fi
         ;;
       remove)
-        if [ "${3:-}" = --path ]; then
+        if [ "${3:-}" = --branch ]; then
+          need $# 4 4
+          worker_remove_branch "$4"
+        elif [ "${3:-}" = --path ]; then
           need $# 4 4
           worker_remove_path "$4"
         else

@@ -1417,6 +1417,178 @@ git -C "$wsrc" worktree prune
 unknown_out=$(wregistry bash "$hooks/playbook-registry.sh" review remove --path "$wwt" 2>&1)
 check "review remove: an unknown key is named, not silently ignored" grep -q 'no review registration' <<<"$unknown_out"
 
+# ── Branch keys: a child T3 Code launches on a branch is bound by that branch ──
+# T3 Code creates the child's worktree at launch on the named branch, so the registry
+# keys "branch:<name>" and the guards match the branch of the session directory. A
+# detached HEAD or a directory outside any repository matches nothing.
+bk=$tmp/bkeys
+bkrepo=$bk/repo
+bkreg=$bk/workers.json
+bkrev=$bk/reviews.json
+mkdir -p "$bkrepo/src" "$bk/plain" "$bk/worktrees"
+git -C "$bkrepo" init -q -b main
+git -C "$bkrepo" config user.name fixture
+git -C "$bkrepo" config user.email fixture@example.invalid
+git -C "$bkrepo" config commit.gpgsign false
+git -C "$bkrepo" config core.hooksPath ''
+echo one >"$bkrepo/a.txt"
+echo base >"$bkrepo/src/x.txt"
+git -C "$bkrepo" add -A
+git -C "$bkrepo" commit -qm base
+bkbase=$(git -C "$bkrepo" rev-parse HEAD)
+git -C "$bkrepo" update-ref refs/remotes/origin/main "$bkbase"
+echo two >"$bkrepo/a.txt"
+git -C "$bkrepo" commit -qam head
+bkhead=$(git -C "$bkrepo" rev-parse HEAD)
+git -C "$bkrepo" worktree add -q -b feature/b1 "$bk/wt-a" "$bkbase"
+git -C "$bkrepo" worktree add -q -b feature/b2 "$bk/wt-b" "$bkbase"
+git -C "$bkrepo" worktree add -q --detach "$bk/wt-detached" "$bkbase"
+git -C "$bkrepo" worktree add -q -b review/1-abc "$bk/wt-rev" "$bkbase"
+bkrev_wt=$(realpath "$bk/wt-rev")
+echo '{}' >"$bkreg"
+echo '{}' >"$bkrev"
+BKW=(PLAYBOOK_WORKER_REGISTRY="$bkreg")
+BKR=(PLAYBOOK_REVIEW_REGISTRY="$bkrev")
+
+# bkreg_run <args...>: playbook-registry.sh with the branch test registries.
+bkreg_run() {
+  (cd "$tmp" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_WORKER_REGISTRY="$bkreg" \
+    PLAYBOOK_REVIEW_REGISTRY="$bkrev" PLAYBOOK_COORDINATOR_REGISTRY="$pcoord" \
+    PLAYBOOK_WORKTREES_ROOT="$bk/worktrees" bash "$hooks/playbook-registry.sh" "$@")
+}
+
+# Registration: a branch is registered once, never protected, and never twice.
+check "branch: worker add --branch registers a feature branch" bkreg_run worker add --branch feature/b1
+check "branch: the entry is keyed branch:<name>" jq -e '.["branch:feature/b1"].branch == "feature/b1"' "$bkreg"
+refuses "branch: main cannot be registered" bkreg_run worker add --branch main
+refuses "branch: develop cannot be registered" bkreg_run worker add --branch develop
+refuses "branch: HEAD is not a branch" bkreg_run worker add --branch HEAD
+refuses "branch: a name with .. is refused" bkreg_run worker add --branch 'feature/a..b'
+refuses "branch: a name that starts with a dash is refused" bkreg_run worker add --branch -x
+refuses "branch: a second registration of the same branch is refused" bkreg_run worker add --branch feature/b1
+check "branch: a thread entry on feature/b2 is registered" bkreg_run worker add w-dup "$bk/wt-b" feature/b2
+refuses "branch: a branch that another worker entry names is refused" bkreg_run worker add --branch feature/b2
+check "branch: that other entry is removed again" bkreg_run worker remove w-dup
+check "branch: a thread entry on the second worktree (precedence)" bkreg_run worker add w-thr "$bk/wt-b"
+
+# The worker guard: the session directory's branch binds the worktree T3 Code created.
+GUARD_DIR=$bk/wt-a expect_allow "branch: a session on the registered branch edits inside its worktree" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$bk/wt-a/src/new.rs\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_deny "branch: the same session cannot edit outside its worktree" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a/src expect_deny "branch: a session in a subdirectory is bound through the toplevel" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a/src expect_allow "branch: the toplevel of a subdirectory session is writable" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$bk/wt-a/top.txt\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-b expect_allow "branch: an unregistered branch is not guarded" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-detached expect_allow "branch: a detached HEAD matches no branch key" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/plain expect_allow "branch: a directory outside any repository matches no branch key" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_deny "branch: a bound worker cannot push main" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a push origin main")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_deny "branch: a bound worker cannot push another worker's branch" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a push origin feature/b2")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_allow "branch: a bound worker pushes its own branch" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a push origin feature/b1")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_deny "branch: a bound worker cannot switch away from its branch" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a switch -c other")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_deny "branch: a bound worker cannot checkout another branch" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a checkout main")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_deny "branch: a bound worker cannot rename its branch" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a branch -m renamed")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_allow "branch: a bound worker may run read-only git" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a status")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a expect_allow "branch: a bound worker may restore files without moving its branch" "$WORKER" \
+  "$(bash_call "git -C $bk/wt-a restore a.txt")" "${BKW[@]}"
+GUARD_GONE=1 expect_deny "branch: a removed session directory is refused while a branch is registered" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+
+# Precedence: environment, then thread entry, then path key, then branch key.
+GUARD_DIR=$bk/wt-a expect_deny "precedence: the thread entry beats the branch key" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$bk/wt-a/src/a.rs\"}")" "${BKW[@]}" T3CODE_THREAD_ID=w-thr
+GUARD_DIR=$bk/wt-a expect_allow "precedence: the thread entry's worktree is writable" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$bk/wt-b/src/a.rs\"}")" "${BKW[@]}" T3CODE_THREAD_ID=w-thr
+GUARD_DIR=$bk/wt-a expect_allow "precedence: the environment worktree beats the branch key" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$bk/wt-b/src/a.rs\"}")" "${BKW[@]}" PLAYBOOK_WORKER_WORKTREE="$bk/wt-b"
+check "precedence: a path key for a subdirectory of the bound worktree" \
+  bkreg_run worker add --path "$bk/wt-a/src" inner
+GUARD_DIR=$bk/wt-a/src expect_deny "precedence: the path key beats the branch key" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$bk/wt-a/top.txt\"}")" "${BKW[@]}"
+GUARD_DIR=$bk/wt-a/src expect_allow "precedence: the path key's own tree is writable" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$bk/wt-a/src/q.rs\"}")" "${BKW[@]}"
+check "precedence: the path key is removed again" bkreg_run worker remove --path "$bk/wt-a/src"
+check "precedence: the thread entry is removed again" bkreg_run worker remove w-thr
+
+# Inactive guard: no session key matches, so it exits before reading stdin.
+GUARD_DIR=$bk/plain open_stdin_guard "$WORKER" "${BKW[@]}"
+if [ "$RC" -eq 0 ]; then
+  pass=$((pass + 1))
+else
+  fail=$((fail + 1))
+  echo "FAIL: branch: an unmatched session must exit before reading stdin (rc $RC)"
+fi
+GUARD_DIR=$bk/wt-a open_stdin_guard "$WORKER" "${BKW[@]}"
+if [ "$RC" -eq 124 ]; then
+  pass=$((pass + 1))
+else
+  fail=$((fail + 1))
+  echo "FAIL: branch: a matched session must read stdin (rc $RC)"
+fi
+
+# Coordinator gate: an active coordinator may register branches; a draining one may not.
+expect_allow "gate: an active coordinator may register a worker branch" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker add --branch feature/x')" "${COORD_ENV[@]}"
+expect_deny "gate: a draining coordinator cannot register a worker branch" "$COORD" \
+  "$(bash_call 'playbook-registry.sh worker add --branch feature/x')" "${drain_env_s[@]}"
+
+# Reviewer: a snapshot keyed by a review branch, confined by the reviewer guard.
+bkroot=$(bkreg_run review snapshot --branch review/1-abc "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || bkroot=""
+check "branch review: the snapshot is built and printed" test -n "$bkroot" -a -f "$bkroot/tree/a.txt"
+check "branch review: the snapshot is the head tree and has no .git" \
+  bash -c "grep -qx two '$bkroot/tree/a.txt' && test ! -e '$bkroot/tree/.git'"
+check "branch review: the registry key is branch:<review branch>" \
+  jq -e --arg r "$bkroot" '.["branch:review/1-abc"].snapshot_root == $r and .["branch:review/1-abc"].branch == "review/1-abc"' "$bkrev"
+refuses "branch review: a branch outside review/ is refused" bkreg_run review snapshot --branch feature/zz "$bkrepo" "$bkbase" "$bkhead"
+refuses "branch review: a protected branch is refused" bkreg_run review snapshot --branch main "$bkrepo" "$bkbase" "$bkhead"
+refuses "branch review: a second snapshot on the same branch is refused" bkreg_run review snapshot --branch review/1-abc "$bkrepo" "$bkbase" "$bkhead"
+refuses "branch review: --branch cannot combine with --worktree" bkreg_run review snapshot --branch review/9-x --worktree "$bkrepo" "$bkbase" "$bkhead"
+check "branch review: refused snapshots leave no registration behind" \
+  jq -e 'keys == ["branch:review/1-abc"]' "$bkrev"
+GUARD_DIR=$bk/wt-rev expect_allow "branch review: the reviewer reads inside the snapshot" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$bkroot/tree/a.txt\"}")" "${BKR[@]}"
+GUARD_DIR=$bk/wt-rev expect_deny "branch review: a read outside the snapshot is denied" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$out/secret.txt\"}")" "${BKR[@]}"
+GUARD_DIR=$bk/wt-rev expect_deny "branch review: the reviewer cannot read its own checkout" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$bk/wt-rev/a.txt\"}")" "${BKR[@]}"
+GUARD_DIR=$bk/wt-rev expect_deny "branch review: the reviewer has no shell" "$REVIEWER" \
+  "$(bash_call 'ls')" "${BKR[@]}"
+GUARD_DIR=$bk/wt-b expect_allow "branch review: an unregistered branch is not guarded" "$REVIEWER" \
+  "$(tool_call Read "{\"file_path\":\"$out/secret.txt\"}")" "${BKR[@]}"
+
+# Teardown: the snapshot, the registration, the T3 worktree and the review branch go.
+check "branch teardown: review remove --branch removes the registration" \
+  bkreg_run review remove --branch review/1-abc
+check "branch teardown: the snapshot is deleted" test ! -e "$bkroot"
+check "branch teardown: the review worktree is removed" \
+  bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bkrev_wt'"
+check "branch teardown: the review branch with no commit beyond origin/main is deleted" \
+  bash -c "! git -C '$bkrepo' rev-parse -q --verify refs/heads/review/1-abc"
+check "branch teardown: the registration is gone" jq -e 'has("branch:review/1-abc") | not' "$bkrev"
+# A review branch with a commit beyond origin/main keeps its branch; its clean worktree still goes.
+git -C "$bkrepo" worktree add -q -b review/2-keep "$bk/wt-keep" "$bkhead"
+keep_root=$(bkreg_run review snapshot --branch review/2-keep "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || keep_root=""
+check "branch teardown: the kept review's snapshot is registered" test -n "$keep_root" -a -d "$keep_root/tree"
+bkreg_run review remove --branch review/2-keep >/dev/null 2>"$tmp/teardown-err" || true
+check "branch teardown: a kept branch is not deleted" git -C "$bkrepo" rev-parse -q --verify refs/heads/review/2-keep
+check "branch teardown: the kept review's snapshot is deleted" test ! -e "$keep_root"
+check "branch teardown: the kept review's registration is gone" jq -e 'has("branch:review/2-keep") | not' "$bkrev"
+check "branch teardown: the kept branch's stderr names it" grep -q 'review/2-keep' "$tmp/teardown-err"
+check "branch teardown: worker remove --branch unregisters" bkreg_run worker remove --branch feature/b1
+GUARD_DIR=$bk/wt-a expect_allow "branch teardown: an unregistered branch is no longer guarded" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
+
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

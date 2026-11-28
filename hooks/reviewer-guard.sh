@@ -8,10 +8,14 @@
 # snapshot root or lies inside one (a path key written by
 # `playbook-registry.sh review snapshot --path`, or a review worktree root written
 # by `review snapshot --worktree`, whose snapshot_root is a subdirectory of it; the
-# deepest one wins). The
-# lookup happens before stdin is read. Missing or malformed registry, or no match,
-# exit 0 at once. A session whose directory was removed is denied while any path
-# key is registered.
+# deepest one wins), or when the session's branch (`git -C "$PWD" symbolic-ref
+# --short -q HEAD`) is registered under "branch:<name>" by
+# `playbook-registry.sh review snapshot --branch <review/...>`, which is how T3 Code
+# binds a reviewer whose launch directory is a worktree on that branch. Precedence
+# is the thread id, the path key, then the branch key (find_session_entry in
+# guard-lib.sh). The lookup happens before stdin is read. Missing or malformed
+# registry, or no match, exit 0 at once. A session whose directory was removed is
+# denied while any path or branch key is registered.
 #
 # The registry entry of a reviewer must carry "snapshot_root": the .git-free,
 # read-only directory the review is confined to. Only these tools are allowed:
@@ -38,29 +42,20 @@ here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 . "$here/guard-lib.sh"
 
 registry=${PLAYBOOK_REVIEW_REGISTRY:-$HOME/.local/state/agent-playbook/review-threads.json}
-tid=$(thread_id)
-entry=""
-if [ -n "$tid" ] && entry=$(registry_entry "$registry" "$tid"); then
-  :
-else
-  prc=0
-  entry=$(pwd_path_entry "$registry") || prc=$?
-  case $prc in
-    0) ;;
-    1) exit 0 ;;
-    *)
-      if registry_has_path_keys "$registry"; then
-        deny "reviewer-guard: the session directory was removed and cannot be matched to a review snapshot; refusing all tools"
-      fi
-      exit 0
-      ;;
-  esac
-fi
+prc=0
+find_session_entry "$registry" || prc=$?
+case $prc in
+  0) ;;
+  1) exit 0 ;;
+  *)
+    deny "reviewer-guard: the session directory was removed and cannot be matched to a review snapshot; refusing all tools"
+    ;;
+esac
 
 HOOK_INPUT=$(cat)
 tool=$(jq -r '.tool_name // ""' <<<"$HOOK_INPUT") || deny "reviewer-guard: unreadable hook input"
 
-snapshot_raw=$(jq -r '.snapshot_root // ""' <<<"$entry")
+snapshot_raw=$(jq -r '.snapshot_root // ""' <<<"$ENTRY")
 [ -n "$snapshot_raw" ] || deny "reviewer-guard: review registry entry has no snapshot_root; refusing every tool"
 ROOT=$(realpath -e -- "$snapshot_raw" 2>/dev/null) || ROOT=""
 [ -n "$ROOT" ] && [ -d "$ROOT" ] || deny "reviewer-guard: snapshot_root does not resolve to a directory; refusing every tool"

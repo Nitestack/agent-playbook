@@ -5,12 +5,20 @@
 # ($PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID) is listed in the worker registry
 # (${PLAYBOOK_WORKER_REGISTRY:-$HOME/.local/state/agent-playbook/worker-threads.json},
 # entry {"worktree": ..., "branch": ...}), or when the session directory ($PWD,
-# resolved with realpath) is a registered worktree or lies inside one. A path key
+# resolved with realpath) is a registered worktree or lies inside one, or when the
+# session's branch (`git -C "$PWD" symbolic-ref --short -q HEAD`) is registered under
+# the key "branch:<name>" by `playbook-registry.sh worker add --branch`. A path key
 # is the canonical worktree written by `playbook-registry.sh worker add --path`;
-# the deepest one wins. The environment wins over the entries. Otherwise exit 0
-# before reading stdin. The worktree is resolved with realpath; if it does not
-# resolve to a directory every tool call is denied (fail closed). A session whose
-# directory was removed is denied while any path key is registered.
+# the deepest one wins. Precedence, decided by find_session_entry in guard-lib.sh:
+# the environment, then the thread entry, then the path key, then the branch key.
+# A branch-bound session's worktree is the toplevel of its session directory, so
+# on T3 Code the guard binds the worktree T3 created on that branch. A detached
+# HEAD or a directory outside a repository matches no branch key. A branch-bound
+# worker may not switch, rename or delete its branch, because that would unbind it.
+# Otherwise exit 0 before reading stdin. The worktree is resolved with realpath;
+# if it does not resolve to a directory every tool call is denied (fail closed). A
+# session whose directory was removed is denied while any path or branch key is
+# registered.
 #
 # Relative paths count from the directory the tool runs in: the call's
 # `workdir`/`cwd` (Codex) or the session `cwd` (Claude Code), else the worktree.
@@ -51,34 +59,31 @@ here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 
 # The environment binds first; then the worker registry entry of this thread; then
 # the path-keyed entry of the session directory (a worktree registered before its
-# child was launched into it). All three lookups happen before stdin is read, so
-# an inactive guard never blocks.
+# child was launched into it); then the branch key of the session's branch (a
+# worktree T3 Code created on a registered branch, whose toplevel is the worktree).
+# All lookups happen before stdin is read, so an inactive guard never blocks.
 WORKTREE=${PLAYBOOK_WORKER_WORKTREE:-}
 ENTRY_BRANCH=""
+SESSION_BRANCH=""
 if [ -z "$WORKTREE" ]; then
   wreg=${PLAYBOOK_WORKER_REGISTRY:-$HOME/.local/state/agent-playbook/worker-threads.json}
-  tid=$(thread_id)
-  entry=""
-  if [ -n "$tid" ] && entry=$(registry_entry "$wreg" "$tid"); then
-    :
-  else
-    prc=0
-    entry=$(pwd_path_entry "$wreg") || prc=$?
-    case $prc in
-      0) ;;
-      1) exit 0 ;;
-      *)
-        # The session directory is gone, so it cannot be matched. Refuse when a
-        # worktree is registered by path; otherwise this session is not ours.
-        if registry_has_path_keys "$wreg"; then
-          deny "worker-guard: the session directory was removed and cannot be matched to a registered worktree; refusing all tools"
-        fi
-        exit 0
-        ;;
-    esac
+  prc=0
+  find_session_entry "$wreg" || prc=$?
+  case $prc in
+    0) ;;
+    1) exit 0 ;;
+    *)
+      # The session directory is gone, so it cannot be matched. Refuse while a
+      # worktree or branch is registered; otherwise this session is not ours.
+      deny "worker-guard: the session directory was removed and cannot be matched to a registered worktree or branch; refusing all tools"
+      ;;
+  esac
+  WORKTREE=$(jq -r '.worktree // ""' <<<"$ENTRY")
+  ENTRY_BRANCH=$(jq -r '.branch // ""' <<<"$ENTRY")
+  if [ -n "$SESSION_BRANCH" ]; then
+    WORKTREE=$SESSION_TOPLEVEL
+    ENTRY_BRANCH=$SESSION_BRANCH
   fi
-  WORKTREE=$(jq -r '.worktree // ""' <<<"$entry")
-  ENTRY_BRANCH=$(jq -r '.branch // ""' <<<"$entry")
 fi
 
 WT=$(realpath -e -- "$WORKTREE" 2>/dev/null) || WT=""
@@ -206,13 +211,33 @@ push_allowed() {
 
 # git_allowed: W is a git command. Sets REASON and returns 1 when it is denied.
 git_allowed() {
-  local d
+  local d a
   git_parse
   if [ -n "$GIT_BAD" ]; then
     REASON=$GIT_BAD
     return 1
   fi
   if git_is_readonly; then return 0; fi
+  # A branch-bound session is found by its branch. Moving off that branch would drop
+  # the session out of the guard, so such a worker may not switch or rename branches.
+  if [ -n "$SESSION_BRANCH" ]; then
+    case $GIT_SUB in
+      checkout | switch | symbolic-ref | update-ref | worktree)
+        REASON="this worker is bound to branch $SESSION_BRANCH; git $GIT_SUB could leave it. Keep the branch (git restore changes files)"
+        return 1
+        ;;
+      branch)
+        for a in "${GIT_ARGS[@]}"; do
+          case $a in
+            -m | -M | -c | -C | -d | -D | -f | --move | --copy | --delete | --force | --move=* | --copy=*)
+              REASON="this worker is bound to branch $SESSION_BRANCH; git branch $a would rename or delete it"
+              return 1
+              ;;
+          esac
+        done
+        ;;
+    esac
+  fi
   if [ "${#GIT_DIRS[@]}" -eq 0 ]; then
     REASON="mutating git must name the worktree: git -C \"\$PLAYBOOK_WORKER_WORKTREE\" $GIT_SUB ..."
     return 1
