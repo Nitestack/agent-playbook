@@ -66,7 +66,7 @@
         </div>
       </div>
       <pre class="term__body"><span class="term__line"><span class="prompt">$</span> bash hooks/tests/test-hooks.sh</span>
-<span class="term__line term__line--ok">test-hooks: 388 passed, 0 failed</span>
+<span class="term__line term__line--ok">test-hooks: 618 passed, 0 failed</span>
 <span class="term__line"><span class="prompt">$</span> bash hooks/tests/lint-skills.sh</span>
 <span class="term__line term__line--ok">skill lint: ok (10 skills)</span></pre>
     </figure>
@@ -284,7 +284,7 @@
       <h3>Each wakeup runs one pass, then ends the turn</h3>
       <ol class="steps steps--interactive">
         <li data-wakeup-step="1"><strong>Verify completions</strong> by exact PR, branch and 40-char SHA. Never claim done from memory.</li>
-        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review snapshot (<code>review snapshot --path</code>) and launch <code>blind-review</code> into it with the brief, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
+        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review worktree and snapshot (<code>review snapshot --worktree</code>) and launch <code>blind-review</code> into its root with the brief, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
         <li data-wakeup-step="3"><strong>Refill slots</strong> immediately with the next ready ticket using <code>ticket-implement</code>.</li>
         <li data-wakeup-step="4"><strong>Hygiene &amp; check rotation:</strong> settle finished children, route <code>safe-cleanup</code> for confirmed merges, and check <code>playbook-registry.sh status</code> for <code>ROTATE_DUE</code>.</li>
         <li data-wakeup-step="5"><strong>Stop the turn.</strong> Never wait in a loop; children, watches and the 20-minute heartbeat wake the shift.</li>
@@ -403,7 +403,7 @@
         <tbody>
           <tr>
             <th scope="row" data-label="Role">Coordinator</th>
-            <td data-label="Allows">Read tools, read-only git and <code>gh</code>, <code>gh issue</code> create/comment, GET-only <code>gh api</code>, publish broker (status only while draining), <code>playbook-registry.sh</code> except removing itself or a retired entry</td>
+            <td data-label="Allows">Read tools, read-only git and <code>gh</code>, <code>gh issue</code> create/comment, GET-only <code>gh api</code>, <code>git worktree add</code> for a worker (<code>-b</code> branch under the worktrees root) or a review (<code>--detach</code>), publish broker (status only while draining), <code>playbook-registry.sh</code> except removing itself or a retired entry</td>
             <td data-label="Denies">Repo writes, builds, tests, mutating git, merges by CLI or forge tool, wait loops, dispatches while draining or as a <code>candidate</code>, and everything except teardown/reads once <code>retired</code></td>
             <td data-label="Active when">Thread id (<code>PLAYBOOK_THREAD_ID</code>, else <code>T3CODE_THREAD_ID</code>) is in the coordinator registry</td>
           </tr>
@@ -541,11 +541,11 @@ hooks/playbook-registry.sh abort &lt;handoff-marker&gt;</code></pre>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="review" hidden>
-        <p class="cli-box__desc">Build a blob-exact, read-only, <code>.git</code>-free snapshot registered by its root, so the reviewer is guarded from its first call. Then tear it down after the verdict.</p>
+        <p class="cli-box__desc">Build a review worktree whose blob-exact, read-only, <code>.git</code>-free snapshot the reviewer is confined to. Register its root before the launch, so the reviewer is guarded from its first call. Then tear it down after the verdict.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh review snapshot --path --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;
-hooks/playbook-registry.sh review remove --path &lt;snapshot-root&gt;</code></pre>
+<pre class="code"><code>hooks/playbook-registry.sh review snapshot --worktree --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;
+hooks/playbook-registry.sh review remove --path &lt;worktree-root&gt;</code></pre>
         </div>
       </div>
 
@@ -565,7 +565,7 @@ hooks/playbook-registry.sh show worker</code></pre>
         <caption>When each guard is active</caption>
         <thead><tr><th scope="col">Guard</th><th scope="col">Active when</th><th scope="col">Settings</th></tr></thead>
         <tbody>
-          <tr><td data-label="Guard"><code>coordinator-guard.sh</code></td><td data-label="Active when">the thread id is in the coordinator registry</td><td data-label="Settings"><code>PLAYBOOK_COORDINATOR_REGISTRY</code> overrides the registry path</td></tr>
+          <tr><td data-label="Guard"><code>coordinator-guard.sh</code></td><td data-label="Active when">the thread id is in the coordinator registry</td><td data-label="Settings"><code>PLAYBOOK_COORDINATOR_REGISTRY</code> overrides the registry path; <code>PLAYBOOK_WORKTREES_ROOT</code> is where <code>git worktree add</code> may create worktrees; <code>PLAYBOOK_DEFAULT_BRANCH</code> is the worker base branch</td></tr>
           <tr><td data-label="Guard"><code>worker-guard.sh</code></td><td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, or the thread id is in the worker registry</td><td data-label="Settings"><code>PLAYBOOK_WORKER_BRANCH</code>, <code>PLAYBOOK_PROTECTED_BRANCHES</code>, <code>PLAYBOOK_WORKER_REGISTRY</code></td></tr>
           <tr><td data-label="Guard"><code>reviewer-guard.sh</code></td><td data-label="Active when">the thread id is in the review registry with a <code>snapshot_root</code></td><td data-label="Settings"><code>PLAYBOOK_REVIEW_REGISTRY</code> overrides the registry path</td></tr>
         </tbody>
