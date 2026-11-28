@@ -14,7 +14,8 @@
 # binds a reviewer whose launch directory is a worktree on that branch. Precedence
 # is the thread id, the path key, then the branch key (find_session_entry in
 # guard-lib.sh). The first branch match records the review worktree as a path key, so a
-# detached HEAD there stays bound; a second worktree on the same branch is denied. The
+# detached HEAD there stays bound, and the first match (by branch or path) pins the thread id;
+# a second worktree on the same branch is denied. The
 # lookup and that recording happen before stdin is read. Missing or malformed
 # registry, or no match, exit 0 at once. A session whose directory was removed is
 # denied while any path or branch key is registered.

@@ -2,7 +2,7 @@
 # Writes the guard registries, so nobody has to edit their JSON by hand.
 #
 # Usage:
-#   playbook-registry.sh coordinator add <thread-id> [slice]
+#   playbook-registry.sh coordinator add <thread-id> [slice] [--marker <handoff-marker>]
 #   playbook-registry.sh coordinator remove <thread-id>
 #   playbook-registry.sh status [thread-id]
 #   playbook-registry.sh renew
@@ -28,7 +28,8 @@
 # Coordinator lifecycle (entries of coordinator-threads.json):
 #   active     --renew--> active (new generation, started_at reset, cancel_count kept)
 #   active     --drain <marker>--> draining (15 minute drain deadline)
-#   draining   --coordinator add <tid>--> tid is a candidate bound to the marker (automatic)
+#   draining   --coordinator add <tid> --marker <m>--> tid is a candidate bound to the marker
+#                 (without the marker: another slice enrolls as active, the drained slice is refused)
 #   draining   --bind-candidate <tid>--> tid is a candidate (explicit, for an existing thread)
 #   candidate  --takeover <pred> <marker>--> candidate becomes active, pred retired (one step)
 #   draining   --abort <marker>--> active again, the bound candidate is retired
@@ -64,7 +65,8 @@
 # `review snapshot --branch <b>` key the entry "branch:<b>"; the guards match the
 # branch of the session directory (see guard-lib.sh). Register before the launch,
 # and remove the entry after the child has finished (`worker remove --branch`,
-# `review remove --branch`). The first match of a branch key records the worktree of
+# `review remove --branch`). The first match also pins the session thread id (a key
+# with "pinned_to"), by branch or by path. The first match of a branch key records the worktree of
 # the session as a path key in the same registry (sticky binding), so a detached HEAD
 # in that worktree, during a rebase, stays guarded. Removing the branch removes that
 # path key with it, in the same locked write. A second worktree on the same branch is
@@ -121,26 +123,23 @@ now_iso() {
   date -u +%Y-%m-%dT%H:%M:%SZ
 }
 
-# lock_take <file>: take <file>.lock (mkdir is atomic), waiting about 10 seconds.
-# The EXIT trap releases it if the process dies first; lock_release restores the
-# trap the caller had.
+# lock_take <file>: take <file>.lock (a mkdir lock with a PID check, see guard-lib.sh),
+# waiting about 10 seconds. A lock whose owner died, or that is older than 30 seconds,
+# is broken. The EXIT trap releases it if the process dies first; lock_release restores
+# the trap the caller had.
 lock_take() {
-  local file=$1 tries=0
+  local file=$1
   (umask 077 && mkdir -p -- "$(dirname -- "$file")")
   LOCK=$file.lock
-  until mkdir -- "$LOCK" 2>/dev/null; do
-    tries=$((tries + 1))
-    ((tries < 100)) || die "cannot take the lock $LOCK; remove it if no other writer runs"
-    sleep 0.1
-  done
+  lock_acquire "$LOCK" 100 || die "cannot take the lock $LOCK; another live writer holds it"
   LOCK_TRAP=$(trap -p EXIT)
-  trap '[ -z "${LOCK:-}" ] || rm -rf -- "$LOCK"' EXIT
+  trap '[ -z "${LOCK:-}" ] || lock_free "$LOCK"' EXIT
 }
 
 # lock_release: drop the lock now and put back the caller's EXIT trap.
 lock_release() {
   if [ -n "$LOCK" ]; then
-    rm -rf -- "$LOCK"
+    lock_free "$LOCK"
   fi
   LOCK=""
   trap - EXIT
@@ -193,47 +192,100 @@ require_caller() {
 
 # ── Coordinators ───────────────────────────────────────────────────────
 
-# coordinator add <thread-id> [slice]: enrolls a thread. An existing entry is never
-# changed. While one shift is draining, a new thread is not made active: it becomes
-# the candidate of that shift, bound to its handoff marker, so a successor can be
-# launched with the Handoff Packet and enroll itself as its first step. The
-# candidate cannot dispatch until `takeover`. Only one candidate may be bound, and
-# the slice must match the draining shift.
+# coordinator add <thread-id> [slice] [--marker <handoff-marker>]: enrolls a thread. An
+# existing entry is never changed. While one shift is draining, the enrollment depends on
+# the marker:
+#   - with --marker <m> (the Handoff Packet's marker): the thread is the successor, bound as
+#     the candidate of that shift. It cannot dispatch until `takeover`. Only one candidate
+#     may be bound, and the slice must match the draining shift;
+#   - without it, for a slice other than the draining one: the thread is enrolled as an
+#     active coordinator, so an unrelated thread never takes the successor's place;
+#   - without it, for the draining slice (or with no slice when the draining shift has none):
+#     refused, because it could be the successor without the marker.
+# Outside a drain, a marker matches nothing and is refused. An active enrollment refuses a
+# slice that another active or draining coordinator already owns (the check of `takeover`).
 coordinator_add() {
-  local tid=$1 slice=${2:-}
+  local tid=$1 slice=${2:-} marker=${3:-}
   [ -n "$tid" ] || die "the thread id must not be empty"
   lock_take "$coordinators"
   if ! write_registry "$coordinators" "$JQ_STATE"'
+    def enroll_active:
+      if $s != "" and any(to_entries[]; (.key != $t) and ((.value | st) == "active" or (.value | st) == "draining")
+                          and ((.value.slice // "") == $s))
+      then error("coordinator add: slice \($s) already has an active or draining owner")
+      else .[$t] = ({state: "active", draining: false, generation: 1, started_at: $now, cancel_count: 0}
+                    + (if $s == "" then {} else {slice: $s} end))
+      end;
     if has($t) then .
     else
       ([to_entries[] | select((.value | st) == "draining") | .key]) as $d
-      | if ($d | length) == 0 then
-          .[$t] = ({state: "active", draining: false, generation: 1, started_at: $now, cancel_count: 0}
-                   + (if $s == "" then {} else {slice: $s} end))
-        elif ($d | length) > 1 then
+      | if ($d | length) > 1 then
           error("coordinator add: more than one shift is draining; the owner must resolve it")
+        elif ($d | length) == 0 then
+          if $m != "" then error("coordinator add: no shift is draining under handoff marker \($m)")
+          else enroll_active end
         else ($d[0]) as $p
-          | if (.[$p].candidate // "") != "" then
-              error("coordinator add: \($p) is already bound to candidate \(.[$p].candidate)")
-            elif $s != "" and $s != (.[$p].slice // "") then
-              error("coordinator add: slice \($s) is not the draining slice \(.[$p].slice // "")")
-            else .[$p].candidate = $t
-              | .[$t] = {state: "candidate", draining: false, predecessor: $p,
-                         handoff_marker: (.[$p].handoff_marker // ""), slice: (.[$p].slice // ""),
-                         generation: (.[$p].generation // 1), started_at: $now}
+          | if $m != "" then
+              if $m != (.[$p].handoff_marker // "") then
+                error("coordinator add: the handoff marker does not match the draining shift \($p)")
+              elif (.[$p].candidate // "") != "" then
+                error("coordinator add: \($p) is already bound to candidate \(.[$p].candidate)")
+              elif $s != "" and $s != (.[$p].slice // "") then
+                error("coordinator add: slice \($s) is not the draining slice \(.[$p].slice // "")")
+              else .[$p].candidate = $t
+                | .[$t] = {state: "candidate", draining: false, predecessor: $p,
+                           handoff_marker: (.[$p].handoff_marker // ""), slice: (.[$p].slice // ""),
+                           generation: (.[$p].generation // 1), started_at: $now}
+              end
+            elif $s == (.[$p].slice // "") then
+              error("coordinator add: slice \(if $s == "" then "(none)" else $s end) is draining under \($p); enroll the successor with --marker <handoff-marker>, or give another slice")
+            else enroll_active
             end
         end
     end
-  ' --arg t "$tid" --arg now "$(now_iso)" --arg s "$slice"; then
+  ' --arg t "$tid" --arg now "$(now_iso)" --arg s "$slice" --arg m "$marker"; then
     lock_release
     die "could not enroll $tid"
   fi
   lock_release
 }
 
+# coordinator_add_cmd <thread-id> [slice] [--marker <handoff-marker>]: parses the arguments
+# of `coordinator add`, in any order after the thread id.
+coordinator_add_cmd() {
+  local tid=$1 slice="" marker="" slice_set=0
+  shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --marker)
+        [ $# -ge 2 ] && [ -n "$2" ] && [[ $2 != --* ]] || usage
+        marker=$2
+        shift 2
+        ;;
+      --*) usage ;;
+      *)
+        [ "$slice_set" = 0 ] || usage
+        slice=$1
+        slice_set=1
+        shift
+        ;;
+    esac
+  done
+  coordinator_add "$tid" "$slice" "$marker"
+}
+
+# coordinator remove <thread-id>: refused while the entry has a pending candidate (a candidate
+# still in its candidate state). Removing the predecessor would strand that candidate, which
+# could then neither take over nor be retired by its predecessor. The owner runs `abort` (the
+# predecessor resumes and the candidate is retired) or lets the candidate `takeover` first.
 coordinator_remove() {
   [ -n "$1" ] || die "the thread id must not be empty"
-  update "$coordinators" 'del(.[$t])' --arg t "$1"
+  update "$coordinators" "$JQ_STATE"'
+    (.[$t].candidate // "") as $c
+    | if $c != "" and has($c) and ((.[$c] | st) == "candidate") then
+        error("coordinator remove: \($t) has a pending candidate \($c); run abort, or let the candidate take over, first")
+      else del(.[$t]) end
+  ' --arg t "$1"
 }
 
 # status [thread-id]: the lifecycle state of a coordinator, read only.
@@ -325,8 +377,9 @@ handoff packet
   predecessor: $tid (generation $gen, cancel_count $cc)
   handoff_marker: $marker
   successor: launch a new thread with this packet as its first message (it carries
-    the marker). Its first step is: playbook-registry.sh coordinator add <its-own-thread-id>
-    which binds it as the candidate of this shift, since the shift is draining.
+    the marker). Its first step is: playbook-registry.sh coordinator add <its-own-thread-id> --marker $marker
+    which binds it as the candidate of this shift, since the shift is draining. Without the
+    marker the call does not bind it.
   then the successor runs: playbook-registry.sh takeover $tid $marker
 EOF
 }
@@ -473,7 +526,7 @@ worker_remove_path() {
   local key
   [ -n "$1" ] || die "the worktree must not be empty"
   key=$(realpath -m -- "$1") || die "cannot resolve $1"
-  update "$workers" 'del(.[$k])' --arg k "$key"
+  update "$workers" "$JQ_KEY_DROP" --arg k "$key"
 }
 
 # ── Branches ───────────────────────────────────────────────────────────
@@ -512,13 +565,18 @@ worker_add_branch() {
   ' --arg k "branch:$b" --arg b "$b"
 }
 
-# JQ_BRANCH_DROP: a jq filter that drops the branch key $k and every path key that a
-# branch binding recorded for $b (guard-lib.sh, record_sticky_path). Used with
-# --arg k "branch:<b>" and --arg b "<b>", in one locked write.
+# JQ_BRANCH_DROP: drops the branch key $k, and every entry that a branch binding recorded
+# for $b: its path key and the thread pins (guard-lib.sh, record_sticky_path). Used with
+# --arg k "branch:<b>" and --arg b "<b>", in one locked write. A worktree's pins go with
+# it, so a stale pin never binds a later worktree on the same branch.
 JQ_BRANCH_DROP='
-  def sticky_of($b): (.key | startswith("/")) and ((.value | type) == "object")
-    and (.value.branch_bound == true) and (.value.branch == $b);
-  with_entries(select(((.key == $k) or sticky_of($b)) | not))
+  with_entries(select((.key == $k or (((.value | type) == "object") and (.value.branch_bound == true) and (.value.branch == $b))) | not))
+'
+
+# JQ_KEY_DROP: drops the key $k and the thread pins that point at it (pinned_to == $k), in
+# one locked write. Used with --arg k "<key>".
+JQ_KEY_DROP='
+  with_entries(select((.key == $k or (((.value | type) == "object") and (.value.pinned_to == $k))) | not))
 '
 
 # worker remove --branch <branch>: unregister the branch and the path key its first match
@@ -621,7 +679,7 @@ drop_worktree() {
     echo "playbook-registry: $wt is outside $root; left in place" >&2
     return 0
   fi
-  git --git-dir="$common" worktree remove --force "$wt" >&2 \
+  git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove --force "$wt" >&2 \
     || die "could not remove the review worktree $wt; remove it with git"
 }
 
@@ -662,7 +720,7 @@ review_worktree() {
   else
     mkdir -p -- "$root" || die "cannot create the worktrees root $root"
     wt=$(mktemp -d -p "$root" review.XXXXXX) || die "cannot create a review worktree directory"
-    if ! git -C "$repo" worktree add --detach "$wt" "$head" >&2; then
+    if ! git -c core.hooksPath=/dev/null -C "$repo" worktree add --detach "$wt" "$head" >&2; then
       rmdir -- "$wt" 2>/dev/null || true
       die "could not create a review worktree at $head"
     fi
@@ -755,7 +813,7 @@ review_snapshot() {
   fi
   if [ "$fetch" = 1 ]; then
     [ -n "$fetch_remote" ] && [ -n "$fetch_ref" ] || die "--fetch needs a remote and a ref"
-    git -C "$repo" fetch --no-tags -- "$fetch_remote" "$fetch_ref" >&2 \
+    git -c core.hooksPath=/dev/null -C "$repo" fetch --no-tags -- "$fetch_remote" "$fetch_ref" >&2 \
       || die "could not fetch $fetch_ref from $fetch_remote"
   fi
   for oid in "$base" "$head"; do
@@ -810,7 +868,7 @@ review_remove_key() {
     wt=$(jq -r --arg k "$key" '.[$k].worktree // ""' "$reviews" 2>/dev/null) || wt=""
     common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
   fi
-  if ! write_registry "$reviews" 'del(.[$k])' --arg k "$key"; then
+  if ! write_registry "$reviews" "$JQ_KEY_DROP" --arg k "$key"; then
     lock_release
     die "could not update $reviews"
   fi
@@ -861,7 +919,7 @@ drop_review_branch() {
   main=$(sed -n '1s/^worktree //p' <<<"$listing")
   wt=$(awk -v r="branch $ref" '/^worktree /{p=substr($0, 10)} $0 == r {print p; exit}' <<<"$listing")
   if [ -n "$wt" ] && [ "$wt" != "$main" ]; then
-    if ! git --git-dir="$common" worktree remove "$wt" >&2; then
+    if ! git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove "$wt" >&2; then
       echo "playbook-registry: review worktree $wt is not clean or not removable; $ref is kept" >&2
       return 0
     fi
@@ -876,7 +934,7 @@ drop_review_branch() {
     echo "playbook-registry: $ref has $ahead commit(s) beyond origin/$default; kept" >&2
     return 0
   fi
-  git --git-dir="$common" branch -D -- "$name" >&2 || echo "playbook-registry: could not delete $ref" >&2
+  git -c core.hooksPath=/dev/null --git-dir="$common" branch -D -- "$name" >&2 || echo "playbook-registry: could not delete $ref" >&2
 }
 
 # review_remove_branch <branch>: the teardown of a branch-keyed review. It unregisters the
@@ -946,16 +1004,35 @@ show() {
   if [ -e "$file" ]; then jq . "$file"; else echo '{}'; fi
 }
 
+# refuse_if_bound: a session that a worker or review entry binds may not change the guard
+# registries, so a worker cannot remove its own entry. The caller is checked with
+# find_session_entry on both registries, in read-only mode (nothing is recorded), before
+# any lock is taken. Any answer but "not bound" refuses the write.
+refuse_if_bound() {
+  local file rc
+  for file in "$workers" "$reviews"; do
+    rc=0
+    FSE_READONLY=1 find_session_entry "$file" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+      die "this session is bound by a worker or review entry, or its directory is gone and cannot be matched ($file); the guard registries are not writable from it"
+    fi
+  done
+}
+
 # ── Dispatch ───────────────────────────────────────────────────────────
 
 [ $# -ge 1 ] || usage
 case $1 in
+  status | show) ;;
+  *) refuse_if_bound ;;
+esac
+case $1 in
   coordinator)
-    need $# 2 4
+    need $# 2 6
     case $2 in
       add)
-        need $# 3 4
-        coordinator_add "$3" "${4:-}"
+        need $# 3 6
+        coordinator_add_cmd "${@:3}"
         ;;
       remove)
         need $# 3 3

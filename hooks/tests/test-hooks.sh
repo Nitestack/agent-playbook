@@ -411,9 +411,20 @@ expect_deny "drain: a launch without the marker is frozen" "$COORD" \
   "$(tool_call mcp__t3-code__t3_thread_launch '{"prompt":"new work"}')" "${regenv[@]}" T3CODE_THREAD_ID=shift-1
 expect_allow "drain: the successor launch with the marker passes" "$COORD" \
   "$(tool_call mcp__t3-code__t3_thread_launch '{"prompt":"take over, HANDOFF-7"}')" "${regenv[@]}" T3CODE_THREAD_ID=shift-1
-check "drain: the successor registers itself" registry bash "$hooks/playbook-registry.sh" coordinator add shift-2
+check "drain: the successor with the marker is bound as the candidate" registry bash "$hooks/playbook-registry.sh" coordinator add shift-2 --marker HANDOFF-7
+check "drain: the candidate records its predecessor, marker, and the predecessor's candidate" \
+  jq -e '.["shift-2"].state == "candidate" and .["shift-2"].predecessor == "shift-1" and .["shift-2"].handoff_marker == "HANDOFF-7" and .["shift-1"].candidate == "shift-2"' "$reg"
+if registry bash "$hooks/playbook-registry.sh" coordinator remove shift-1 >/dev/null 2>&1; then
+  fail=$((fail + 1))
+  echo "FAIL: drain: a predecessor with a pending candidate cannot be removed"
+else
+  pass=$((pass + 1))
+fi
+check "drain: the refused removal leaves the predecessor and the candidate as they were" \
+  jq -e '.["shift-1"].state == "draining" and .["shift-2"].state == "candidate"' "$reg"
+check "drain: the successor takes over at the marker" registry T3CODE_THREAD_ID=shift-2 bash "$hooks/playbook-registry.sh" takeover shift-1 HANDOFF-7
 check "drain: the successor removes its predecessor" registry bash "$hooks/playbook-registry.sh" coordinator remove shift-1
-check "drain: only the successor is left" jq -e 'keys == ["shift-2"]' "$reg"
+check "drain: only the successor is left, and it is active" jq -e 'keys == ["shift-2"] and .["shift-2"].state == "active"' "$reg"
 if registry bash "$hooks/playbook-registry.sh" drain X >/dev/null 2>&1; then
   fail=$((fail + 1))
   echo "FAIL: registry: drain without a thread id must fail"
@@ -716,8 +727,12 @@ expect_deny "abort: the retired candidate R is inert" "$COORD" \
 
 # One owner per slice: a takeover is refused while another coordinator owns the slice.
 sl=$tmp/slice.json
-as_thread "$sl" operator coordinator add S-live wave-s
-as_thread "$sl" operator coordinator add S-old wave-s
+# Two active owners of one slice cannot be enrolled any more (see the slice check below),
+# so this state is written directly: the takeover guard must still refuse it.
+cat >"$sl" <<'JSON'
+{ "S-live": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-s" },
+  "S-old": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-s" } }
+JSON
 as_thread "$sl" S-old drain M-SL
 as_thread "$sl" S-old bind-candidate S-new
 refuses "takeover: refused while another coordinator owns the slice" as_thread "$sl" S-new takeover S-old M-SL
@@ -1060,12 +1075,12 @@ cat >"$sreg" <<'JSON'
 JSON
 check "succ: P drains under marker M-SUCC" as_thread "$sreg" SP drain M-SUCC
 check "succ: a new thread that enrolls during the drain is bound as a candidate" \
-  as_thread "$sreg" S-NEW coordinator add S-NEW
+  as_thread "$sreg" S-NEW coordinator add S-NEW --marker M-SUCC
 check "succ: the candidate records its predecessor, marker, slice and generation" \
   jq -e '.["S-NEW"].state == "candidate" and .["S-NEW"].predecessor == "SP" and .["S-NEW"].handoff_marker == "M-SUCC" and .["S-NEW"].slice == "wave-s" and .["S-NEW"].generation == 4 and .SP.candidate == "S-NEW"' "$sreg"
 check "succ: re-running the enrollment keeps the candidate" as_thread "$sreg" S-NEW coordinator add S-NEW
 check "succ: the re-run changes nothing" jq -e '.["S-NEW"].state == "candidate" and .SP.candidate == "S-NEW"' "$sreg"
-refuses "succ: a second thread is refused while a candidate is bound" as_thread "$sreg" S-LATE coordinator add S-LATE
+refuses "succ: a second thread is refused while a candidate is bound" as_thread "$sreg" S-LATE coordinator add S-LATE --marker M-SUCC
 check "succ: the refused thread is not registered" jq -e 'has("S-LATE") | not' "$sreg"
 SUCC_S=(PLAYBOOK_COORDINATOR_REGISTRY="$sreg" T3CODE_THREAD_ID=S-NEW)
 expect_deny "succ: the candidate cannot dispatch" "$COORD" \
@@ -1087,7 +1102,7 @@ cat >"$ab2" <<'JSON'
 { "AP": { "state": "active", "draining": false, "generation": 2, "started_at": "2020-01-01T00:00:00Z", "slice": "wave-a" } }
 JSON
 check "succ-abort: AP drains under M-AB2" as_thread "$ab2" AP drain M-AB2
-check "succ-abort: a successor enrolls and is bound" as_thread "$ab2" AS coordinator add AS
+check "succ-abort: a successor enrolls with the marker and is bound" as_thread "$ab2" AS coordinator add AS --marker M-AB2
 check "succ-abort: abort under the right marker restores AP" as_thread "$ab2" AP abort M-AB2
 check "succ-abort: the bound candidate is retired and AP has no candidate" \
   jq -e '.AS.state == "retired" and .AP.state == "active" and (.AP | has("candidate") | not)' "$ab2"
@@ -1101,8 +1116,8 @@ cat >"$sl2" <<'JSON'
 JSON
 as_thread "$sl2" BP drain M-SL2 >"$tmp/drain-text" 2>&1
 check "succ: the drain output tells the successor to enroll first" grep -q 'coordinator add' "$tmp/drain-text"
-refuses "succ: a thread for another slice is refused" as_thread "$sl2" BS-other coordinator add BS-other wave-y
-check "succ: a thread for the draining slice binds" as_thread "$sl2" BS coordinator add BS wave-x
+refuses "succ: a thread for another slice is refused" as_thread "$sl2" BS-other coordinator add BS-other wave-y --marker M-SL2
+check "succ: a thread for the draining slice binds" as_thread "$sl2" BS coordinator add BS wave-x --marker M-SL2
 check "succ: the bound thread is a candidate" jq -e '.BS.state == "candidate" and .BS.slice == "wave-x"' "$sl2"
 SL2_S=(PLAYBOOK_COORDINATOR_REGISTRY="$sl2" T3CODE_THREAD_ID=BS)
 expect_deny "succ: a candidate cannot add a worktree by path" "$COORD" \
@@ -1158,19 +1173,19 @@ oid40=$(printf 'a%.0s' $(seq 40))
 oid64=$(printf 'b%.0s' $(seq 64))
 
 for c in \
-  "git worktree add -b feature/a $wtroot/feature-a origin/main" \
-  "git worktree add -b feature/b $wtroot/feature-b origin/main 2>&1" \
-  "git worktree add --detach $wtroot/review-1 $oid40" \
-  "git worktree add --detach $wtroot/review-2 $oid64"; do
+  "git -c core.hooksPath=/dev/null worktree add -b feature/a $wtroot/feature-a origin/main" \
+  "git -c core.hooksPath=/dev/null worktree add -b feature/b $wtroot/feature-b origin/main 2>&1" \
+  "git -c core.hooksPath=/dev/null worktree add --detach $wtroot/review-1 $oid40" \
+  "git -c core.hooksPath=/dev/null worktree add --detach $wtroot/review-2 $oid64"; do
   expect_allow "worktree: allowed: $c" "$COORD" "$(bash_call "$c")" "${WC_ACT[@]}"
 done
 expect_allow "worktree: the default root is the state directory" "$COORD" \
-  "$(bash_call "git worktree add -b feature/d $home/.local/state/agent-playbook/worktrees/feature-d origin/main")" \
+  "$(bash_call "git -c core.hooksPath=/dev/null worktree add -b feature/d $home/.local/state/agent-playbook/worktrees/feature-d origin/main")" \
   PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-active
 expect_allow "worktree: PLAYBOOK_DEFAULT_BRANCH names the base" "$COORD" \
-  "$(bash_call "git worktree add -b feature/e $wtroot/feature-e origin/trunk")" "${WC_ACT[@]}" PLAYBOOK_DEFAULT_BRANCH=trunk
+  "$(bash_call "git -c core.hooksPath=/dev/null worktree add -b feature/e $wtroot/feature-e origin/trunk")" "${WC_ACT[@]}" PLAYBOOK_DEFAULT_BRANCH=trunk
 expect_allow "worktree: a branch in the protected list is refused, others pass" "$COORD" \
-  "$(bash_call "git worktree add -b feature/f $wtroot/feature-f origin/main")" "${WC_ACT[@]}" PLAYBOOK_PROTECTED_BRANCHES=release
+  "$(bash_call "git -c core.hooksPath=/dev/null worktree add -b feature/f $wtroot/feature-f origin/main")" "${WC_ACT[@]}" PLAYBOOK_PROTECTED_BRANCHES=release
 
 for c in \
   "git worktree add -b feature/a /tmp/elsewhere origin/main" \
@@ -1226,9 +1241,9 @@ done
 expect_deny "worktree: a newline chains a second command" "$COORD" \
   "$(bash_call "git worktree add -b feature/a $wtroot/a origin/main"$'\n'"ls")" "${WC_ACT[@]}"
 expect_deny "worktree: a configured default branch is protected" "$COORD" \
-  "$(bash_call "git worktree add -b trunk $wtroot/trunk origin/trunk")" "${WC_ACT[@]}" PLAYBOOK_DEFAULT_BRANCH=trunk
+  "$(bash_call "git -c core.hooksPath=/dev/null worktree add -b trunk $wtroot/trunk origin/trunk")" "${WC_ACT[@]}" PLAYBOOK_DEFAULT_BRANCH=trunk
 expect_deny "worktree: a branch in the configured protected list is refused" "$COORD" \
-  "$(bash_call "git worktree add -b release $wtroot/release origin/main")" "${WC_ACT[@]}" PLAYBOOK_PROTECTED_BRANCHES=release
+  "$(bash_call "git -c core.hooksPath=/dev/null worktree add -b release $wtroot/release origin/main")" "${WC_ACT[@]}" PLAYBOOK_PROTECTED_BRANCHES=release
 expect_deny "worktree: the default root does not admit a sibling of the state directory" "$COORD" \
   "$(bash_call "git worktree add -b feature/d $home/.local/state/agent-playbook/worktrees-x/d origin/main")" \
   PLAYBOOK_COORDINATOR_REGISTRY="$wcoords" T3CODE_THREAD_ID=wc-active
@@ -1764,6 +1779,254 @@ GUARD_DIR=$sk/wt-rv expect_deny_with "reviewer: once the lock is released the ca
   PLAYBOOK_REVIEW_REGISTRY="$skrev"
 check "reviewer: the review worktree is recorded as a path key" \
   jq -e --arg p "$(realpath "$sk/wt-rv")" '.[$p].branch == "review/9-sk" and .[$p].branch_bound == true' "$skrev"
+
+# ── Review round 1 ─────────────────────────────────────────────────────
+# One group per finding of the review. Each regression case fails on 6db2a6b and passes
+# after the fix. Fixtures are fresh per group, so no group depends on another's registry.
+r1=$tmp/r1
+mkdir -p "$r1"
+r1repo=$r1/repo
+mkdir -p "$r1repo"
+git -C "$r1repo" init -q -b main
+git -C "$r1repo" config user.name fixture
+git -C "$r1repo" config user.email fixture@example.invalid
+git -C "$r1repo" config commit.gpgsign false
+git -C "$r1repo" config core.hooksPath ''
+echo base >"$r1repo/a.txt"
+git -C "$r1repo" add -A
+git -C "$r1repo" commit -qm base
+r1base=$(git -C "$r1repo" rev-parse HEAD)
+git -C "$r1repo" worktree add -q -b feature/r1 "$r1/wt-r1" "$r1base"
+git -C "$r1repo" worktree add -q -b feature/r2 "$r1/wt-r2" "$r1base"
+
+# r1reg <registry-kind> <file> <args...>: run playbook-registry.sh as a thread, with the
+# worker, review and coordinator registries of this round. The caller's thread is
+# $R1_THREAD (empty for none); the registry file of the kind is <file>.
+r1reg() {
+  local kind=$1 file=$2
+  shift 2
+  local vars=(PLAYBOOK_WORKER_REGISTRY="$r1/none-workers.json" PLAYBOOK_REVIEW_REGISTRY="$r1/none-reviews.json"
+    PLAYBOOK_COORDINATOR_REGISTRY="$r1/none-coords.json" PLAYBOOK_WORKTREES_ROOT="$r1/worktrees")
+  case $kind in
+    worker) vars[0]=PLAYBOOK_WORKER_REGISTRY=$file ;;
+    review) vars[1]=PLAYBOOK_REVIEW_REGISTRY=$file ;;
+    coord) vars[2]=PLAYBOOK_COORDINATOR_REGISTRY=$file ;;
+  esac
+  (cd "$tmp" && env -i PATH="$PATH" HOME="$home" "${vars[@]}" ${R1_THREAD:+T3CODE_THREAD_ID=$R1_THREAD} \
+    bash "$hooks/playbook-registry.sh" "$@")
+}
+
+# ── Finding 1: a worker may not change its worktree; only `worktree list` passes ──
+r1w1=$r1/w-f1.json
+echo '{}' >"$r1w1"
+check "f1: worker add --path registers the worktree before its launch" r1reg worker "$r1w1" worker add --path "$r1/wt-r1" feature/r1
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: a path-keyed worker may not add a worktree outside its own" "$WORKER" \
+  "$(bash_call "git -C $r1/wt-r1 worktree add /outside/x")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: a path-keyed worker may not move its worktree" "$WORKER" \
+  "$(bash_call "git -C $r1/wt-r1 worktree move $r1/wt-r1 $r1/moved")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f1: a path-keyed worker may list worktrees" "$WORKER" \
+  "$(bash_call "git -C $r1/wt-r1 worktree list")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+
+# ── Finding 2: pushd, popd and cd - are refused; a thread stays bound wherever its shell is ──
+GUARD_DIR=$r1/wt-r1 expect_deny "f2: pushd is refused" "$WORKER" \
+  "$(bash_call "pushd $r1/wt-r1")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f2: popd is refused" "$WORKER" \
+  "$(bash_call "popd")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f2: cd - is refused, it returns to an unchecked directory" "$WORKER" \
+  "$(bash_call "cd -")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+
+r1w2=$r1/w-f2b.json
+echo '{}' >"$r1w2"
+check "f2: worker add --branch registers feature/r1" r1reg worker "$r1w2" worker add --branch feature/r1
+GUARD_DIR=$r1/wt-r1 expect_allow "f2: the first branch match binds the worktree and pins the thread" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$r1/wt-r1/a.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w2" T3CODE_THREAD_ID=pin-b
+check "f2: the thread id is recorded as a pin on the worktree's entry" \
+  jq -e --arg p "$(realpath "$r1/wt-r1")" '.["pin-b"].pinned_to == $p and .["pin-b"].branch_bound == true and .["pin-b"].worktree == $p' "$r1w2"
+GUARD_DIR=$out expect_deny "f2: a pinned thread stays bound when its shell is outside the worktree" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w2" T3CODE_THREAD_ID=pin-b
+GUARD_DIR=$out expect_deny "f2: a pinned thread still may not switch its branch from elsewhere" "$WORKER" \
+  "$(bash_call "git -C $r1/wt-r1 switch main")" PLAYBOOK_WORKER_REGISTRY="$r1w2" T3CODE_THREAD_ID=pin-b
+
+r1w3=$r1/w-f2p.json
+echo '{}' >"$r1w3"
+check "f2: worker add --path registers wt-r2" r1reg worker "$r1w3" worker add --path "$r1/wt-r2" feature/r2
+GUARD_DIR=$r1/wt-r2 expect_allow "f2: the first path match binds the worktree and pins the thread" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$r1/wt-r2/a.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w3" T3CODE_THREAD_ID=pin-p
+GUARD_DIR=$out expect_deny "f2: a thread pinned by its path match stays bound from elsewhere" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w3" T3CODE_THREAD_ID=pin-p
+
+# Removal drops the pins with their keys, and nothing else (companions: green on 6db2a6b too).
+check "f2: worker remove --branch drops the thread pin with the branch" \
+  r1reg worker "$r1w2" worker remove --branch feature/r1
+check "f2: the removed pin is gone" jq -e 'has("pin-b") | not' "$r1w2"
+GUARD_DIR=$out expect_allow "f2: after removal the thread is unbound" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w2" T3CODE_THREAD_ID=pin-b
+check "f2: worker remove --path drops the pin of its path key" \
+  r1reg worker "$r1w3" worker remove --path "$r1/wt-r2"
+check "f2: the path-form pin is gone with its key" jq -e 'keys == []' "$r1w3"
+
+# A sticky key of a removed worktree never blocks the new one (companion: green on 6db2a6b too).
+r1w4=$r1/w-f9.json
+echo '{}' >"$r1w4"
+check "f9: worker add --branch registers feature/r1" r1reg worker "$r1w4" worker add --branch feature/r1
+GUARD_DIR=$r1/wt-r1 expect_allow "f9: the old worktree binds, recording its path key" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$r1/wt-r1/a.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w4" T3CODE_THREAD_ID=old-t
+check "f9: worker remove --branch clears the old worktree's keys" \
+  r1reg worker "$r1w4" worker remove --branch feature/r1
+check "f9: the old worktree's keys are all gone" jq -e 'keys == []' "$r1w4"
+check "f9: then worker add --branch is not blocked by any leftover key" \
+  r1reg worker "$r1w4" worker add --branch feature/r1
+GUARD_DIR=$r1/wt-r1 expect_allow "f9: the relaunched thread binds the same worktree" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$r1/wt-r1/a.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w4" T3CODE_THREAD_ID=new-t
+
+# ── Finding 3: a worker may not change the guard registries; a bound caller cannot write ──
+r1w5=$r1/w-f3.json
+cat >"$r1w5" <<JSON
+{ "w-bound": { "worktree": "$r1/wt-r1", "branch": "feature/r1" }, "$(realpath "$r1/wt-r1")": { "worktree": "$(realpath "$r1/wt-r1")", "branch": "feature/r1" } }
+JSON
+GUARD_DIR=$r1/wt-r1 expect_deny "f3: a worker may not run worker remove --branch on the registry" "$WORKER" \
+  "$(bash_call "playbook-registry.sh worker remove --branch feature/r1")" PLAYBOOK_WORKER_REGISTRY="$r1w5"
+GUARD_DIR=$r1/wt-r1 expect_allow "f3: a worker may read the registry with show" "$WORKER" \
+  "$(bash_call "playbook-registry.sh show worker")" PLAYBOOK_WORKER_REGISTRY="$r1w5"
+GUARD_DIR=$r1/wt-r1 expect_allow "f3: a worker may read the registry status" "$WORKER" \
+  "$(bash_call "playbook-registry.sh status")" PLAYBOOK_WORKER_REGISTRY="$r1w5"
+check "f3: a bound worker cannot remove its own entry through the registry" \
+  bash -c "! env -i PATH='$PATH' HOME='$home' PLAYBOOK_WORKER_REGISTRY='$r1w5' PLAYBOOK_REVIEW_REGISTRY='$r1/none-reviews.json' T3CODE_THREAD_ID=w-bound bash '$hooks/playbook-registry.sh' worker remove w-bound 2>/dev/null"
+check "f3: the refused removal leaves the bound entry in place" jq -e 'has("w-bound")' "$r1w5"
+check "f3: a bound worker cannot register a branch through the registry" \
+  bash -c "! env -i PATH='$PATH' HOME='$home' PLAYBOOK_WORKER_REGISTRY='$r1w5' PLAYBOOK_REVIEW_REGISTRY='$r1/none-reviews.json' T3CODE_THREAD_ID=w-bound bash '$hooks/playbook-registry.sh' worker add --branch feature/zz 2>/dev/null"
+check "f3: the refused branch was not registered" jq -e 'has("branch:feature/zz") | not' "$r1w5"
+r1rv=$r1/r-f3.json
+cat >"$r1rv" <<JSON
+{ "rv-bound": { "snapshot_root": "$r1/snap-none", "package_id": "p" } }
+JSON
+check "f3: a bound reviewer cannot remove its own review entry" \
+  bash -c "! env -i PATH='$PATH' HOME='$home' PLAYBOOK_WORKER_REGISTRY='$r1/none-workers.json' PLAYBOOK_REVIEW_REGISTRY='$r1rv' T3CODE_THREAD_ID=rv-bound bash '$hooks/playbook-registry.sh' review remove rv-bound 2>/dev/null"
+check "f3: the review entry is still registered" jq -e 'has("rv-bound")' "$r1rv"
+
+# ── Finding 4: a drain-time enrollment binds only with the marker; the successor is not blocked ──
+r1d=$r1/drain.json
+cat >"$r1d" <<'JSON'
+{ "P-q": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-q" } }
+JSON
+check "f4: P-q drains under M-Q" as_thread "$r1d" P-q drain M-Q
+check "f4: an unmarked thread for another slice enrolls as active" as_thread "$r1d" N-other coordinator add N-other wave-r
+check "f4: that thread is active" jq -e '.["N-other"].state == "active" and .["N-other"].slice == "wave-r"' "$r1d"
+check "f4: an unmarked thread with no slice enrolls as active, not as the candidate" as_thread "$r1d" N-none coordinator add N-none
+check "f4: N-none is active, with no slice" jq -e '.["N-none"].state == "active" and (.["N-none"] | has("slice") | not)' "$r1d"
+check "f4: the successor carries the marker and is bound as the candidate" \
+  as_thread "$r1d" S-q coordinator add S-q --marker M-Q
+check "f4: the successor is the candidate of P-q under the marker" \
+  jq -e '.["S-q"].state == "candidate" and .["S-q"].predecessor == "P-q" and .["P-q"].candidate == "S-q"' "$r1d"
+r1d3=$r1/drain-same.json
+cat >"$r1d3" <<'JSON'
+{ "P-r": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-q" } }
+JSON
+check "f4: P-r drains under M-R" as_thread "$r1d3" P-r drain M-R
+refuses "f4: an unmarked thread for the draining slice is refused" as_thread "$r1d3" N-same coordinator add N-same wave-q
+check "f4: the refusal names the marker it needs" grep -q -F -- '--marker' "$tmp/refuse-err"
+check "f4: the refused thread is not registered, and P-r has no candidate" \
+  jq -e '(has("N-same") | not) and ((.["P-r"] | has("candidate")) | not)' "$r1d3"
+refuses "f4: a wrong marker is refused" as_thread "$r1d" N-bad coordinator add N-bad --marker WRONG
+check "f4: the wrong marker leaves nothing behind" jq -e 'has("N-bad") | not' "$r1d"
+r1d2=$r1/drain-none.json
+echo '{}' >"$r1d2"
+refuses "f4: a marker with no draining shift is refused" as_thread "$r1d2" X-1 coordinator add X-1 --marker M-NONE
+check "f4: that thread is not registered" jq -e 'has("X-1") | not' "$r1d2"
+
+# ── Finding 5: two active coordinators cannot own one slice ──
+r1s=$r1/slice.json
+echo '{}' >"$r1s"
+check "f5: A1 enrolls as active for wave-u" as_thread "$r1s" A1 coordinator add A1 wave-u
+refuses "f5: a second active coordinator for wave-u is refused" as_thread "$r1s" A2 coordinator add A2 wave-u
+check "f5: the refused coordinator is not registered" jq -e 'has("A2") | not' "$r1s"
+check "f5: A3 enrolls as active for another slice" as_thread "$r1s" A3 coordinator add A3 wave-v
+check "f5: a re-run of A1 changes nothing" as_thread "$r1s" A1 coordinator add A1 wave-u
+check "f5: A1 keeps its slice" jq -e '.A1.slice == "wave-u" and .A1.state == "active"' "$r1s"
+
+# ── Finding 6: a stale lock is broken; a live owner's lock is kept ──
+bash -c 'exit 0' &
+dead=$!
+wait "$dead" 2>/dev/null || true
+now_s=$(date +%s)
+
+r1l1=$r1/lock-dead.json
+echo '{}' >"$r1l1"
+mkdir "$r1l1.lock"
+printf '%s %s\n' "$dead" "$now_s" >"$r1l1.lock/owner"
+check "f6: a lock whose owner died is broken, and the enrollment goes through" \
+  as_thread "$r1l1" L-dead coordinator add L-dead wave-l
+check "f6: the broken lock is gone" test ! -e "$r1l1.lock"
+
+r1l2=$r1/lock-old.json
+echo '{}' >"$r1l2"
+mkdir "$r1l2.lock"
+printf '%s %s\n' "$$" "$((now_s - 3600))" >"$r1l2.lock/owner"
+check "f6: a lock older than 30 seconds is broken, even with a live owner" \
+  as_thread "$r1l2" L-old coordinator add L-old wave-m
+check "f6: the old lock is gone" test ! -e "$r1l2.lock"
+
+r1l3=$r1/lock-live.json
+echo '{}' >"$r1l3"
+mkdir "$r1l3.lock"
+printf '%s %s\n' "$$" "$now_s" >"$r1l3.lock/owner"
+refuses "f6: a fresh lock held by a live owner is never broken" as_thread "$r1l3" L-live coordinator add L-live wave-n
+check "f6: the live owner's lock is still held" test -d "$r1l3.lock"
+rm -rf "$r1l3.lock"
+
+r1l4=$r1/w-f6.json
+echo '{"branch:feature/r2": {"branch": "feature/r2"}}' >"$r1l4"
+mkdir "$r1l4.lock"
+printf '%s %s\n' "$dead" "$now_s" >"$r1l4.lock/owner"
+GUARD_DIR=$r1/wt-r2 expect_allow "f6: a guard whose registry lock is stale binds the branch and records the worktree" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$r1/wt-r2/a.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r1l4"
+check "f6: the stale lock was broken and the worktree recorded" \
+  jq -e --arg p "$(realpath "$r1/wt-r2")" 'has($p)' "$r1l4"
+
+# ── Finding 7: a worker cannot write config; the coordinator's worktree add runs no hook ──
+GUARD_DIR=$r1/wt-r1 expect_deny "f7: a worker may not write git config" "$WORKER" \
+  "$(bash_call "git -C $r1/wt-r1 config core.hooksPath /x")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f7: a worker may not unset git config" "$WORKER" \
+  "$(bash_call "git -C $r1/wt-r1 config --unset core.hooksPath")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f7: a worker may read git config (companion)" "$WORKER" \
+  "$(bash_call "git -C $r1/wt-r1 config --get core.hooksPath")" PLAYBOOK_WORKER_REGISTRY="$r1w1"
+expect_deny "f7: a coordinator's worktree add without core.hooksPath=/dev/null is refused" "$COORD" \
+  "$(bash_call "git worktree add -b feature/r9 $wtroot/r9 origin/main")" "${WC_ACT[@]}"
+expect_allow "f7: a coordinator's worktree add with core.hooksPath=/dev/null is allowed" "$COORD" \
+  "$(bash_call "git -c core.hooksPath=/dev/null worktree add -b feature/r9 $wtroot/r9 origin/main")" "${WC_ACT[@]}"
+
+r1hr=$r1/hookrepo
+mkdir -p "$r1hr/hooks"
+git -C "$r1hr" init -q -b main
+git -C "$r1hr" config user.name fixture
+git -C "$r1hr" config user.email fixture@example.invalid
+git -C "$r1hr" config commit.gpgsign false
+echo one >"$r1hr/a.txt"
+git -C "$r1hr" add -A
+git -C "$r1hr" commit -qm one
+hbase=$(git -C "$r1hr" rev-parse HEAD)
+echo two >"$r1hr/a.txt"
+git -C "$r1hr" commit -qam two
+hhead=$(git -C "$r1hr" rev-parse HEAD)
+printf '#!/bin/sh\ntouch "%s"\n' "$r1/hook-ran" >"$r1hr/hooks/post-checkout"
+printf '#!/bin/sh\ntouch "%s"\n' "$r1/hook-ran" >"$r1hr/hooks/post-merge"
+chmod +x "$r1hr/hooks/post-checkout" "$r1hr/hooks/post-merge"
+git -C "$r1hr" config core.hooksPath "$r1hr/hooks"
+r1w6=$r1/w-f7.json
+echo '{}' >"$r1w6"
+r1reg_review=$r1/rv-f7.json
+echo '{}' >"$r1reg_review"
+check "f7: the coordinator builds a review worktree" \
+  bash -c "cd '$tmp' && env -i PATH='$PATH' HOME='$home' PLAYBOOK_REVIEW_REGISTRY='$r1reg_review' PLAYBOOK_WORKER_REGISTRY='$r1w6' PLAYBOOK_WORKTREES_ROOT='$r1/worktrees' PLAYBOOK_COORDINATOR_REGISTRY='$r1/none-coords.json' bash '$hooks/playbook-registry.sh' review snapshot --worktree '$r1hr' '$hbase' '$hhead' >/dev/null 2>&1"
+check "f7: no hook from the shared config ran during the worktree add" test ! -e "$r1/hook-ran"
+
+# ── Finding 8: a predecessor with a pending candidate is not removed (see the drain section) ──
+# ── Finding 9: the fix-round order is written in the orchestrate skill ──
+skill=$here/../../skills/orchestrate/SKILL.md
+check "f9: the fix round removes, re-adds, then relaunches, in that order" \
+  awk '/Fix round/ { i = index($0, "worker remove --branch <branch>"); j = index($0, "worker add --branch <branch>"); k = index($0, "relaunch"); if (i > 0 && j > i && k > j) { ok = 1 } exit } END { exit (ok ? 0 : 1) }' "$skill"
+check "f9: the orchestrate skill passes the handoff marker to the successor's enrollment" \
+  grep -q -F -- 'coordinator add <its-own-thread-id> --marker <handoff-marker>' "$skill"
 
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

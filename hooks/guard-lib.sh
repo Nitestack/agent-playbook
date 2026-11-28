@@ -61,30 +61,29 @@ registry_entry() {
 # spaces cannot collide. The deepest registered directory that contains the
 # session directory wins.
 
-# registry_path_entry <file> <canonical-dir>: print the entry of the deepest path
-# key that equals <canonical-dir> or contains it; return 1 when there is none.
-registry_path_entry() {
-  local file=$1 dir=$2 entry
+# registry_path_key <file> <canonical-dir>: print the key of the deepest path key that
+# equals <canonical-dir> or contains it; return 1 when there is none.
+registry_path_key() {
+  local file=$1 dir=$2 key
   [ -r "$file" ] || return 1
-  entry=$(jq -c --arg d "$dir" '
-    [ to_entries[] | . as $e
-      | select(($e.key | startswith("/")) and (($d == $e.key) or ($d | startswith($e.key + "/")))) ]
-    | sort_by(.key | length) | last // empty | .value
+  key=$(jq -r --arg d "$dir" '
+    [ keys[] as $k | select(($k | startswith("/")) and (($d == $k) or ($d | startswith($k + "/")))) | $k ]
+    | sort_by(length) | last // empty
   ' "$file" 2>/dev/null) || return 1
-  [ -n "$entry" ] || return 1
-  printf '%s' "$entry"
+  [ -n "$key" ] || return 1
+  printf '%s' "$key"
 }
 
-# pwd_path_entry <file>: registry_path_entry for the session directory, which is
-# the guard's $PWD (set by the harness; bash validates it on startup). Returns 0
-# with the entry, 1 when no path key contains the directory, and 2 when $PWD is
-# empty: bash leaves it empty once the directory was removed, so it cannot be
-# named and the caller must decide without a match.
-pwd_path_entry() {
+# pwd_path_key <file>: registry_path_key for the session directory, which is the
+# guard's $PWD (set by the harness; bash validates it on startup). Returns 0 with the
+# key, 1 when no path key contains the directory, and 2 when $PWD is empty: bash
+# leaves it empty once the directory was removed, so it cannot be named and the
+# caller must decide without a match.
+pwd_path_key() {
   local here
   [ -n "${PWD:-}" ] || return 2
   here=$(realpath -m -- "$PWD") || return 2
-  registry_path_entry "$1" "$here"
+  registry_path_key "$1" "$here"
 }
 
 # registry_has_session_keys <file>: true when the registry holds a path key or a
@@ -129,83 +128,202 @@ session_branch() {
   printf '%s\n%s\n' "$branch" "$top"
 }
 
-# Sticky path binding. The first time a branch key matches a session, the worktree
-# toplevel of the session is recorded as a path key, so the session stays bound while
-# its HEAD is detached (a rebase, a checkout --detach). The path key is a top-level key
-# of the same registry, and its value is the branch entry plus "worktree" (the path)
-# and "branch_bound": true. The guards read such a key as a path key; "branch_bound"
-# tells them the entry binds a branch, so the session may not leave that branch.
+# ── Locks ──────────────────────────────────────────────────────────────
+#
+# A registry lock is a directory made with mkdir, "<registry>.lock". Its holder writes
+# "<pid> <epoch-seconds>" into <lock>/owner. A waiter breaks a lock whose owner is dead
+# (kill -0 fails) or whose stamp is older than LOCK_STALE_SECONDS, so a crashed writer
+# never blocks the guards for good. A lock with no usable owner is judged by its age.
+# The break is a rename, so only one waiter wins; a waiter that renamed a lock it did not
+# judge stale puts it back.
 
-# record_sticky_path <registry> <branch> <toplevel>: record the path key of a branch-bound
-# worktree in one locked write. The lock is the one the registry script takes
-# (<registry>.lock, a directory made with mkdir), held for a few milliseconds.
+LOCK_STALE_SECONDS=30
+
+# lock_stale <lock> <owner-text>: true when the lock may be broken.
+lock_stale() {
+  local lock=$1 owner=$2 pid="" stamp="" now
+  now=$(date +%s)
+  read -r pid stamp _ <<<"$owner" || true
+  if [[ $pid =~ ^[0-9]+$ && $stamp =~ ^[0-9]+$ ]]; then
+    kill -0 "$pid" 2>/dev/null || return 0
+  else
+    stamp=$(stat -c %Y -- "$lock" 2>/dev/null) || return 1
+  fi
+  [ $((now - stamp)) -gt "$LOCK_STALE_SECONDS" ]
+}
+
+# lock_break <lock> <owner-text>: rename away a lock that was judged stale by its owner
+# text. A lock that another writer re-created meanwhile is moved back.
+lock_break() {
+  local lock=$1 judged=$2 moved="$1.stale.$$"
+  mv -- "$lock" "$moved" 2>/dev/null || return 0
+  if [ "$(cat -- "$moved/owner" 2>/dev/null)" = "$judged" ]; then
+    rm -rf -- "$moved"
+  else
+    mv -n -- "$moved" "$lock" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# lock_acquire <lock> <tries>: take the lock, waiting 0.1 s per try and breaking a stale
+# one. Returns 1 when it is still held after <tries> tries. A live owner's lock is never
+# broken.
+lock_acquire() {
+  local lock=$1 max=$2 tries=0 owner
+  until mkdir -- "$lock" 2>/dev/null; do
+    owner=$(cat -- "$lock/owner" 2>/dev/null) || owner=""
+    if lock_stale "$lock" "$owner"; then
+      lock_break "$lock" "$owner"
+    fi
+    tries=$((tries + 1))
+    if ((tries >= max)); then return 1; fi
+    sleep 0.1
+  done
+  printf '%s %s\n' "$$" "$(date +%s)" >"$lock/owner" || true
+  return 0
+}
+
+# lock_free <lock>: release the lock when this process holds it.
+lock_free() {
+  if [ "$(cut -d' ' -f1 -- "$1/owner" 2>/dev/null)" = "$$" ]; then
+    rm -rf -- "$1"
+  fi
+}
+
+# registry_commit <registry> <result-json>: write the "registry" member of a result
+# atomically (a temporary file, then mv). The caller holds the lock. Returns 1 on failure
+# and leaves no temporary file behind.
+registry_commit() {
+  local file=$1 res=$2 tmp
+  tmp=$(mktemp -- "$file.XXXXXX") || return 1
+  if jq -c '.registry' <<<"$res" >"$tmp" && mv -f -- "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# ── Sticky binding ─────────────────────────────────────────────────────
+#
+# The first time a session matches a registry entry, the binding is recorded in the same
+# registry, so later calls match the recorded keys first:
+#   - on a branch match, the worktree toplevel becomes a path key. Its value is the branch
+#     entry plus "worktree" and "branch_bound": true, so a detached HEAD in that worktree
+#     (a rebase) stays bound, and a second worktree on the branch is refused;
+#   - on a branch or a path match, the session's thread id becomes a key too: a pin. Its
+#     value is the same entry plus "pinned_to": <the path key>. The thread then stays bound
+#     whatever its directory is, so a shell that moves its directory cannot leave the binding.
+# `playbook-registry.sh worker|review remove --branch` drops the branch's keys and pins
+# (JQ_BRANCH_DROP); `--path` drops the path key and its pins (JQ_KEY_DROP).
+
+# record_sticky_path <registry> <branch> <toplevel> [<thread-id>]: record the path key of a
+# branch-bound worktree and, when a thread id is given, its pin, in one locked write.
 # Returns:
-#   0  the key is recorded, or it already holds exactly that value (idempotent);
-#   3  refused: the branch is bound to another worktree, or the path is held by another
-#      entry; an existing key is never overwritten;
+#   0  recorded, or both keys already hold exactly those values (idempotent);
+#   3  refused: the branch is bound to another worktree, or a key is held by another entry;
+#      an existing key is never overwritten;
 #   4  cannot record: the lock is held for about 3 seconds, the registry is unreadable,
 #      not a {...} map, has no branch key for <branch>, or cannot be written.
 # The caller denies the call on any code but 0. Nothing is written on a failure.
 record_sticky_path() {
-  local file=$1 branch=$2 top=$3 tries=0 res verdict tmp=""
+  local file=$1 branch=$2 top=$3 tid=${4:-} res verdict rc=4
   [ -r "$file" ] || return 4
-  until mkdir -- "$file.lock" 2>/dev/null; do
-    tries=$((tries + 1))
-    if ((tries >= 30)); then return 4; fi
-    sleep 0.1
-  done
-  res=$(jq -c --arg b "$branch" --arg t "$top" '
+  lock_acquire "$file.lock" 30 || return 4
+  res=$(jq -c --arg b "$branch" --arg t "$top" --arg th "$tid" '
     (.["branch:" + $b]) as $be
-    | (if ($be | type) != "object" then {verdict: "missing"}
-       elif has($t) then
-         {verdict: (if .[$t] == ($be + {worktree: $t, branch_bound: true}) then "same" else "taken" end)}
-       elif any(to_entries[]; (.key | startswith("/")) and ((.value | type) == "object")
+    | ($be + {worktree: $t, branch_bound: true}) as $val
+    | ($val + {pinned_to: $t}) as $pin
+    | if ($be | type) != "object" then {verdict: "missing"}
+      elif (has($t) and .[$t] != $val) or ($th != "" and has($th) and .[$th] != $pin) then
+        {verdict: "taken"}
+      elif (has($t) | not) and any(to_entries[]; (.key | startswith("/")) and ((.value | type) == "object")
                 and (.value.branch_bound == true) and (.value.branch == $b)) then {verdict: "other"}
-       else {verdict: "ok", registry: (.[$t] = ($be + {worktree: $t, branch_bound: true}))}
-       end)
+      elif has($t) and ($th == "" or has($th)) then {verdict: "same"}
+      else {verdict: "ok", registry: (.[$t] = $val | if $th == "" then . else .[$th] = $pin end)}
+      end
   ' "$file" 2>/dev/null) || res=""
   verdict=$(jq -r '.verdict // ""' <<<"$res" 2>/dev/null) || verdict=""
-  local rc=4
   case $verdict in
     same) rc=0 ;;
     taken | other) rc=3 ;;
-    ok)
-      if tmp=$(mktemp -- "$file.XXXXXX") && jq -c '.registry' <<<"$res" >"$tmp" && mv -f -- "$tmp" "$file"; then
-        rc=0
-      fi
-      ;;
+    ok) registry_commit "$file" "$res" && rc=0 ;;
   esac
-  if [ "$rc" != 0 ] && [ -n "$tmp" ]; then rm -f -- "$tmp"; fi
-  rm -rf -- "$file.lock"
+  lock_free "$file.lock"
   return "$rc"
 }
 
+# pin_thread <registry> <path-key> <thread-id>: pin a thread to the entry under the path key
+# it matched first. The thread key holds that entry plus "pinned_to": <path-key>, in one
+# locked write. Returns 0 when pinned, or already pinned to exactly that, 3 when the thread
+# id holds another value, and 4 when the lock or the write fails. Nothing is written on a
+# failure.
+pin_thread() {
+  local file=$1 key=$2 tid=$3 res verdict rc=4
+  [ -r "$file" ] || return 4
+  lock_acquire "$file.lock" 30 || return 4
+  res=$(jq -c --arg k "$key" --arg th "$tid" '
+    (.[$k]) as $e
+    | if ($e | type) != "object" then {verdict: "missing"}
+      else ($e + {pinned_to: $k}) as $pin
+      | if has($th) then {verdict: (if .[$th] == $pin then "same" else "taken" end)}
+        else {verdict: "ok", registry: (.[$th] = $pin)} end
+      end
+  ' "$file" 2>/dev/null) || res=""
+  verdict=$(jq -r '.verdict // ""' <<<"$res" 2>/dev/null) || verdict=""
+  case $verdict in
+    same) rc=0 ;;
+    taken) rc=3 ;;
+    ok) registry_commit "$file" "$res" && rc=0 ;;
+  esac
+  lock_free "$file.lock"
+  return "$rc"
+}
+
+# session_binding_from_entry: when ENTRY is a branch-bound entry, set SESSION_BRANCH and
+# SESSION_TOPLEVEL from it, so the guards know the session may not leave its branch.
+session_binding_from_entry() {
+  if [ "$(jq -r '.branch_bound // false' <<<"$ENTRY")" = true ]; then
+    SESSION_BRANCH=$(jq -r '.branch // ""' <<<"$ENTRY")
+    SESSION_TOPLEVEL=$(jq -r '.worktree // ""' <<<"$ENTRY")
+  fi
+}
+
 # find_session_entry <registry>: the registry entry that binds this session, by
-# precedence: the thread id, then the deepest path key that holds the session
-# directory, then the branch key of the session's branch. A branch match records the
-# worktree as a path key (record_sticky_path), so later calls match it first.
+# precedence: the thread id, then the deepest path key that holds the session directory,
+# then the branch key of the session's branch. A path match pins the thread id, and a
+# branch match records the worktree as a path key and pins the thread id too
+# (record_sticky_path), so later calls match the thread id first, wherever the shell is.
 # Sets ENTRY (the entry JSON), SESSION_BRANCH (the branch the session is bound to by a
-# branch key or a branch-bound path key, else empty), SESSION_TOPLEVEL (the worktree
-# root of that branch, else empty) and SESSION_DENY (the reason when the binding is refused).
+# branch key or a branch-bound entry, else empty), SESSION_TOPLEVEL (the worktree root of
+# that branch, else empty) and SESSION_DENY (the reason when the binding is refused).
 # Returns 0 when bound, 1 when nothing binds the session, 2 when the session directory is
-# gone while a path or branch key exists, and 3 when the session's branch cannot be bound
-# to this worktree (or the binding could not be recorded). 2 and 3 mean the caller must
-# deny every tool; a deny is safe because nothing is written on a refusal.
+# gone while a path or branch key exists, and 3 when the binding is refused or cannot be
+# recorded. 2 and 3 mean the caller must deny every tool; a deny is safe because nothing is
+# written on a refusal. With FSE_READONLY=1 nothing is recorded: a match is reported only,
+# which is how the registry script checks its own caller.
 find_session_entry() {
-  local file=$1 tid prc=0 info branch top rec=0
+  local file=$1 tid prc=0 key info branch top rec=0
   ENTRY=""
   SESSION_BRANCH=""
   SESSION_TOPLEVEL=""
   SESSION_DENY=""
   tid=$(thread_id)
-  if [ -n "$tid" ] && ENTRY=$(registry_entry "$file" "$tid"); then return 0; fi
-  ENTRY=$(pwd_path_entry "$file") || prc=$?
+  if [ -n "$tid" ] && ENTRY=$(registry_entry "$file" "$tid"); then
+    session_binding_from_entry
+    return 0
+  fi
+  key=$(pwd_path_key "$file") || prc=$?
   case $prc in
     0)
-      if [ "$(jq -r '.branch_bound // false' <<<"$ENTRY")" = true ]; then
-        SESSION_BRANCH=$(jq -r '.branch // ""' <<<"$ENTRY")
-        SESSION_TOPLEVEL=$(jq -r '.worktree // ""' <<<"$ENTRY")
+      ENTRY=$(jq -c --arg k "$key" '.[$k]' "$file" 2>/dev/null) || ENTRY=""
+      if [ -n "$tid" ] && [ "${FSE_READONLY:-0}" != 1 ]; then
+        if ! pin_thread "$file" "$key" "$tid"; then
+          ENTRY=""
+          SESSION_DENY="could not record the thread $tid against $key: the registry is locked or cannot be written"
+          return 3
+        fi
       fi
+      session_binding_from_entry
       return 0
       ;;
     2)
@@ -217,7 +335,12 @@ find_session_entry() {
     branch=${info%%$'\n'*}
     top=${info#*$'\n'}
     if ENTRY=$(registry_branch_entry "$file" "$branch"); then
-      record_sticky_path "$file" "$branch" "$top" || rec=$?
+      if [ "${FSE_READONLY:-0}" = 1 ]; then
+        SESSION_BRANCH=$branch
+        SESSION_TOPLEVEL=$top
+        return 0
+      fi
+      record_sticky_path "$file" "$branch" "$top" "$tid" || rec=$?
       if [ "$rec" = 0 ]; then
         SESSION_BRANCH=$branch
         SESSION_TOPLEVEL=$top
@@ -550,6 +673,18 @@ git_is_readonly() {
       ((has_list == 1 || positional == 0))
       ;;
     worktree) [ "${GIT_ARGS[0]:-}" = list ] ;;
+    config)
+      # A query only: a --get* or --list read with no option that writes. A write names a
+      # key and a value, or one of the write options below.
+      local has_read=0
+      for a in "${GIT_ARGS[@]}"; do
+        case $a in
+          --get | --get-all | --get-regexp | --get-urlmatch | --get-color | --get-colorbool | --list | -l) has_read=1 ;;
+          --add | --replace-all | --unset | --unset-all | --rename-section | --remove-section | --edit | -e) return 1 ;;
+        esac
+      done
+      ((has_read))
+      ;;
     *) return 1 ;;
   esac
 }

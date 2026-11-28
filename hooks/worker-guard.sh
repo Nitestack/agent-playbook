@@ -15,7 +15,9 @@
 # on T3 Code the guard binds the worktree T3 created on that branch. A detached
 # HEAD or a directory outside a repository matches no branch key. The first match of
 # a branch key records the session's worktree toplevel as a branch-bound path key in
-# the same registry, so a detached HEAD in that worktree (a rebase) stays bound. A second
+# the same registry, so a detached HEAD in that worktree (a rebase) stays bound. The first match
+# by branch or by path also pins the session thread id, so the binding follows the thread
+# whatever its shell directory (see README, sticky path binding). A second
 # worktree on the same branch is denied with the reason; a registry that cannot be locked
 # or written denies the call. A branch-bound worker may not switch, rename or delete its
 # branch, because that would unbind it. Otherwise exit 0 before reading stdin. The
@@ -43,6 +45,9 @@
 #     with the edit tools instead.
 #   - git: mutating subcommands must name the worktree with `git -C <worktree>`,
 #     and every -C directory must resolve inside it. Read-only git runs anywhere.
+#   - git worktree (except `list`), git config writes, pushd, popd and `cd -` are refused,
+#     and playbook-registry.sh may run only `show` and `status`: a worker that moved or
+#     unregistered its own worktree would unbind itself.
 #   - git push: --all, --mirror and --tags are denied. A push must not reach a
 #     protected branch ($PLAYBOOK_PROTECTED_BRANCHES, default "main master
 #     develop"), whether named directly, in a refspec, inside --force-with-lease=,
@@ -222,12 +227,25 @@ git_allowed() {
     REASON=$GIT_BAD
     return 1
   fi
+  # A worktree is made, moved, locked, repaired or removed by the coordinator only. A
+  # worker that moved its worktree would unbind its path key, so every worktree subcommand
+  # is refused except `list`, whatever the directory.
+  if [ "$GIT_SUB" = worktree ] && [ "${GIT_ARGS[0]:-}" != list ]; then
+    REASON="git worktree ${GIT_ARGS[0]:-} is not allowed for workers; the coordinator creates and removes worktrees"
+    return 1
+  fi
   if git_is_readonly; then return 0; fi
+  # Config writes change the repository that every worktree shares, including the
+  # core.hooksPath that the coordinator's git commands would run. Reads stay allowed.
+  if [ "$GIT_SUB" = config ]; then
+    REASON="git config may not write: a worker must not change the shared repository config (--get and --list are fine)"
+    return 1
+  fi
   # A branch-bound session is found by its branch. Moving off that branch would drop
   # the session out of the guard, so such a worker may not switch or rename branches.
   if [ -n "$SESSION_BRANCH" ]; then
     case $GIT_SUB in
-      checkout | switch | symbolic-ref | update-ref | worktree)
+      checkout | switch | symbolic-ref | update-ref)
         REASON="this worker is bound to branch $SESSION_BRANCH; git $GIT_SUB could leave it. Keep the branch (git restore changes files)"
         return 1
         ;;
@@ -416,11 +434,29 @@ segment_allowed() {
   case $cmd in
     git) git_allowed ;;
     cd)
-      if [ "${#W[@]}" -ne 2 ] || ! inside_wt "${W[1]}"; then
-        REASON="cd must enter a directory inside the worktree"
+      # `cd -` returns to the previous directory, which the guard did not check.
+      if [ "${#W[@]}" -ne 2 ] || [ "${W[1]}" = - ] || ! inside_wt "${W[1]}"; then
+        REASON="cd must enter a directory inside the worktree (cd - is not checked)"
         return 1
       fi
       dir=$(resolve_word "${W[1]}") && BASE=$dir
+      ;;
+    pushd | popd)
+      # The session binding follows the shell's directory. These move it to a directory the
+      # guard does not check, so a worker uses cd inside the worktree, or git -C.
+      REASON="$cmd moves the shell directory without a check; use cd inside the worktree or git -C"
+      return 1
+      ;;
+    playbook-registry | playbook-registry.sh)
+      # A worker may read the guard registries and never change them: a worker that
+      # removed its own entry would unguard itself.
+      case ${W[1]:-} in
+        show | status) ;;
+        *)
+          REASON="a worker may not change the guard registries (playbook-registry ${W[1]:-?}); only show and status"
+          return 1
+          ;;
+      esac
       ;;
     sh | bash | zsh | dash | ksh | eval)
       for a in "${W[@]:1}"; do

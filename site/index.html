@@ -235,7 +235,7 @@
         <ol class="steps">
           <li><strong>Renew in place (default).</strong> Run <code>playbook-registry.sh renew</code> and refresh the thread in a fresh context (<code>freshContext</code> or <code>/clear</code>). The thread ID, guard, watches, heartbeat and live child callbacks stay intact.</li>
           <li><strong>Freeze and drain (fallback).</strong> When the thread ID must change, run <code>playbook-registry.sh drain &lt;marker&gt;</code>, wait up to 15 minutes, cancel what is left and record <code>--cancelled</code>. After two forced rotations, escalate to the owner.</li>
-          <li><strong>Launch the successor with the packet.</strong> Launch it with the compact handoff packet as its first message. Its first call, <code>coordinator add</code>, binds it as a dispatch-disabled candidate while the shift drains.</li>
+          <li><strong>Launch the successor with the packet.</strong> Launch it with the compact handoff packet as its first message. Its first call, <code>coordinator add --marker &lt;handoff-marker&gt;</code>, binds it as a dispatch-disabled candidate while the shift drains.</li>
           <li><strong>Atomic takeover.</strong> After the successor recovers state and attaches its watches, <code>takeover</code> promotes it and sets the predecessor to <code>state: "retired"</code> so its guard keeps running. On failure before takeover, <code>abort</code> resumes the shift.</li>
         </ol>
       </div>
@@ -403,7 +403,7 @@
         <tbody>
           <tr>
             <th scope="row" data-label="Role">Coordinator</th>
-            <td data-label="Allows">Read tools, read-only git and <code>gh</code>, <code>gh issue</code> create/comment, GET-only <code>gh api</code>, <code>git worktree add</code> for a worker (<code>-b</code> branch under the worktrees root) or a review (<code>--detach</code>), publish broker (status only while draining), <code>playbook-registry.sh</code> except removing itself or a retired entry</td>
+            <td data-label="Allows">Read tools, read-only git and <code>gh</code>, <code>gh issue</code> create/comment, GET-only <code>gh api</code>, <code>git -c core.hooksPath=/dev/null worktree add</code> for a worker (<code>-b</code> branch under the worktrees root) or a review (<code>--detach</code>), publish broker (status only while draining), <code>playbook-registry.sh</code> except removing itself or a retired entry</td>
             <td data-label="Denies">Repo writes, builds, tests, mutating git, merges by CLI or forge tool, wait loops, dispatches while draining or as a <code>candidate</code>, and everything except teardown/reads once <code>retired</code></td>
             <td data-label="Active when">Thread id (<code>PLAYBOOK_THREAD_ID</code>, else <code>T3CODE_THREAD_ID</code>) is in the coordinator registry</td>
           </tr>
@@ -524,7 +524,7 @@ done</code></pre>
         <p class="cli-box__desc">Check shift age, bump generation in place, then refresh context (<code>freshContext</code> or <code>/clear</code>) without draining healthy workers.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh coordinator add &lt;thread-id&gt; [slice]
+<pre class="code"><code>hooks/playbook-registry.sh coordinator add &lt;thread-id&gt; [slice] [--marker &lt;handoff-marker&gt;]
 hooks/playbook-registry.sh status
 hooks/playbook-registry.sh renew</code></pre>
         </div>

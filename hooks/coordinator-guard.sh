@@ -16,8 +16,9 @@
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
 #   - create a worktree with exactly one of two shapes, as the only command on the
-#     line: `git worktree add -b <branch> <path> origin/<default>` (a worker's) or
-#     `git worktree add --detach <path> <oid>` (a review's). <path> must lie under
+#     line: `git -c core.hooksPath=/dev/null worktree add -b <branch> <path> origin/<default>`
+#     (a worker's) or `git -c core.hooksPath=/dev/null worktree add --detach <path> <oid>` (a
+#     review's). The `-c` is required, so no hook from the shared config runs. <path> must lie under
 #     $PLAYBOOK_WORKTREES_ROOT, <branch> must not be protected, and nothing else is
 #     allowed to change the repository (see worktree_add_allowed),
 #   - run read-only gh (pr view/list/diff/checks/status, issue view/list/status,
@@ -334,7 +335,7 @@ gh_allowed() {
 
 # segment_allowed: W is one simple command. Sets REASON and returns 1 when denied.
 segment_allowed() {
-  local cmd=${W[0]} a i
+  local cmd=${W[0]} a i hooks_off
   if [[ $cmd =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
     REASON="variable assignment prefixes are not allowed"
     return 1
@@ -369,12 +370,24 @@ segment_allowed() {
       return 0
       ;;
     git)
+      # `git -c core.hooksPath=/dev/null` is the only -c a coordinator may pass. It is accepted
+      # in front of any git command, and the worktree add shapes below require it: a worker
+      # can write the shared config, and this override keeps its hooks path out of the run.
+      hooks_off=0
+      if [ "${W[1]:-}" = -c ] && [ "${W[2]:-}" = core.hooksPath=/dev/null ]; then
+        W=("${W[0]}" "${W[@]:3}")
+        hooks_off=1
+      fi
       git_parse
       if [ -n "$GIT_BAD" ]; then
         REASON=$GIT_BAD
         return 1
       fi
       if [ "$GIT_SUB" = worktree ] && [ "${GIT_ARGS[0]:-}" = add ]; then
+        if [ "$hooks_off" != 1 ]; then
+          REASON="git worktree add must start with -c core.hooksPath=/dev/null, so no hook from the shared config runs"
+          return 1
+        fi
         worktree_add_allowed
         return
       fi
