@@ -235,7 +235,7 @@
         <ol class="steps">
           <li><strong>Renew in place (default).</strong> Run <code>playbook-registry.sh renew</code> and refresh the thread in a fresh context (<code>freshContext</code> or <code>/clear</code>). The thread ID, guard, watches, heartbeat and live child callbacks stay intact.</li>
           <li><strong>Freeze and drain (fallback).</strong> When the thread ID must change, run <code>playbook-registry.sh drain &lt;marker&gt;</code>, wait up to 15 minutes, cancel what is left and record <code>--cancelled</code>. After two forced rotations, escalate to the owner.</li>
-          <li><strong>Bind an idle candidate.</strong> Launch the successor idle, bind it with <code>bind-candidate</code> (dispatch disabled), and send the compact handoff packet.</li>
+          <li><strong>Launch the successor with the packet.</strong> Launch it with the compact handoff packet as its first message. Its first call, <code>coordinator add</code>, binds it as a dispatch-disabled candidate while the shift drains.</li>
           <li><strong>Atomic takeover.</strong> After the successor recovers state and attaches its watches, <code>takeover</code> promotes it and sets the predecessor to <code>state: "retired"</code> so its guard keeps running. On failure before takeover, <code>abort</code> resumes the shift.</li>
         </ol>
       </div>
@@ -284,7 +284,7 @@
       <h3>Each wakeup runs one pass, then ends the turn</h3>
       <ol class="steps steps--interactive">
         <li data-wakeup-step="1"><strong>Verify completions</strong> by exact PR, branch and 40-char SHA. Never claim done from memory.</li>
-        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review snapshot (<code>review snapshot</code>) for <code>blind-review</code>, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
+        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review snapshot (<code>review snapshot --path</code>) and launch <code>blind-review</code> into it with the brief, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
         <li data-wakeup-step="3"><strong>Refill slots</strong> immediately with the next ready ticket using <code>ticket-implement</code>.</li>
         <li data-wakeup-step="4"><strong>Hygiene &amp; check rotation:</strong> settle finished children, route <code>safe-cleanup</code> for confirmed merges, and check <code>playbook-registry.sh status</code> for <code>ROTATE_DUE</code>.</li>
         <li data-wakeup-step="5"><strong>Stop the turn.</strong> Never wait in a loop; children, watches and the 20-minute heartbeat wake the shift.</li>
@@ -531,31 +531,30 @@ hooks/playbook-registry.sh renew</code></pre>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="rotate" hidden>
-        <p class="cli-box__desc">Fenced new-thread fallback: freeze dispatches, bind an idle candidate, atomically promote &amp; retire predecessor, or abort before takeover.</p>
+        <p class="cli-box__desc">Fenced new-thread fallback: freeze dispatches, let the successor enroll as a candidate, atomically promote &amp; retire predecessor, or abort before takeover.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
 <pre class="code"><code>hooks/playbook-registry.sh drain &lt;handoff-marker&gt; [--cancelled]
-hooks/playbook-registry.sh bind-candidate &lt;successor-thread-id&gt;
 hooks/playbook-registry.sh takeover &lt;predecessor-thread-id&gt; &lt;handoff-marker&gt;
 hooks/playbook-registry.sh abort &lt;handoff-marker&gt;</code></pre>
         </div>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="review" hidden>
-        <p class="cli-box__desc">Build a blob-exact, read-only, <code>.git</code>-free snapshot (optionally bundling <code>base/</code> and fetching a remote ref), then tear it down after the verdict.</p>
+        <p class="cli-box__desc">Build a blob-exact, read-only, <code>.git</code>-free snapshot registered by its root, so the reviewer is guarded from its first call. Then tear it down after the verdict.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh review snapshot --with-base &lt;rev-tid&gt; &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;
-hooks/playbook-registry.sh review remove &lt;rev-tid&gt;</code></pre>
+<pre class="code"><code>hooks/playbook-registry.sh review snapshot --path --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;
+hooks/playbook-registry.sh review remove --path &lt;snapshot-root&gt;</code></pre>
         </div>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="worker" hidden>
-        <p class="cli-box__desc">Fallback activation for idle-launched worker threads when environment variables cannot be injected at launch.</p>
+        <p class="cli-box__desc">Register a worktree by path before its worker is launched into it, so the worker is guarded from its first call. Unregister it after the worker finishes.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh worker add &lt;worker-tid&gt; &lt;worktree&gt; [branch]
-hooks/playbook-registry.sh worker remove &lt;worker-tid&gt;
+<pre class="code"><code>hooks/playbook-registry.sh worker add --path &lt;worktree&gt; [branch]
+hooks/playbook-registry.sh worker remove --path &lt;worktree&gt;
 hooks/playbook-registry.sh show worker</code></pre>
         </div>
       </div>

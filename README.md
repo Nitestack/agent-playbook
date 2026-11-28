@@ -140,37 +140,43 @@ In Codex, register the same three commands in `~/.codex/hooks.json`. Codex passe
 | Guard | Active when | Configuration |
 |---|---|---|
 | `coordinator-guard.sh` | the thread id is listed in the coordinator registry | registry path: `PLAYBOOK_COORDINATOR_REGISTRY`, default `~/.local/state/agent-playbook/coordinator-threads.json` |
-| `worker-guard.sh` | `PLAYBOOK_WORKER_WORKTREE` is set in the worker's environment, or, as a fallback, the thread id is listed in the worker registry | `PLAYBOOK_WORKER_BRANCH` (the one branch it may push), `PLAYBOOK_PROTECTED_BRANCHES` (default `main master develop`); worker registry path: `PLAYBOOK_WORKER_REGISTRY`, default `~/.local/state/agent-playbook/worker-threads.json`, written with `playbook-registry.sh worker add` |
-| `reviewer-guard.sh` | the thread id is listed in the review registry with a `snapshot_root` | registry path: `PLAYBOOK_REVIEW_REGISTRY`, default `~/.local/state/agent-playbook/review-threads.json` |
+| `worker-guard.sh` | `PLAYBOOK_WORKER_WORKTREE` is set in the worker's environment; or the thread id is listed in the worker registry; or the session directory is a worktree registered with `worker add --path`, or lies inside one | `PLAYBOOK_WORKER_BRANCH` (the one branch it may push), `PLAYBOOK_PROTECTED_BRANCHES` (default `main master develop`); worker registry path: `PLAYBOOK_WORKER_REGISTRY`, default `~/.local/state/agent-playbook/worker-threads.json` |
+| `reviewer-guard.sh` | the thread id is listed in the review registry with a `snapshot_root`; or the session directory is a snapshot root registered with `review snapshot --path`, or lies inside one | registry path: `PLAYBOOK_REVIEW_REGISTRY`, default `~/.local/state/agent-playbook/review-threads.json` |
 
 The thread id is `PLAYBOOK_THREAD_ID`, or `T3CODE_THREAD_ID`, which T3 Code sets for every thread it runs. Outside T3 Code, start each guarded agent with its own `PLAYBOOK_THREAD_ID`. Without a thread id, the coordinator and reviewer guards stay inactive.
+
+**Path registrations bind a child before its thread exists.** A thread id is known only after the launch, but a guard must be active before the child's first tool call. So the coordinator registers the child's directory first and launches the child into it. The worker and reviewer guards resolve the session directory (`$PWD`, which the harness sets to the session's working directory; a `cd` inside a Bash call does not move it) with `realpath`, and match the deepest registered directory that contains it. A registered path with no matching thread is guarded from its first call. Symlinks, trailing slashes and nested directories resolve to the canonical path. A session whose directory was removed is refused while any path is registered, because it cannot be matched. The thread id and environment lookups still take precedence over the directory match.
+
+The premise was checked on Claude Code 2.1.329: a PreToolUse hook's `$PWD` and the `cwd` field of its input were both the session directory, and a `cd` inside a Bash call left the hook's `$PWD` unchanged. Codex documents that hook commands run "with the session `cwd` as their working directory" (its hooks documentation, `developers.openai.com/codex/hooks`). The Codex side was not run locally.
 
 **Write the registries with `playbook-registry.sh`**, never by hand. Writes take the registry lock and replace the file atomically. A guarded coordinator may run these commands, except removing its own entry.
 
 | Command | What it does |
 |---|---|
-| `coordinator add <thread-id> [slice]` | Registers a coordinator for one shift. `slice` is an optional label for the milestone slice. A thread that starts `/orchestrate` runs this on itself as its first startup step, so the operator runs it by hand only for a thread that does not run `/orchestrate`. It is a no-op for an entry that already exists. |
+| `coordinator add <thread-id> [slice]` | Registers a coordinator for one shift. `slice` is an optional label for the milestone slice. A thread that starts `/orchestrate` runs this on itself as its first startup step, so the operator runs it by hand only for a thread that does not run `/orchestrate`. It is a no-op for an entry that already exists. While a shift is draining, a new thread is bound to it as a `candidate` (dispatch disabled, bound to the handoff marker) instead of becoming active. Only one candidate may be bound, and the slice must match. |
 | `coordinator remove <thread-id>` | Removes a coordinator entry. |
 | `status [thread-id]` | Prints the coordinator state, age, cancel count and `ROTATE_DUE` of one thread (defaults to the calling thread). |
 | `renew` | In-place renewal. The calling coordinator keeps its thread id, guard, watches and heartbeat and continues in a fresh context. |
 | `drain <handoff-marker> [--cancelled]` | Marks the caller as draining, which freezes new dispatches, and stores the marker that lets its successor through. `--cancelled` records that the rotation had to cancel children; such a rotation counts toward the limit of two forced rotations. |
-| `bind-candidate <candidate-thread-id>` | Binds an idle successor as a `candidate` with dispatch disabled, so it can recover and attach its watches before it takes over. |
+| `bind-candidate <candidate-thread-id>` | Binds an existing thread as the `candidate` of a draining shift, with dispatch disabled, so it can recover and attach its watches before it takes over. A successor launched with the Handoff Packet does not need it: its own `coordinator add` binds it. |
 | `takeover <predecessor-thread-id> <handoff-marker>` | Atomically makes the candidate the coordinator and sets the predecessor to `state: "retired"`. The predecessor's entry stays in place, so its guard keeps running. |
-| `abort <handoff-marker>` | Ends a handoff that failed before `takeover`. The predecessor keeps the shift. |
-| `review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>` | Exports the exact head to a read-only snapshot root, prints its path and registers it for the reviewer. `--with-base` builds the package as a single root that also includes the base. `--fetch` fetches the ref from the remote before exporting; it is opt-in. |
+| `abort <handoff-marker>` | Ends a handoff that failed before `takeover`. The predecessor keeps the shift and the bound candidate is retired. |
+| `review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>` | Exports the exact head to a read-only snapshot root, prints its path and registers the root. The reviewer is then guarded by its directory, so it can be launched into the root before it has a thread id. Run it before the launch. |
+| `review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>` | Same, but registers the snapshot under a thread id (or a label, as for a Codex reviewer, which must not be guarded by path). `--with-base` builds the package as a single root that also includes the base. `--fetch` fetches the ref from the remote before exporting; it is opt-in. |
 | `review add <thread-id> <snapshot-root>` | Registers a reviewer thread for a snapshot root you prepared yourself. |
-| `review remove <thread-id>` | Unregisters a reviewer and deletes the snapshot if `review snapshot` created it. |
-| `worker add <thread-id> <worktree> [branch]` | Registers a worker for the worker guard's registry fallback. |
-| `worker remove <thread-id>` | Unregisters a worker. |
+| `review remove --path <snapshot-root>` \| `review remove <thread-id>` | Unregisters a reviewer and deletes the snapshot if `review snapshot` created it. Use it after the reviewer has finished, because the reviewer is unguarded from then on. |
+| `worker add --path <worktree> [branch]` | Registers a worktree by its canonical path, before the worker is launched into it. The worker is then guarded from its first call. The path must exist and must not be the file-system root, the home directory, or a directory that contains the calling shell. |
+| `worker add <thread-id> <worktree> [branch]` | Registers a worker for an existing thread (the registry fallback). A thread id must not start with `/`. |
+| `worker remove --path <worktree>` \| `worker remove <thread-id>` | Unregisters a worker. Run it after the worker has finished, because the worker is unguarded from then on. |
 | `show coordinator\|review\|worker` | Prints one registry as JSON. |
 
-The registries are JSON objects keyed by thread id: `{"<thread-id>": {"draining": false}}` for coordinators, `{"<thread-id>": {"snapshot_root": "/abs/path"}}` for reviewers. A coordinator entry also carries a `state`: `candidate` while a successor waits for takeover, and `retired` for a predecessor after takeover. A retired entry is kept on purpose, so its guard still applies.
+The registries are JSON objects whose keys are thread ids, or, for path registrations, absolute canonical directories: `{"<thread-id>": {"draining": false}}` for coordinators, `{"<thread-id>": {"snapshot_root": "/abs/path"}}` for reviewers, `{"/abs/worktree": {"worktree": "/abs/worktree", "branch": "feature/x"}}` for a worker registered by path. A thread id never starts with `/`, so the two cannot collide. A coordinator entry also carries a `state`: `candidate` while a successor waits for takeover, and `retired` for a predecessor after takeover. A retired entry is kept on purpose, so its guard still applies.
 
 **Registries are host- and account-local.** Each machine and OS account keeps its own files under `~/.local/state/agent-playbook/`, or at the paths the `PLAYBOOK_*_REGISTRY` variables name. In v1, shift rotation stays on one coordinator host, which is the authority for the shift. Do not share a registry between hosts or accounts.
 
-**Workers** get their environment from whoever starts them: `PLAYBOOK_WORKER_WORKTREE=<worktree>` and, recommended, `PLAYBOOK_WORKER_BRANCH=<feature-branch>`. When the variable is missing, the worker guard falls back to the worker registry, which `worker add` writes. A bare delegated launch that has neither the variable nor a registry entry made before it starts is unguarded, because the guard cannot know which worktree is its own. Register the worker before it starts, or launch it with the variable.
+**Workers** get their guard from one of three sources, in this order: `PLAYBOOK_WORKER_WORKTREE=<worktree>` in the environment (recommended with `PLAYBOOK_WORKER_BRANCH=<feature-branch>`), the thread's own entry in the worker registry, or a path registration made with `worker add --path` before the launch into that worktree. A bare launch into an unregistered directory, with none of these, is unguarded. Register the worktree before the worker starts, and launch the worker into it with its brief as the first message.
 
-**Codex reviewers.** The reviewer guard allows only Claude Code's `Read`, `Grep` and `Glob`, and Codex reads files through its shell. Do not register a Codex reviewer in the review registry; run it in Codex's read-only sandbox with the snapshot as its working directory. That setup is not covered by the test suite.
+**Codex reviewers.** The reviewer guard allows only Claude Code's `Read`, `Grep` and `Glob`, and Codex reads files through its shell. Do not register a Codex reviewer by path (`review snapshot --path`); build its snapshot under a label instead and run it in Codex's read-only sandbox with the snapshot as its working directory. That setup is not covered by the test suite.
 
 The guards stop a well-meaning agent from drifting. They are not a defense against a determined adversary; interpreters such as `python -c` are not inspected.
 
@@ -180,7 +186,9 @@ The skills describe capabilities, not products. This table maps each capability 
 
 | Capability | T3 Code | Plain CLI |
 |---|---|---|
-| Idle thread launch: start a fresh agent on a ready worktree | `t3_thread_launch` without `message` (creates an idle thread so you can bind it before sending the brief) | Start a new agent session in the worktree |
+| Launch a child into a registered worktree with its brief | `t3_thread_launch` with `workspaceStrategy: {type: "existing_worktree", worktreePath}` and the brief as `message`. `worktreePath` must be a project worktree | Start a new agent session in the worktree, with the brief as its first prompt |
+| Create a worktree before its launch | `t3_thread_launch` with `workspaceStrategy: {type: "worktree", branch}` and no `message` (idle), then `t3_worktree_list` for the path | `git worktree add`, or the operator's own setup |
+| Reviewer launch into a snapshot root | Not available: T3 accepts only project worktrees for `existing_worktree`, and a snapshot is not one | Start the agent with the snapshot root as its working directory and the brief as its first prompt |
 | Fresh-context renewal: same thread, empty context | `t3_thread_send` with `freshContext: true` | `/clear` |
 | Cancel a running child | `task_cancel` for a delegated task; `t3_thread_interrupt` with `stop: true` for a top-level thread | Stop the process, or interrupt it with Ctrl+C |
 | PR watch: wake on checks and reviews of an exact head | `watch_pull_request` | Poll `gh pr view` by head SHA; do not run a wait loop inside an agent |

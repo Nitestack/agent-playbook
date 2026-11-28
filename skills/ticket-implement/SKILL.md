@@ -8,6 +8,7 @@ description: Implement one GitHub issue end to end in an isolated worktree with 
 Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for review.
 
 ## 1. Pre-Flight and Contract Check
+0. The coordinator launched you into your registered worktree with this brief as your first message. Your worktree guard is bound to that directory from your first call: write only inside it, and push only your own branch.
 1. Read `AGENTS.md`, plus any nested `AGENTS.md` for the stacks you touch, and the full issue `#N`: Goal, ACs, Non-Goals, Reuse, Protected Paths, Decisions.
 2. Work on a clean branch from the latest `origin/<default>`. Confirm with `git merge-base --is-ancestor origin/<default> HEAD`. Never work on the default branch.
 3. Check whether the ACs already hold on the base.
