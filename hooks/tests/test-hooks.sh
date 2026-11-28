@@ -2276,6 +2276,40 @@ expect_deny_with "coord: sed -i names the sed rule in its reason" "sed is allowe
 expect_deny_with "coord: a redirection to a file is refused by the parser" "output redirection" \
   "$COORD" "$(bash_call 'grep -n -i TODO a.txt > out.txt')" "${COORD_ENV[@]}"
 
+# ── Coordinator allowlists: exact option names only, for sort, uniq, diff, date and sed ──
+# GNU getopt accepts unambiguous abbreviations of long options, so an abbreviated write option
+# (--out=, --outp, --temp-d, --compress-p, --pag) must be refused like its full name.
+for c in 'uniq' 'uniq -c a.txt' 'uniq -- a.txt' 'uniq -' 'uniq -f 1 -c a.txt' \
+  'uniq --count --ignore-case a.txt' 'uniq -cdi a.txt' \
+  'sort -nr a.txt' 'sort -k 2,2 -t , a.csv' 'sort --numeric-sort --reverse a.txt' \
+  'sort --key=2,2 --field-separator=, a.csv' 'sort -s -V a.txt' 'sort -- -odd-name' \
+  'diff -U 3 a.txt b.txt' 'diff -U3 a.txt b.txt' 'diff -C2 a b' 'diff --unified=5 a b' \
+  'diff --unified a b' 'diff --color=always a b' 'diff --brief a b' 'diff -r src1 src2' \
+  'diff -w -B a b' 'diff -y a b' \
+  'date -Iseconds' 'date -I +%F' 'date --iso-8601=seconds' 'date --rfc-3339=seconds' \
+  'date --rfc-3339 seconds' 'date -uR' 'date --utc --date="2 days ago" +%F' \
+  'date -d "next monday" +%F' 'date -d 112912002026 +%F'; do
+  expect_allow "coord: allowlisted read-only use: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in 'uniq - out.txt' 'uniq in out' 'uniq --unknown' 'uniq --cou a.txt' 'uniq -f' 'uniq -cx a.txt' \
+  'uniq a b c' 'uniq -c - out' \
+  'sort --out=x in' 'sort --outp=x in' 'sort --output x in' 'sort --output=x in' \
+  'sort --temp-d=/tmp in' 'sort --temporary-directory=/tmp in' 'sort --compress-p=sh in' \
+  'sort --compress-program=sh in' 'sort --files0-f=x' 'sort --files0-from=x' \
+  'sort --random-s=x in' 'sort --random-source=x in' 'sort -no out in' 'sort -nro in' \
+  'sort -ro in.txt' 'sort -n -o out in' 'sort -oT in' 'sort -S 1G in' \
+  'diff --pag a b' 'diff --pa a b' 'diff -ul a b' 'diff -ql a b' 'diff --color=always --pag a b' \
+  'date 112912002026' 'date +%F 112912002026' 'date -I 112912002026' 'date --iso-8601 112912002026' \
+  'date --se=x' 'date --set x' 'date -f file' 'date --file=file' 'date -r file' 'date --reference=file' \
+  'date -us' 'date --da=2 +%F' 'date -' 'date --utc=x' \
+  "sed -ni 1p f.txt" "sed --expression=1p f.txt"; do
+  expect_deny "coord: allowlist refuses: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny_with "coord: a date operand that sets the clock names the rule" "would set the clock" \
+  "$COORD" "$(bash_call 'date 112912002026')" "${COORD_ENV[@]}"
+expect_deny_with "coord: a second uniq operand names the output file rule" "takes one input" \
+  "$COORD" "$(bash_call 'uniq - out.txt')" "${COORD_ENV[@]}"
+
 # ── Guard friction F5: an active coordinator may not steer or restart a child ──
 for mode in steer restart; do
   expect_deny_with "coord: active coordinator: send with mode $mode is denied" "may not $mode a child" \

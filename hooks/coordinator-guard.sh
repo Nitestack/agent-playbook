@@ -11,9 +11,11 @@
 # true, else "active". Each state has its own rules:
 #
 # active: a registered coordinator may
-#   - read: Read/Grep/Glob, MCP orchestration tools, ls cat head tail rg grep jq wc sort uniq
-#     diff tr date test [ and `sed -n '<N>p'` / `sed -n '<N>,<M>p'` (sed -i, sed scripts with
-#     w, W, e or s///w are refused; sort -o, uniq with two files, date -s are refused),
+#   - read: Read/Grep/Glob, MCP orchestration tools, ls cat head tail rg grep jq wc tr test [,
+#     `sed -n '<N>p'` / `sed -n '<N>,<M>p'` (sed -i and other scripts are refused), and sort,
+#     uniq, diff and date with only the options listed in their screen functions (exact names,
+#     no abbreviations; sort -o, uniq with two operands and a date operand that sets the clock
+#     are refused),
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
@@ -337,93 +339,144 @@ gh_allowed() {
   return 1
 }
 
-# Read-only text tools that can also write: each one is screened for its write options.
-# grep, tr, test and [ have none and are allowed as they are, like rg.
+# Read-only text tools that can also write or run a program. Each is screened against an exact
+# allowlist of its options (opt_scan): a listed option is the only one accepted, long names must
+# match exactly (no abbreviations) and a combined cluster is refused if any letter in it is not
+# listed. grep, tr, test and [ have no option that writes a file or runs a program, so they are
+# allowed as they are, like rg. sed is limited to `sed -n` by sed_allowed.
 
-# date_allowed: date reads its arguments; -s / --set changes the system clock. A -d value
-# is skipped, so a date string is never read as an option.
-date_allowed() {
-  local i=1 n=${#W[@]} a
-  while ((i < n)); do
-    a=${W[i]}
-    case $a in
-      -d | --date) i=$((i + 1)) ;;
-      --set | --set=*)
-        REASON="date --set changes the system clock"
-        return 1
-        ;;
-      -[!-]*)
-        if [[ $a == *s* ]]; then
-          REASON="date -s changes the system clock"
-          return 1
-        fi
-        ;;
-    esac
-    i=$((i + 1))
-  done
-  return 0
+# list_has <name> <words>: true when <name> is one of the space-separated <words>, exactly.
+list_has() {
+  [[ " $2 " == *" $1 "* ]]
 }
 
-# sort_allowed: -o / --output writes a file, -T / --temporary-directory writes temporary
-# files and --compress-program runs a program.
-sort_allowed() {
-  local a
-  for a in "${W[@]:1}"; do
-    case $a in
-      --output | --output=* | --compress-program | --compress-program=* | --temporary-directory | --temporary-directory=*)
-        REASON="sort $a writes a file or runs a program"
-        return 1
-        ;;
-      -[!-]*)
-        if [[ $a == *o* || $a == *T* ]]; then
-          REASON="sort -o and -T write files; read with sort alone"
-          return 1
-        fi
-        ;;
-    esac
-  done
-  return 0
-}
-
-# uniq_allowed: uniq [OPTION]... [INPUT [OUTPUT]]. A second file name is an OUTPUT that uniq
-# writes, so at most one input is allowed. -f, -s and -w take a value.
-uniq_allowed() {
-  local i=1 n=${#W[@]} a pos=0
+# opt_scan <plain-short> <value-short> <optional-short> <plain-long> <value-long> <optional-long>
+# Reads the words of W after the command name the way getopt does, against the lists given:
+#   - a short cluster (-abc) must list every letter. A letter of <value-short> takes the rest of
+#     the cluster, or the next word when it ends the cluster. A letter of <optional-short> takes
+#     only the rest of the cluster and never the next word (-I, -Iseconds);
+#   - a long option must match a listed name exactly: --name for <plain-long>, --name VALUE or
+#     --name=VALUE for <value-long>, --name or --name=VALUE for <optional-long>;
+#   - a lone "-" and every word after "--" are operands.
+# Sets OPERANDS to the operands, in order. Returns 1 and sets REASON at the first option that is
+# not listed or that lacks its value.
+opt_scan() {
+  local ps=$1 vs=$2 os=$3 pl=$4 vl=$5 ol=$6 cmd=${W[0]##*/}
+  local i=1 n=${#W[@]} w name rest c j attached
+  OPERANDS=()
   while ((i < n)); do
-    a=${W[i]}
-    case $a in
-      -f | -s | -w | --skip-fields | --skip-chars | --check-chars) i=$((i + 1)) ;;
+    w=${W[i]}
+    case $w in
       --)
-        pos=$((pos + n - i - 1))
-        break
+        i=$((i + 1))
+        while ((i < n)); do
+          OPERANDS+=("${W[i]}")
+          i=$((i + 1))
+        done
+        return 0
         ;;
-      -*) ;;
-      *) pos=$((pos + 1)) ;;
+      --*)
+        name=${w#--}
+        attached=0
+        if [[ $name == *=* ]]; then
+          attached=1
+          name=${name%%=*}
+        fi
+        if list_has "$name" "$pl"; then
+          if ((attached)); then
+            REASON="$cmd --$name takes no value"
+            return 1
+          fi
+        elif list_has "$name" "$vl"; then
+          if ((!attached)); then
+            if ((i + 1 >= n)); then
+              REASON="$cmd --$name needs a value"
+              return 1
+            fi
+            i=$((i + 1))
+          fi
+        elif ! list_has "$name" "$ol"; then
+          REASON="$cmd option $w is not on the read-only allowlist (long names must match exactly)"
+          return 1
+        fi
+        ;;
+      -?*)
+        rest=${w:1}
+        for ((j = 0; j < ${#rest}; j++)); do
+          c=${rest:j:1}
+          if [[ $ps == *"$c"* ]]; then
+            continue
+          fi
+          if [[ $vs == *"$c"* ]]; then
+            if ((j + 1 == ${#rest})); then
+              if ((i + 1 >= n)); then
+                REASON="$cmd -$c needs a value"
+                return 1
+              fi
+              i=$((i + 1))
+            fi
+            break
+          fi
+          if [[ $os == *"$c"* ]]; then
+            break
+          fi
+          REASON="$cmd option -$c in $w is not on the read-only allowlist"
+          return 1
+        done
+        ;;
+      *)
+        OPERANDS+=("$w")
+        ;;
     esac
     i=$((i + 1))
   done
-  if ((pos > 1)); then
-    REASON="uniq takes one input; a second file name is an output file that uniq writes"
+  return 0
+}
+
+# date_allowed: a bare operand sets the clock (`date 112912002026`), so the only operand allowed is
+# +FORMAT. -d/--date takes a date string and changes nothing; -s/--set, -f/--file and -r/--reference
+# are not listed, so they are refused.
+date_allowed() {
+  local k
+  opt_scan "uR" "d" "I" "utc universal rfc-email" "date rfc-3339" "iso-8601" || return 1
+  for ((k = 0; k < ${#OPERANDS[@]}; k++)); do
+    case ${OPERANDS[k]} in
+      +*) ;;
+      *)
+        REASON="date operand ${OPERANDS[k]} would set the clock; only +FORMAT is allowed"
+        return 1
+        ;;
+    esac
+  done
+  return 0
+}
+
+# sort_allowed: -o/--output writes a file, -T/--temporary-directory writes temporary files,
+# --compress-program runs a program, and --files0-from and --random-source are not needed here.
+sort_allowed() {
+  opt_scan "bCcdfghiMnrsuVz" "kt" "" \
+    "ignore-leading-blanks dictionary-order ignore-case general-numeric-sort human-numeric-sort ignore-nonprinting month-sort numeric-sort reverse stable unique version-sort zero-terminated" \
+    "key field-separator" "check"
+}
+
+# uniq_allowed: uniq reads one input (stdin with no operand, or "-") and writes an OUTPUT when it is
+# given a second operand, so at most one operand is allowed. -f, -s and -w take a value.
+uniq_allowed() {
+  opt_scan "cdDiuz" "fsw" "" "count repeated unique ignore-case zero-terminated" \
+    "skip-fields skip-chars check-chars" "all-repeated group" || return 1
+  if ((${#OPERANDS[@]} > 1)); then
+    REASON="uniq takes one input; a second operand is an output file that uniq writes"
     return 1
   fi
   return 0
 }
 
-# diff_allowed: diff reads its files. -l / --paginate pipes the output through pr.
+# diff_allowed: diff reads its two files (or "-" for stdin). -l and --paginate pipe the output
+# through pr, so they are not listed.
 diff_allowed() {
-  local a
-  for a in "${W[@]:1}"; do
-    case $a in
-      --paginate) REASON="diff --paginate runs pr"; return 1 ;;
-      -[!-]*)
-        if [[ $a == *l* ]]; then
-          REASON="diff -l runs pr; use diff without -l"
-          return 1
-        fi
-        ;;
-    esac
-  done
-  return 0
+  opt_scan "ucqrNwbBiysa" "UC" "" \
+    "brief recursive new-file ignore-all-space ignore-space-change ignore-blank-lines ignore-case side-by-side report-identical-files text" \
+    "" "unified context color"
 }
 
 # sed_allowed: only `sed -n` with a single print command, a line or a range, and file names
