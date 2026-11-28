@@ -809,6 +809,54 @@ check "snapshot: the refusal names the submodule" grep -q submodule "$tmp/refuse
 check "snapshot: a refused snapshot leaves nothing behind" test -z "$(ls -A "$tmp/snaptmp")"
 check "snapshot: a refused snapshot is not registered" jq -e 'has("rev-gl") | not' "$reviews_reg"
 
+# ── Coordinator self-enrollment ────────────────────────────────────────
+# A thread that starts /orchestrate enrolls itself with `coordinator add`. The
+# command adds restrictions only: an unregistered thread is unguarded before it
+# runs, and an existing entry is left as it is, so enrolling never resets a
+# candidate, draining or retired entry.
+enroll=$tmp/enroll.json
+echo '{}' >"$enroll"
+expect_allow "self-enroll: an unlisted thread runs the enrollment unguarded" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator add E-1 wave-e')" PLAYBOOK_COORDINATOR_REGISTRY="$enroll" T3CODE_THREAD_ID=E-1
+expect_allow "self-enroll: before enrolling, Edit is not blocked" "$COORD" \
+  "$(tool_call Edit '{"file_path":"/x"}')" PLAYBOOK_COORDINATOR_REGISTRY="$enroll" T3CODE_THREAD_ID=E-1
+check "self-enroll: the thread registers as an active coordinator" as_thread "$enroll" E-1 coordinator add E-1 wave-e
+check "self-enroll: the entry is active at generation 1 with its slice" \
+  jq -e '.["E-1"].state == "active" and .["E-1"].generation == 1 and .["E-1"].slice == "wave-e"' "$enroll"
+expect_deny "self-enroll: the enrolled thread is guarded on its next call" "$COORD" \
+  "$(tool_call Edit '{"file_path":"/x"}')" PLAYBOOK_COORDINATOR_REGISTRY="$enroll" T3CODE_THREAD_ID=E-1
+check "self-enroll: enrolling again changes nothing" as_thread "$enroll" E-1 coordinator add E-1 other
+check "self-enroll: a repeat keeps the original slice" jq -e '.["E-1"].slice == "wave-e"' "$enroll"
+expect_allow "self-enroll: the skill's startup line passes the active guard" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator add "${PLAYBOOK_THREAD_ID:-$T3CODE_THREAD_ID}"')" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$enroll" T3CODE_THREAD_ID=E-1
+
+states=$tmp/enroll-states.json
+cat >"$tmp/enroll-states.src.json" <<'JSON'
+{
+  "E-cand": { "state": "candidate", "draining": false, "predecessor": "E-pred", "handoff_marker": "M-E", "slice": "wave-e", "generation": 2 },
+  "E-drain": { "state": "draining", "draining": true, "handoff_marker": "M-D", "slice": "wave-d" },
+  "E-ret": { "state": "retired", "draining": true, "successor": "E-new" }
+}
+JSON
+cp "$tmp/enroll-states.src.json" "$states"
+check "self-enroll: a candidate enrolling itself keeps its candidate state" \
+  as_thread "$states" E-cand coordinator add E-cand wave-e
+check "self-enroll: the candidate keeps its predecessor and marker" \
+  jq -e '.["E-cand"].state == "candidate" and .["E-cand"].predecessor == "E-pred" and .["E-cand"].handoff_marker == "M-E"' "$states"
+expect_deny "self-enroll: an enrolled candidate is still dispatch-disabled" "$COORD" \
+  "$(tool_call mcp__t3-code__delegate_task '{"prompt":"x"}')" PLAYBOOK_COORDINATOR_REGISTRY="$states" T3CODE_THREAD_ID=E-cand
+check "self-enroll: a draining shift enrolling itself keeps its drain" \
+  as_thread "$states" E-drain coordinator add E-drain wave-d
+check "self-enroll: the draining entry keeps its marker" \
+  jq -e '.["E-drain"].state == "draining" and .["E-drain"].handoff_marker == "M-D"' "$states"
+check "self-enroll: a retired entry enrolling itself stays retired" \
+  as_thread "$states" E-ret coordinator add E-ret
+check "self-enroll: the retired entry keeps its successor" \
+  jq -e '.["E-ret"].state == "retired" and .["E-ret"].successor == "E-new"' "$states"
+expect_deny "self-enroll: an enrolled retired entry is still inert" "$COORD" \
+  "$(tool_call mcp__t3-code__delegate_task '{"prompt":"x"}')" PLAYBOOK_COORDINATOR_REGISTRY="$states" T3CODE_THREAD_ID=E-ret
+
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -18,6 +18,7 @@ An orchestrator is a **dispatcher, not a mechanic**. It owns scheduling, triage,
 
 ## 1. Unified Startup (Mandatory)
 Run this startup in **every** context: Generation 1, each in-place renewal, and each rotated successor. Rebuild ground truth from external authorities, never from memory:
+0. **Enroll this thread.** Do this only when the operator started `/orchestrate` in this thread (Generation 1). Never do it when the thread was launched with a Handoff Packet: a successor is enrolled by its predecessor's `bind-candidate`. Run `playbook-registry.sh coordinator add "${PLAYBOOK_THREAD_ID:-$T3CODE_THREAD_ID}"`. It is a no-op when the entry already exists, so it never resets a candidate, draining or retired entry. Enrolling adds restrictions only: the coordinator guard then denies edits and forge writes, and it grants no rights.
 1. Read the repo's `AGENTS.md`, its orchestration handbook if it has one (for example `docs/orchestration.md`), and any state location the project names. A coordinator cannot write the project state directory directly. Its durable shift metadata lives in the coordinator registry (`playbook-registry.sh`), plus issues and PRs.
 2. Inspect open issues and open PRs with the forge CLI (`gh issue list`, `gh pr list`).
 3. Inspect live child threads and linked hosts. Reconcile stale leases and unfinished publish records before dispatching anything.
@@ -28,7 +29,8 @@ Run this startup in **every** context: Generation 1, each in-place renewal, and 
 - **Never** edit feature code or tests, debug failing tests over SSH, resolve conflicts by hand, or run build and test gates in the orchestrator's own turn.
 - **Never** block waiting for CI or a merge queue (no wait loops, no long foreground scripts). Stop the turn and let the wakeup do it.
 - Any PR that needs code fixes, a rebase, migration renumbering or a gate rerun goes to a worker with `rebase-and-fix` on the ticket's existing host.
-- **Guards.** The operator enrolls the first shift before it starts (`playbook-registry.sh coordinator add <thread-id>`). A worker is guarded only if it is enrolled **before its first turn**, either by starting it with `PLAYBOOK_WORKER_WORKTREE` (and `PLAYBOOK_WORKER_BRANCH`) set to its worktree and branch, or by pre-binding it in the host-local worker registry (`playbook-registry.sh worker add`). A bare delegated launch with neither is **unguarded**: do not rely on guard protection for it, and keep its write work to the ticket it was given.
+- **Never steer a child.** A coordinator never changes a running child's task by message (`t3_thread_send` with any mode). To change a task, cancel the child with the host's cancel capability (section 5) and start a new child with the full brief as its launch message. A fix round is a new `rebase-and-fix` launch on the ticket's host, never a message to the old thread.
+- **Guards.** A coordinator enrolls its own thread in section 1, step 0; the operator runs `playbook-registry.sh coordinator add <thread-id>` by hand only for a thread that does not run `/orchestrate`. A worker is guarded only if it is enrolled **before its first turn**, either by starting it with `PLAYBOOK_WORKER_WORKTREE` (and `PLAYBOOK_WORKER_BRANCH`) set to its worktree and branch, or by pre-binding it in the host-local worker registry (`playbook-registry.sh worker add`). A bare delegated launch with neither is **unguarded**: do not rely on guard protection for it, and keep its write work to the ticket it was given.
 
 ## 3. Parallelism Without Pre-Serialization
 - Fill every free worker slot immediately with ready, unblocked tickets, in dependency order. Respect the host caps the project declares; if none are declared, use the caps in section 7.
@@ -42,7 +44,7 @@ On every wakeup run this pass once, then end the turn:
 2. **Advance PRs.**
    - Green and complete: build and register the review snapshot (`playbook-registry.sh review snapshot`, see `blind-review`), then dispatch a fresh, read-only `blind-review` on the exact `(pr, base_oid, head_oid)`. After the verdict, `playbook-registry.sh review remove` tears the snapshot down.
    - Rebased by `rebase-and-fix`: route by its classification. `FULL_HEAD_RE_REVIEW` gets a new full review; `DELTA_RE_REVIEW` gets a review of the base delta on the new tuple; `MECHANICAL_CARRY_FORWARD` goes to `publish-pr` with the carry-forward record, which the publisher re-verifies.
-   - `REQUEST_CHANGES` or `NEEDS_REBASE`: dispatch `rebase-and-fix` on the ticket's host. `NEEDS_REBASE` never blocks the rest of the queue.
+   - `REQUEST_CHANGES` or `NEEDS_REBASE`: launch a new `rebase-and-fix` child on the ticket's host, with the full brief. Never message the old thread (section 2). `NEEDS_REBASE` never blocks the rest of the queue.
    - Approval evidence for the exact tuple, with required CI green on the exact head: **Tier 1 landing defaults to the operator.** Report the PR as ready to land. Hand off to `publish-pr` only when a dedicated exact-head publisher is configured (fire and forget).
 3. **Refill slots.** Count running implementers per host and dispatch the next ready ticket with `ticket-implement`.
 4. **Hygiene.** Settle finished child threads. Run `safe-cleanup` only for PRs confirmed merged, and route it to a named executor or the operator with host access. A guarded coordinator does not run cleanup.

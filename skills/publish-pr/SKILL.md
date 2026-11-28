@@ -53,7 +53,7 @@ Use `--verbatim`, not `--stable`. `--stable` treats whitespace-only differences 
 ## 5. Non-Blocking NEEDS_REBASE Routing
 `NEEDS_REBASE` is a routing outcome, not a failure of the queue:
 1. Release this PR's publish lock and record `NEEDS_REBASE` with the old and current base OIDs.
-2. Dispatch `rebase-and-fix` for the PR on its host, and classify the result with its three-outcome classifier.
+2. Launch a new `rebase-and-fix` child for the PR on its host, with its full brief as the launch message. Never message a running child to change its task. Classify the result with its three-outcome classifier.
 3. Keep publishing the other approved PRs. One blocked PR never stalls the queue.
 
 ## 6. CAS Push, Confirmation and Hygiene

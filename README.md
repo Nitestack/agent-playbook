@@ -149,7 +149,7 @@ The thread id is `PLAYBOOK_THREAD_ID`, or `T3CODE_THREAD_ID`, which T3 Code sets
 
 | Command | What it does |
 |---|---|
-| `coordinator add <thread-id> [slice]` | Registers a coordinator for one shift. `slice` is an optional label for the milestone slice. |
+| `coordinator add <thread-id> [slice]` | Registers a coordinator for one shift. `slice` is an optional label for the milestone slice. A thread that starts `/orchestrate` runs this on itself as its first startup step, so the operator runs it by hand only for a thread that does not run `/orchestrate`. It is a no-op for an entry that already exists. |
 | `coordinator remove <thread-id>` | Removes a coordinator entry. |
 | `status [thread-id]` | Prints the coordinator state, age, cancel count and `ROTATE_DUE` of one thread (defaults to the calling thread). |
 | `renew` | In-place renewal. The calling coordinator keeps its thread id, guard, watches and heartbeat and continues in a fresh context. |
