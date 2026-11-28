@@ -2198,6 +2198,18 @@ GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: a plain export of another name 
   "$(bash_call "export FOO=1; git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
 GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: set -eu and set +a are allowed" "$WORKER" \
   "$(bash_call "set -eu; set +a; git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: GIT_EDITOR=true on rebase --continue is allowed" "$WORKER" \
+  "$(bash_call "GIT_EDITOR=true git -C . rebase --continue")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: GIT_PAGER=cat on git log is allowed" "$WORKER" \
+  "$(bash_call "GIT_PAGER=cat git -C . log -1")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: GIT_TERMINAL_PROMPT=0 on fetch is allowed" "$WORKER" \
+  "$(bash_call "GIT_TERMINAL_PROMPT=0 git -C . fetch origin")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: export GIT_SEQUENCE_EDITOR is allowed" "$WORKER" \
+  "$(bash_call "export GIT_SEQUENCE_EDITOR=:; git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: a GIT_CONFIG_COUNT prefix is denied" "$WORKER" \
+  "$(bash_call "GIT_CONFIG_COUNT=1 git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: export GIT_OBJECT_DIRECTORY is denied" "$WORKER" \
+  "$(bash_call "export GIT_OBJECT_DIRECTORY=$out; git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
 
 # ── Finding 5: a stale lock is broken by one rename and never moved back ──
 r2lk=$r2/lock-live.json

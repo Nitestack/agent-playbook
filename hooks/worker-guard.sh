@@ -43,7 +43,8 @@
 #     other variable in a path is refused. Output redirections (other than
 #     /dev/null) and substitutions are refused by the strict parser: write files
 #     with the edit tools instead.
-#   - No GIT_* variable and no CDPATH may be set by any form (a prefix, a bare
+#   - No GIT_* variable that moves git to another repository, work tree or config
+#     (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_CONFIG*, ...) and no CDPATH may be set by any form (a prefix, a bare
 #     assignment, `env NAME=`, `export`, `declare -x`, `typeset -x`), and `set -a`
 #     is refused: git would act on another repository, or `cd` would enter an
 #     unchecked directory. Plain `export NAME=value` for other names is allowed.
@@ -382,12 +383,15 @@ find_allowed() {
   done
 }
 
-# forbidden_var <name>: true for a variable a worker may not set. Every GIT_* variable
-# changes which repository or work tree git acts on, and CDPATH changes where `cd` lands;
-# the guard checks neither once they are set.
+# forbidden_var <name>: true for a variable a worker may not set. These GIT_* variables
+# move git to another repository, work tree, index, object store or config, and CDPATH
+# changes where `cd` lands; the guard follows neither once they are set. Other GIT_*
+# variables (GIT_EDITOR, GIT_PAGER, GIT_TERMINAL_PROMPT, GIT_AUTHOR_*, ...) stay allowed.
 forbidden_var() {
   case $1 in
-    GIT_* | CDPATH) return 0 ;;
+    GIT_DIR | GIT_WORK_TREE | GIT_INDEX_FILE | GIT_COMMON_DIR | GIT_OBJECT_DIRECTORY | \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES | GIT_NAMESPACE | GIT_CEILING_DIRECTORIES | \
+      GIT_DISCOVERY_ACROSS_FILESYSTEM | GIT_CONFIG* | CDPATH) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -418,7 +422,7 @@ unwrap() {
               ;;
             *=*)
               if forbidden_var "${W[0]%%=*}"; then
-                REASON="env would set ${W[0]%%=*}; a worker may not set GIT_* variables or CDPATH"
+                REASON="env would set ${W[0]%%=*}; a worker may not set GIT_* variables that move git to another repository, work tree or config, or CDPATH"
                 return 1
               fi
               ;;
@@ -482,7 +486,7 @@ segment_allowed() {
   while [[ ${W[0]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
     name=${W[0]%%=*}
     if forbidden_var "$name"; then
-      REASON="a worker may not set $name: GIT_* variables and CDPATH change where git and cd act, and the guard cannot follow them"
+      REASON="a worker may not set $name: it changes which repository, work tree or config git uses, or where cd lands, and the guard cannot follow that (for a non-interactive editor use EDITOR=true or GIT_EDITOR=true)"
       return 1
     fi
     W=("${W[@]:1}")
@@ -518,7 +522,7 @@ segment_allowed() {
         case $a in -*) continue ;; esac
         name=${a%%=*}
         if ((exporting)) && { forbidden_var "$name" || [[ $name == *\$* ]]; }; then
-          REASON="$cmd would export $name; a worker may not export GIT_* variables or CDPATH"
+          REASON="$cmd would export $name; a worker may not export GIT_* variables that move git to another repository, work tree or config, or CDPATH"
           return 1
         fi
       done
