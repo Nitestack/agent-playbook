@@ -15,22 +15,30 @@
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
+#   - create a worktree with exactly one of two shapes, as the only command on the
+#     line: `git -c core.hooksPath=/dev/null worktree add -b <branch> <path> origin/<default>`
+#     (a worker's) or `git -c core.hooksPath=/dev/null worktree add --detach <path> <oid>` (a
+#     review's). The `-c` is required, so no hook from the shared config runs. <path> must lie under
+#     $PLAYBOOK_WORKTREES_ROOT, <branch> must not be protected, and nothing else is
+#     allowed to change the repository (see worktree_add_allowed),
 #   - run read-only gh (pr view/list/diff/checks/status, issue view/list/status,
 #     run list/view, repo view), `gh issue create|comment` and GET-only `gh api`,
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
 #     `sudo [-n] -u publisher <broker>`),
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
-#     remove, worker add|remove, coordinator add, and coordinator remove of any
-#     other entry that is not retired.
+#     remove (thread, --path or --branch form), worker add|remove (thread, --path or
+#     --branch form),
+#     coordinator add, and coordinator remove of any other entry that is not retired.
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
 #   Agent/Task, run_scheduled_task_now, t3_queue) are denied. The handoff successor
 #   may be launched only with the entry's "handoff_marker" in the call input, the
 #   bound "candidate" may be messaged, a one-shot schedule may carry the marker,
 #   publish-broker may only run `status`, and the registry accepts bind-candidate,
-#   abort, status, show and review remove.
+#   abort, status, show and review remove. Worker and snapshot registrations are
+#   frozen, because a registration removed while its child runs unguards it.
 # candidate: dispatch-disabled. No Agent/Task, delegate, subagent, launch, send,
-#   scheduled run, queue or publish-broker. The registry accepts takeover, status
-#   and show only. Read tools and read-only shell remain.
+#   scheduled run, queue or publish-broker. The registry accepts takeover, status,
+#   show, and its own `coordinator add` (a no-op). Read tools and read-only shell remain.
 # retired: inert. Only teardown and read tools (unwatch_pull_request,
 #   delete_scheduled_task, pull_request_read, t3_thread_read, list_*, Read, Grep,
 #   Glob) and shell lines that run `playbook-registry.sh show|status` pass.
@@ -114,6 +122,12 @@ registry_allowed() {
       return 0
       ;;
     candidate:takeover:* | candidate:status:* | candidate:show:*) return 0 ;;
+    candidate:coordinator:add)
+      # A candidate may re-run its own enrollment (a no-op); it may not enroll others.
+      if [ "${W[3]:-}" = "$tid" ]; then return 0; fi
+      REASON="a candidate may only enroll itself"
+      return 1
+      ;;
     retired:status:* | retired:show:*) return 0 ;;
   esac
   REASON="playbook-registry ${cmd:-?} ${arg} is not allowed while this coordinator is $STATE"
@@ -158,6 +172,88 @@ retired_segment_allowed() {
   fi
   REASON="a retired coordinator may only run playbook-registry show or status"
   return 1
+}
+
+# worktree_add_allowed: W is `git worktree add`. Only two shapes pass, and only for an
+# active coordinator, as the sole command on its line:
+#   git worktree add -b <branch> <path> origin/<default>   a worker's worktree
+#   git worktree add --detach <path> <oid>                  a review worktree
+# <path> is absolute and made of plain characters, so no shell expansion can change
+# it after this check; it contains no `..`, and it resolves strictly inside
+# $PLAYBOOK_WORKTREES_ROOT. <branch> is a plain name that is neither protected nor the
+# default branch. <default> is $PLAYBOOK_DEFAULT_BRANCH (default main). <oid> is a full
+# commit id. Sets REASON and returns 1 when denied.
+worktree_add_allowed() {
+  local LC_ALL=C n=${#GIT_ARGS[@]} default=${PLAYBOOK_DEFAULT_BRANCH:-main}
+  local branch="" base="" oid="" path root canon
+  if [ "$STATE" != active ]; then
+    REASON="git worktree add needs an active coordinator; this one is $STATE"
+    return 1
+  fi
+  if [ "${#CMDS[@]}" -ne 1 ]; then
+    REASON="git worktree add must be the only command on its line"
+    return 1
+  fi
+  if [ "${#GIT_DIRS[@]}" -ne 0 ]; then
+    REASON="git worktree add takes no -C"
+    return 1
+  fi
+  case ${GIT_ARGS[1]:-} in
+    -b)
+      if [ "$n" -ne 5 ]; then
+        REASON="git worktree add -b takes exactly: -b <branch> <path> origin/$default"
+        return 1
+      fi
+      branch=${GIT_ARGS[2]}
+      path=${GIT_ARGS[3]}
+      base=${GIT_ARGS[4]}
+      ;;
+    --detach)
+      if [ "$n" -ne 4 ]; then
+        REASON="git worktree add --detach takes exactly: --detach <path> <oid>"
+        return 1
+      fi
+      path=${GIT_ARGS[2]}
+      oid=${GIT_ARGS[3]}
+      ;;
+    *)
+      REASON="git worktree add is allowed only as '-b <branch> <path> origin/$default' or '--detach <path> <oid>'"
+      return 1
+      ;;
+  esac
+
+  if ! [[ $path =~ ^/[A-Za-z0-9._/+-]+$ ]] || has_dotdot "$path"; then
+    REASON="the worktree path must be absolute, use plain characters and contain no '..': $path"
+    return 1
+  fi
+  root=$(realpath -m -- "$(worktrees_root)") || return 1
+  canon=$(realpath -m -- "$path") || return 1
+  if [ "$canon" = "$root" ] || ! path_inside "$canon" "$root"; then
+    REASON="the worktree path must lie under the worktrees root $root: $path"
+    return 1
+  fi
+
+  if [ -n "$branch" ]; then
+    if ! [[ $branch =~ ^[A-Za-z0-9][A-Za-z0-9._/+-]*$ ]] || [[ $branch == *..* || $branch == refs/* || $branch == HEAD ]]; then
+      REASON="the worktree branch must be a plain branch name: $branch"
+      return 1
+    fi
+    if protected_branch "$branch" || [ "$branch" = "$default" ]; then
+      REASON="the worktree branch must not be protected or the default branch: $branch"
+      return 1
+    fi
+    if [ "$base" != "origin/$default" ]; then
+      REASON="the worktree base must be origin/$default, not $base"
+      return 1
+    fi
+    return 0
+  fi
+
+  if ! [[ $oid =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    REASON="a review worktree needs a full commit id, not $oid"
+    return 1
+  fi
+  return 0
 }
 
 # gh_allowed: W is a gh command. Sets REASON and returns 1 when it is not allowed.
@@ -239,7 +335,7 @@ gh_allowed() {
 
 # segment_allowed: W is one simple command. Sets REASON and returns 1 when denied.
 segment_allowed() {
-  local cmd=${W[0]} a i
+  local cmd=${W[0]} a i hooks_off
   if [[ $cmd =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
     REASON="variable assignment prefixes are not allowed"
     return 1
@@ -274,10 +370,26 @@ segment_allowed() {
       return 0
       ;;
     git)
+      # `git -c core.hooksPath=/dev/null` is the only -c a coordinator may pass. It is accepted
+      # in front of any git command, and the worktree add shapes below require it: a worker
+      # can write the shared config, and this override keeps its hooks path out of the run.
+      hooks_off=0
+      if [ "${W[1]:-}" = -c ] && [ "${W[2]:-}" = core.hooksPath=/dev/null ]; then
+        W=("${W[0]}" "${W[@]:3}")
+        hooks_off=1
+      fi
       git_parse
       if [ -n "$GIT_BAD" ]; then
         REASON=$GIT_BAD
         return 1
+      fi
+      if [ "$GIT_SUB" = worktree ] && [ "${GIT_ARGS[0]:-}" = add ]; then
+        if [ "$hooks_off" != 1 ]; then
+          REASON="git worktree add must start with -c core.hooksPath=/dev/null, so no hook from the shared config runs"
+          return 1
+        fi
+        worktree_add_allowed
+        return
       fi
       if git_is_readonly; then return 0; fi
       REASON="git ${GIT_SUB:-?} can change the repository; coordinators only run read-only git"

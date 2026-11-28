@@ -2,7 +2,7 @@
 # Writes the guard registries, so nobody has to edit their JSON by hand.
 #
 # Usage:
-#   playbook-registry.sh coordinator add <thread-id> [slice]
+#   playbook-registry.sh coordinator add <thread-id> [slice] [--marker <handoff-marker>]
 #   playbook-registry.sh coordinator remove <thread-id>
 #   playbook-registry.sh status [thread-id]
 #   playbook-registry.sh renew
@@ -10,11 +10,17 @@
 #   playbook-registry.sh bind-candidate <candidate-thread-id>
 #   playbook-registry.sh takeover <predecessor-thread-id> <handoff-marker>
 #   playbook-registry.sh abort <handoff-marker>
+#   playbook-registry.sh worker add --branch <branch>
+#   playbook-registry.sh worker add --path <worktree> [branch]
 #   playbook-registry.sh worker add <thread-id> <worktree> [branch]
-#   playbook-registry.sh worker remove <thread-id>
+#   playbook-registry.sh worker remove --branch <branch> | --path <worktree> | <thread-id>
+#   playbook-registry.sh review snapshot --branch <branch> [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
+#   playbook-registry.sh review snapshot --worktree [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
+#   playbook-registry.sh review snapshot --worktree-dir <dir> [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
+#   playbook-registry.sh review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review add <thread-id> <snapshot-root>
-#   playbook-registry.sh review remove <thread-id>
+#   playbook-registry.sh review remove --branch <branch> | --path <snapshot-root> | <thread-id>
 #   playbook-registry.sh show coordinator|review|worker
 #
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
@@ -22,24 +28,68 @@
 # Coordinator lifecycle (entries of coordinator-threads.json):
 #   active     --renew--> active (new generation, started_at reset, cancel_count kept)
 #   active     --drain <marker>--> draining (15 minute drain deadline)
-#   draining   --bind-candidate <tid>--> the successor tid is a candidate
+#   draining   --coordinator add <tid> --marker <m>--> tid is a candidate bound to the marker
+#                 (without the marker: another slice enrolls as active, the drained slice is refused)
+#   draining   --bind-candidate <tid>--> tid is a candidate (explicit, for an existing thread)
 #   candidate  --takeover <pred> <marker>--> candidate becomes active, pred retired (one step)
 #   draining   --abort <marker>--> active again, the bound candidate is retired
 # A retired entry is never deleted by these commands; the guards keep it inert.
+# `coordinator remove <candidate>` clears the predecessor's candidate pointer too.
+# Several unsliced active coordinators are allowed (see coordinator_add).
 #
-# Registry files, read by the guards (each is a {"<thread-id>": {...}} map):
+# Registry files, read by the guards. Each is a map whose keys are thread ids, or
+# absolute canonical directories for path registrations (see below):
 #   coordinator: ${PLAYBOOK_COORDINATOR_REGISTRY:-$HOME/.local/state/agent-playbook/coordinator-threads.json}
 #   review:      ${PLAYBOOK_REVIEW_REGISTRY:-$HOME/.local/state/agent-playbook/review-threads.json}
 #   worker:      ${PLAYBOOK_WORKER_REGISTRY:-$HOME/.local/state/agent-playbook/worker-threads.json}
 # Every change takes a lock and replaces the file atomically.
 #
+# Path registrations bind a child before its thread exists. `worker add --path`
+# and `review snapshot --path` key the entry by the canonical worktree or snapshot
+# root; `review snapshot --worktree` keys it by the review worktree root. Launch the
+# child with that directory as its working directory, and its
+# first tool call is guarded: the guards resolve the session directory with
+# realpath and match the deepest registered directory that contains it. Remove the
+# entry with `worker remove --path` or `review remove --path` once the child has
+# finished. A removed entry unguards a still-running child, so remove it last. A removal is
+# refused when its target is the caller's own worktree or branch (refuse_own_target): the
+# target is resolved through git, so a subdirectory of a worktree names that worktree.
+#
 # `review snapshot` exports the head commit into a fresh directory, tree/, blob
 # for blob: no checkout, no smudge, EOL or export-ignore attributes, no .git.
 # With --with-base the base commit goes to base/ in the same directory. Gitlinks
 # (submodules) and unknown modes are refused. REVIEW.patch (base..head) sits
-# beside them, everything is made read-only, and the thread is registered with
-# the snapshot. `review remove` unregisters the thread and deletes the snapshot
-# only when it is the one `review snapshot` made.
+# beside them, everything is made read-only, and the snapshot is registered: under
+# its thread id, or under its root with --path. `review remove` unregisters it and
+# deletes the snapshot only when it is the one `review snapshot` made.
+#
+# Branch registrations are the T3 Code form. T3 Code creates the child's worktree at
+# launch and checks out exactly the branch the launch names, so the branch is known
+# before the launch and the path is not. `worker add --branch <b>` and
+# `review snapshot --branch <b>` key the entry "branch:<b>"; the guards match the
+# branch of the session directory (see guard-lib.sh). Register before the launch,
+# and remove the entry after the child has finished (`worker remove --branch`,
+# `review remove --branch`). The first match also pins the session thread id (a key
+# with "pinned_to"), by branch or by path. The first match of a branch key records the worktree of
+# the session as a path key in the same registry (sticky binding), so a detached HEAD
+# in that worktree, during a rebase, stays guarded. Removing the branch removes that
+# path key with it, in the same locked write. A second worktree on the same branch is
+# refused by its guard, and nothing is recorded for it. A branch can be registered once
+# per registry, and never a protected or the default branch. A review branch must start with `review/`. The
+# review teardown also removes the worktree T3 Code made on the review branch and
+# deletes the branch, when it holds no commit beyond origin/<default> and the worktree
+# is clean; otherwise both are kept and named on stderr.
+#
+# `review snapshot --worktree` is the form for a reviewer launched into a T3 Code
+# worktree (T3 accepts only git worktrees as a launch directory). It makes a detached
+# review worktree of head-oid under $PLAYBOOK_WORKTREES_ROOT (default
+# ~/.local/state/agent-playbook/worktrees), builds the snapshot in its
+# .playbook-review/ subdirectory and registers the WORKTREE ROOT as the path key. The
+# reviewer guard then confines Read, Grep and Glob to that subdirectory, so the
+# worktree's .git and checkout stay unreadable. It prints the worktree root, then the
+# snapshot root. `--worktree-dir <dir>` takes a review worktree that a coordinator
+# created with `git worktree add --detach`, instead of making one. `review remove
+# --path <worktree-root>` removes the snapshot, the registration and the worktree.
 
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -64,7 +114,7 @@ die() {
 }
 
 usage() {
-  sed -n '4,18s/^# //p' "${BASH_SOURCE[0]}" >&2
+  sed -n '/^# Usage:/,/^# The calling/{s/^# //;/^The calling/d;p}' "${BASH_SOURCE[0]}" >&2
   exit 1
 }
 
@@ -77,26 +127,23 @@ now_iso() {
   date -u +%Y-%m-%dT%H:%M:%SZ
 }
 
-# lock_take <file>: take <file>.lock (mkdir is atomic), waiting about 10 seconds.
-# The EXIT trap releases it if the process dies first; lock_release restores the
-# trap the caller had.
+# lock_take <file>: take <file>.lock (a mkdir lock with a PID check, see guard-lib.sh),
+# waiting about 10 seconds. A lock whose owner died, or that is older than 30 seconds,
+# is broken. The EXIT trap releases it if the process dies first; lock_release restores
+# the trap the caller had.
 lock_take() {
-  local file=$1 tries=0
+  local file=$1
   (umask 077 && mkdir -p -- "$(dirname -- "$file")")
   LOCK=$file.lock
-  until mkdir -- "$LOCK" 2>/dev/null; do
-    tries=$((tries + 1))
-    ((tries < 100)) || die "cannot take the lock $LOCK; remove it if no other writer runs"
-    sleep 0.1
-  done
+  lock_acquire "$LOCK" 100 || die "cannot take the lock $LOCK; another live writer holds it"
   LOCK_TRAP=$(trap -p EXIT)
-  trap '[ -z "${LOCK:-}" ] || rm -rf -- "$LOCK"' EXIT
+  trap '[ -z "${LOCK:-}" ] || lock_free "$LOCK"' EXIT
 }
 
 # lock_release: drop the lock now and put back the caller's EXIT trap.
 lock_release() {
   if [ -n "$LOCK" ]; then
-    rm -rf -- "$LOCK"
+    lock_free "$LOCK"
   fi
   LOCK=""
   trap - EXIT
@@ -149,17 +196,109 @@ require_caller() {
 
 # ── Coordinators ───────────────────────────────────────────────────────
 
+# coordinator add <thread-id> [slice] [--marker <handoff-marker>]: enrolls a thread. An
+# existing entry is never changed. While one shift is draining, the enrollment depends on
+# the marker:
+#   - with --marker <m> (the Handoff Packet's marker): the thread is the successor, bound as
+#     the candidate of that shift. It cannot dispatch until `takeover`. Only one candidate
+#     may be bound, and the slice must match the draining shift;
+#   - without it, for a slice other than the draining one: the thread is enrolled as an
+#     active coordinator, so an unrelated thread never takes the successor's place;
+#   - without it, for the draining slice (or with no slice when the draining shift has none):
+#     refused, because it could be the successor without the marker.
+# Outside a drain, a marker matches nothing and is refused. An active enrollment refuses a
+# slice that another active or draining coordinator already owns (the check of `takeover`).
+# Several active coordinators without a slice are allowed on purpose: the registry keys
+# ownership by slice only, so an unsliced coordinator owns no slice and cannot collide with
+# another. Give a slice to make an owner unique.
 coordinator_add() {
-  local tid=$1 slice=${2:-}
+  local tid=$1 slice=${2:-} marker=${3:-}
   [ -n "$tid" ] || die "the thread id must not be empty"
-  update "$coordinators" \
-    'if has($t) then . else .[$t] = ({state: "active", draining: false, generation: 1, started_at: $now, cancel_count: 0} + (if $s == "" then {} else {slice: $s} end)) end' \
-    --arg t "$tid" --arg now "$(now_iso)" --arg s "$slice"
+  lock_take "$coordinators"
+  if ! write_registry "$coordinators" "$JQ_STATE"'
+    def enroll_active:
+      if $s != "" and any(to_entries[]; (.key != $t) and ((.value | st) == "active" or (.value | st) == "draining")
+                          and ((.value.slice // "") == $s))
+      then error("coordinator add: slice \($s) already has an active or draining owner")
+      else .[$t] = ({state: "active", draining: false, generation: 1, started_at: $now, cancel_count: 0}
+                    + (if $s == "" then {} else {slice: $s} end))
+      end;
+    if has($t) then .
+    else
+      ([to_entries[] | select((.value | st) == "draining") | .key]) as $d
+      | if ($d | length) > 1 then
+          error("coordinator add: more than one shift is draining; the owner must resolve it")
+        elif ($d | length) == 0 then
+          if $m != "" then error("coordinator add: no shift is draining under handoff marker \($m)")
+          else enroll_active end
+        else ($d[0]) as $p
+          | if $m != "" then
+              if $m != (.[$p].handoff_marker // "") then
+                error("coordinator add: the handoff marker does not match the draining shift \($p)")
+              elif (.[$p].candidate // "") != "" then
+                error("coordinator add: \($p) is already bound to candidate \(.[$p].candidate)")
+              elif $s != "" and $s != (.[$p].slice // "") then
+                error("coordinator add: slice \($s) is not the draining slice \(.[$p].slice // "")")
+              else .[$p].candidate = $t
+                | .[$t] = {state: "candidate", draining: false, predecessor: $p,
+                           handoff_marker: (.[$p].handoff_marker // ""), slice: (.[$p].slice // ""),
+                           generation: (.[$p].generation // 1), started_at: $now}
+              end
+            elif $s == (.[$p].slice // "") then
+              error("coordinator add: slice \(if $s == "" then "(none)" else $s end) is draining under \($p); enroll the successor with --marker <handoff-marker>, or give another slice")
+            else enroll_active
+            end
+        end
+    end
+  ' --arg t "$tid" --arg now "$(now_iso)" --arg s "$slice" --arg m "$marker"; then
+    lock_release
+    die "could not enroll $tid"
+  fi
+  lock_release
 }
 
+# coordinator_add_cmd <thread-id> [slice] [--marker <handoff-marker>]: parses the arguments
+# of `coordinator add`, in any order after the thread id.
+coordinator_add_cmd() {
+  local tid=$1 slice="" marker="" slice_set=0
+  shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --marker)
+        [ $# -ge 2 ] && [ -n "$2" ] && [[ $2 != --* ]] || usage
+        marker=$2
+        shift 2
+        ;;
+      --*) usage ;;
+      *)
+        [ "$slice_set" = 0 ] || usage
+        slice=$1
+        slice_set=1
+        shift
+        ;;
+    esac
+  done
+  coordinator_add "$tid" "$slice" "$marker"
+}
+
+# coordinator remove <thread-id>: refused while the entry has a pending candidate (a candidate
+# still in its candidate state). Removing the predecessor would strand that candidate, which
+# could then neither take over nor be retired by its predecessor. The owner runs `abort` (the
+# predecessor resumes and the candidate is retired) or lets the candidate `takeover` first.
+# Removing a candidate clears the candidate pointer of its predecessor (any entry that names
+# the removed thread as its candidate), so the predecessor can bind another successor.
 coordinator_remove() {
   [ -n "$1" ] || die "the thread id must not be empty"
-  update "$coordinators" 'del(.[$t])' --arg t "$1"
+  update "$coordinators" "$JQ_STATE"'
+    (.[$t].candidate // "") as $c
+    | if $c != "" and has($c) and ((.[$c] | st) == "candidate") then
+        error("coordinator remove: \($t) has a pending candidate \($c); run abort, or let the candidate take over, first")
+      else
+        del(.[$t])
+        | with_entries(if (.value | type) == "object" and .value.candidate == $t
+                       then .value |= del(.candidate) else . end)
+      end
+  ' --arg t "$1"
 }
 
 # status [thread-id]: the lifecycle state of a coordinator, read only.
@@ -250,9 +389,11 @@ drain() {
 handoff packet
   predecessor: $tid (generation $gen, cancel_count $cc)
   handoff_marker: $marker
-  successor: launch it idle (carrying the marker in title or clientRequestId), then
-    playbook-registry.sh bind-candidate <successor-thread-id>
-  send the successor this packet; it runs: playbook-registry.sh takeover $tid $marker
+  successor: launch a new thread with this packet as its first message (it carries
+    the marker). Its first step is: playbook-registry.sh coordinator add <its-own-thread-id> --marker $marker
+    which binds it as the candidate of this shift, since the shift is draining. Without the
+    marker the call does not bind it.
+  then the successor runs: playbook-registry.sh takeover $tid $marker
 EOF
 }
 
@@ -349,18 +490,114 @@ abort() {
 
 # ── Workers ────────────────────────────────────────────────────────────
 
+# path_key <dir>: the canonical directory a path registration keys on. It must be an
+# existing directory, and not the file-system root, the home directory, or a
+# directory that contains the calling shell: such a key would guard unrelated
+# sessions, the coordinator included. Call it as `key=$(path_key "$x") || exit 1`.
+path_key() {
+  local d here home=""
+  d=$(realpath -e -- "$1" 2>/dev/null) || d=""
+  [ -n "$d" ] && [ -d "$d" ] || die "$1 is not a directory"
+  [ "$d" != / ] || die "the file-system root cannot be registered by path"
+  if [ -n "${HOME:-}" ]; then home=$(realpath -e -- "$HOME" 2>/dev/null) || home=""; fi
+  [ -z "$home" ] || [ "$d" != "$home" ] || die "$d is the home directory; register a worktree instead"
+  here=$(realpath -m -- "$PWD")
+  path_inside "$here" "$d" && die "$d contains this shell ($here); register the worktree, not a directory above the caller"
+  printf '%s' "$d"
+}
+
+# worker add <thread-id> <worktree> [branch]: the thread form, for a thread that
+# already exists. A thread id never starts with "/", so it cannot collide with a
+# path key.
 worker_add() {
   local tid=$1 wt branch=${3:-}
   [ -n "$tid" ] || die "the thread id must not be empty"
+  case $tid in /*) die "a thread id must not start with /" ;; esac
   wt=$(realpath -e -- "$2" 2>/dev/null) || wt=""
   [ -n "$wt" ] && [ -d "$wt" ] || die "worktree $2 is not a directory"
   update "$workers" '.[$t] = {worktree: $wt} + (if $b == "" then {} else {branch: $b} end)' \
     --arg t "$tid" --arg wt "$wt" --arg b "$branch"
 }
 
+# worker add --path <worktree> [branch]: keyed by the canonical worktree, before the
+# child is launched into it. Its first tool call is then guarded.
+worker_add_path() {
+  local key branch=${2:-}
+  key=$(path_key "$1") || exit 1
+  update "$workers" '.[$k] = {worktree: $k} + (if $b == "" then {} else {branch: $b} end)' \
+    --arg k "$key" --arg b "$branch"
+}
+
 worker_remove() {
   [ -n "$1" ] || die "the thread id must not be empty"
   update "$workers" 'del(.[$t])' --arg t "$1"
+}
+
+# worker remove --path <worktree>: unregister the directory. Run it after the child
+# has finished, because the child is unguarded from this moment on.
+worker_remove_path() {
+  local key
+  [ -n "$1" ] || die "the worktree must not be empty"
+  key=$(realpath -m -- "$1") || die "cannot resolve $1"
+  update "$workers" "$JQ_KEY_DROP" --arg k "$key"
+}
+
+# ── Branches ───────────────────────────────────────────────────────────
+
+# check_branch <name>: a plain branch name that git accepts, which is neither HEAD,
+# nor protected, nor the default branch. Dies otherwise.
+check_branch() {
+  local name=$1 default=${PLAYBOOK_DEFAULT_BRANCH:-main}
+  case $name in
+    '' | -*) die "the branch name must not be empty or start with -" ;;
+  esac
+  git check-ref-format --branch "$name" >/dev/null 2>&1 || die "$name is not a valid branch name"
+  [ "$name" != HEAD ] || die "HEAD is not a branch name"
+  if protected_branch "$name" || [ "$name" = "$default" ]; then
+    die "$name is protected or the default branch; a branch registration must not name it"
+  fi
+}
+
+# branch_registered <file> <branch>: die when the registry already keys <branch>.
+branch_registered() {
+  if [ -r "$1" ] && jq -e --arg k "branch:$2" 'has($k)' "$1" >/dev/null 2>&1; then
+    die "branch $2 is already registered in $1"
+  fi
+}
+
+# worker add --branch <branch>: registers the branch of a worker that T3 Code launches
+# on it. The branch must not already key an entry, nor be the branch of another worker
+# entry (a thread-form or path-form one), because two bindings would push the same branch.
+worker_add_branch() {
+  local b=$1
+  check_branch "$b"
+  branch_registered "$workers" "$b"
+  update "$workers" '
+    if has($k) or any(.[]; (.branch // "") == $b) then error("worker add: branch \($b) is already registered to an entry")
+    else .[$k] = {branch: $b} end
+  ' --arg k "branch:$b" --arg b "$b"
+}
+
+# JQ_BRANCH_DROP: drops the branch key $k, and every entry that a branch binding recorded
+# for $b: its path key and the thread pins (guard-lib.sh, record_sticky_path). Used with
+# --arg k "branch:<b>" and --arg b "<b>", in one locked write. A worktree's pins go with
+# it, so a stale pin never binds a later worktree on the same branch.
+JQ_BRANCH_DROP='
+  with_entries(select((.key == $k or (((.value | type) == "object") and (.value.branch_bound == true) and (.value.branch == $b))) | not))
+'
+
+# JQ_KEY_DROP: drops the key $k and the thread pins that point at it (pinned_to == $k), in
+# one locked write. Used with --arg k "<key>".
+JQ_KEY_DROP='
+  with_entries(select((.key == $k or (((.value | type) == "object") and (.value.pinned_to == $k))) | not))
+'
+
+# worker remove --branch <branch>: unregister the branch and the path key its first match
+# recorded. Run it after the worker has finished, because the worker is unguarded from
+# this moment on.
+worker_remove_branch() {
+  [ -n "$1" ] || die "the branch must not be empty"
+  update "$workers" "$JQ_BRANCH_DROP" --arg k "branch:$1" --arg b "$1"
 }
 
 # ── Review snapshots ───────────────────────────────────────────────────
@@ -446,11 +683,119 @@ register_review() {
   return "$status"
 }
 
-# review_snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
+# drop_worktree <common-dir> <worktree>: remove a review worktree. Only a worktree under
+# the worktrees root is removed; anything else is left in place with a warning.
+drop_worktree() {
+  local common=$1 wt=$2 root
+  root=$(realpath -m -- "$(worktrees_root)") || die "cannot resolve the worktrees root"
+  if [ "$wt" = "$root" ] || ! path_inside "$wt" "$root"; then
+    echo "playbook-registry: $wt is outside $root; left in place" >&2
+    return 0
+  fi
+  git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove --force "$wt" >&2 \
+    || die "could not remove the review worktree $wt; remove it with git"
+}
+
+# undo_review <common-dir> <worktree> <created> <snapshot>: undo a failed review
+# worktree. The snapshot is removed only if this call made it (<snapshot> is then
+# non-empty); the worktree only if this call created it (<created> is 1).
+undo_review() {
+  [ -z "$4" ] || discard "$4"
+  if [ "$3" = 1 ]; then
+    drop_worktree "$1" "$2"
+  fi
+}
+
+# review_worktree <repo> <base> <head> <with-base> [<existing-worktree>]: builds the
+# snapshot inside a review worktree and registers the worktree root as its path key.
+# Without an existing worktree a new detached one is made at <head> under the
+# worktrees root; with one, it must be a clean, detached worktree of <repo> at <head>
+# under that root. Prints the worktree root, then the snapshot root.
+review_worktree() {
+  local repo=$1 base=$2 head=$3 with_base=$4 given=${5:-} root common wt snap pid created=0
+  root=$(realpath -m -- "$(worktrees_root)") || die "cannot resolve the worktrees root"
+  common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) \
+    || die "$repo is not a git repository"
+  if [ -n "$given" ]; then
+    wt=$(realpath -e -- "$given" 2>/dev/null) || wt=""
+    [ -n "$wt" ] && [ -d "$wt" ] || die "review worktree $given is not a directory"
+    if [ "$wt" = "$root" ] || ! path_inside "$wt" "$root"; then
+      die "review worktree $wt must lie under the worktrees root $root"
+    fi
+    [ "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$common" ] \
+      || die "$wt is not a worktree of $repo"
+    [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$head" ] \
+      || die "review worktree $wt is not at $head"
+    if git -C "$wt" symbolic-ref -q HEAD >/dev/null 2>&1; then
+      die "review worktree $wt must be detached, not on a branch"
+    fi
+    [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || die "review worktree $wt is not clean"
+  else
+    mkdir -p -- "$root" || die "cannot create the worktrees root $root"
+    wt=$(mktemp -d -p "$root" review.XXXXXX) || die "cannot create a review worktree directory"
+    if ! git -c core.hooksPath=/dev/null -C "$repo" worktree add --detach "$wt" "$head" >&2; then
+      rmdir -- "$wt" 2>/dev/null || true
+      die "could not create a review worktree at $head"
+    fi
+    created=1
+    wt=$(realpath -e -- "$wt")
+  fi
+  snap=$wt/.playbook-review
+  if [ -e "$snap" ] || ! mkdir -- "$snap"; then
+    undo_review "$common" "$wt" "$created" ""
+    die "cannot create the snapshot directory $snap"
+  fi
+  if ! build_snapshot "$repo" "$base" "$head" "$snap" "$with_base"; then
+    undo_review "$common" "$wt" "$created" "$snap"
+    die "could not build the snapshot of $head (see above)"
+  fi
+  pid=$(basename -- "$snap")
+  lock_take "$reviews"
+  if ! write_registry "$reviews" '
+    if has($k) then error("review: \($k) is already registered")
+    else .[$k] = {snapshot_root: $r, package_id: $p, worktree: $k, common_dir: $c} end
+  ' --arg k "$wt" --arg r "$snap" --arg p "$pid" --arg c "$common"; then
+    lock_release
+    undo_review "$common" "$wt" "$created" "$snap"
+    die "could not register the review worktree $wt"
+  fi
+  lock_release
+  printf '%s\n%s\n' "$wt" "$snap"
+}
+
+# review_snapshot [--path | --worktree | --worktree-dir <dir>] [--with-base] [--fetch <remote> <ref>] [<thread-id>] <repo> <base-oid> <head-oid>
+# With --path the snapshot is keyed by its root and no thread id is given. With
+# --worktree or --worktree-dir the snapshot lives in a review worktree (review_worktree).
 review_snapshot() {
-  local with_base=0 fetch=0 fetch_remote="" fetch_ref="" tid repo base head root pid oid
+  local with_base=0 fetch=0 by_path=0 by_wt=0 wt_given=0 wt_dir="" fetch_remote="" fetch_ref=""
+  local by_branch=0 branch="" common=""
+  local tid="" repo base head root pid oid
   while [ $# -gt 0 ]; do
     case $1 in
+      --path)
+        by_path=1
+        shift
+        ;;
+      --worktree)
+        by_path=1
+        by_wt=1
+        shift
+        ;;
+      --worktree-dir)
+        [ $# -ge 2 ] || usage
+        by_path=1
+        by_wt=1
+        wt_given=1
+        wt_dir=$2
+        shift 2
+        ;;
+      --branch)
+        [ $# -ge 2 ] || usage
+        by_path=1
+        by_branch=1
+        branch=$2
+        shift 2
+        ;;
       --with-base)
         with_base=1
         shift
@@ -465,42 +810,78 @@ review_snapshot() {
       *) break ;;
     esac
   done
-  [ $# -eq 4 ] || usage
-  tid=$1 repo=$2 base=$3 head=$4
-  [ -n "$tid" ] || die "the thread id must not be empty"
+  if [ "$by_branch" = 1 ]; then
+    [ $# -eq 3 ] || usage
+    [ "$by_wt" = 0 ] || die "--branch cannot be combined with --worktree or --worktree-dir"
+    check_review_branch "$branch"
+    repo=$1 base=$2 head=$3
+  elif [ "$by_path" = 1 ]; then
+    [ $# -eq 3 ] || usage
+    repo=$1 base=$2 head=$3
+  else
+    [ $# -eq 4 ] || usage
+    tid=$1 repo=$2 base=$3 head=$4
+    [ -n "$tid" ] || die "the thread id must not be empty"
+    case $tid in /*) die "a thread id must not start with /" ;; esac
+  fi
   if [ "$fetch" = 1 ]; then
     [ -n "$fetch_remote" ] && [ -n "$fetch_ref" ] || die "--fetch needs a remote and a ref"
-    git -C "$repo" fetch --no-tags -- "$fetch_remote" "$fetch_ref" >&2 \
+    git -c core.hooksPath=/dev/null -C "$repo" fetch --no-tags -- "$fetch_remote" "$fetch_ref" >&2 \
       || die "could not fetch $fetch_ref from $fetch_remote"
   fi
   for oid in "$base" "$head"; do
     [[ $oid =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "$oid is not a full commit id"
     git -C "$repo" cat-file -e "$oid^{commit}" 2>/dev/null || die "$oid is not a commit in $repo"
   done
+  if [ "$by_branch" = 1 ]; then
+    common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) \
+      || die "$repo is not a git repository"
+  fi
+  if [ "$by_wt" = 1 ]; then
+    if [ "$wt_given" = 1 ] && [ -z "$wt_dir" ]; then die "--worktree-dir needs a directory"; fi
+    review_worktree "$repo" "$base" "$head" "$with_base" "$wt_dir"
+    return
+  fi
   root=$(mktemp -d -t playbook-review.XXXXXX) || die "cannot create a snapshot directory"
   if ! build_snapshot "$repo" "$base" "$head" "$root" "$with_base"; then
     discard "$root"
     die "could not build the snapshot of $head (see above)"
   fi
+  root=$(realpath -e -- "$root")
   pid=$(basename -- "$root")
-  if ! register_review "$tid" "$root" "$pid"; then
+  if [ "$by_branch" = 1 ]; then
+    if ! register_branch_review "$branch" "$root" "$pid" "$common"; then
+      discard "$root"
+      die "could not register the review branch $branch"
+    fi
+  elif [ "$by_path" = 1 ]; then
+    if ! register_review "$root" "$root" "$pid"; then
+      discard "$root"
+      die "could not register the snapshot root $root"
+    fi
+  elif ! register_review "$tid" "$root" "$pid"; then
     discard "$root"
     die "could not register the snapshot for $tid"
   fi
   printf '%s\n' "$root"
 }
 
-# review_remove <thread-id>: read and drop the entry under the lock, so a concurrent
-# rebind is not clobbered; then delete the snapshot only if this entry made it.
-review_remove() {
-  local tid=$1 root="" pid=""
-  [ -n "$tid" ] || die "the thread id must not be empty"
+# review_remove_key <key>: read and drop the entry under the lock, so a concurrent
+# rebind is not clobbered; then delete the snapshot only if this entry made it, and
+# the review worktree if the entry has one.
+review_remove_key() {
+  local key=$1 root="" pid="" wt="" common=""
   lock_take "$reviews"
   if [ -r "$reviews" ]; then
-    root=$(jq -r --arg t "$tid" '.[$t].snapshot_root // ""' "$reviews" 2>/dev/null) || root=""
-    pid=$(jq -r --arg t "$tid" '.[$t].package_id // ""' "$reviews" 2>/dev/null) || pid=""
+    if ! jq -e --arg k "$key" 'has($k)' "$reviews" >/dev/null 2>&1; then
+      echo "playbook-registry: no review registration for $key; a review worktree is removed by its root" >&2
+    fi
+    root=$(jq -r --arg k "$key" '.[$k].snapshot_root // ""' "$reviews" 2>/dev/null) || root=""
+    pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
+    wt=$(jq -r --arg k "$key" '.[$k].worktree // ""' "$reviews" 2>/dev/null) || wt=""
+    common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
   fi
-  if ! write_registry "$reviews" 'del(.[$t])' --arg t "$tid"; then
+  if ! write_registry "$reviews" "$JQ_KEY_DROP" --arg k "$key"; then
     lock_release
     die "could not update $reviews"
   fi
@@ -509,6 +890,111 @@ review_remove() {
     && [ "$(snapshot_package "$root")" = "$pid" ]; then
     discard "$root"
   fi
+  if [ -n "$wt" ] && [ -n "$common" ]; then
+    drop_worktree "$common" "$wt"
+  fi
+}
+
+# check_review_branch <branch>: a review branch is named review/<pr>-<short-head>, and
+# it must be a plain branch that is not protected and not registered yet.
+check_review_branch() {
+  case $1 in
+    review/*) ;;
+    *) die "a review branch must start with review/, not $1" ;;
+  esac
+  check_branch "$1"
+  branch_registered "$reviews" "$1"
+}
+
+# register_branch_review <branch> <root> <package-id> <common-dir>: the branch key of a
+# review. The caller holds nothing; the registration takes the lock itself.
+register_branch_review() {
+  local status=0
+  lock_take "$reviews"
+  write_registry "$reviews" '
+    if has($k) then error("review: branch \($b) is already registered")
+    else .[$k] = {snapshot_root: $r, package_id: $p, branch: $b, common_dir: $c} end
+  ' --arg k "branch:$1" --arg b "$1" --arg r "$2" --arg p "$3" --arg c "$4" || status=1
+  lock_release
+  return "$status"
+}
+
+# drop_review_branch <common-dir> <branch>: remove the worktree that holds the review
+# branch (T3 Code made it; git refuses a dirty one), then delete the branch when it has
+# no commit beyond origin/<default>. Anything else is kept and named on stderr.
+drop_review_branch() {
+  local common=$1 name=$2 ref default=${PLAYBOOK_DEFAULT_BRANCH:-main} listing main wt ahead
+  ref="refs/heads/$name"
+  listing=$(git --git-dir="$common" worktree list --porcelain) || {
+    echo "playbook-registry: cannot list the worktrees of $common; $ref is kept" >&2
+    return 0
+  }
+  main=$(sed -n '1s/^worktree //p' <<<"$listing")
+  wt=$(awk -v r="branch $ref" '/^worktree /{p=substr($0, 10)} $0 == r {print p; exit}' <<<"$listing")
+  if [ -n "$wt" ] && [ "$wt" != "$main" ]; then
+    if ! git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove "$wt" >&2; then
+      echo "playbook-registry: review worktree $wt is not clean or not removable; $ref is kept" >&2
+      return 0
+    fi
+  fi
+  git --git-dir="$common" rev-parse -q --verify "$ref" >/dev/null 2>&1 || return 0
+  if ! git --git-dir="$common" rev-parse -q --verify "refs/remotes/origin/$default" >/dev/null 2>&1; then
+    echo "playbook-registry: refs/remotes/origin/$default is missing; $ref is kept" >&2
+    return 0
+  fi
+  ahead=$(git --git-dir="$common" rev-list --count "$ref" --not "refs/remotes/origin/$default") || return 0
+  if [ "$ahead" != 0 ]; then
+    echo "playbook-registry: $ref has $ahead commit(s) beyond origin/$default; kept" >&2
+    return 0
+  fi
+  git -c core.hooksPath=/dev/null --git-dir="$common" branch -D -- "$name" >&2 || echo "playbook-registry: could not delete $ref" >&2
+}
+
+# review_remove_branch <branch>: the teardown of a branch-keyed review. It unregisters the
+# branch, deletes the snapshot when this review made it, then drops the review worktree
+# and branch (drop_review_branch). The registry entry is read and removed under one lock.
+review_remove_branch() {
+  local name=$1 key root="" pid="" common=""
+  key="branch:$name"
+  lock_take "$reviews"
+  if [ -r "$reviews" ]; then
+    if ! jq -e --arg k "$key" 'has($k)' "$reviews" >/dev/null 2>&1; then
+      echo "playbook-registry: no review registration for branch $name" >&2
+    fi
+    root=$(jq -r --arg k "$key" '.[$k].snapshot_root // ""' "$reviews" 2>/dev/null) || root=""
+    pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
+    common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
+  fi
+  if ! write_registry "$reviews" "$JQ_BRANCH_DROP" --arg k "$key" --arg b "$name"; then
+    lock_release
+    die "could not update $reviews"
+  fi
+  lock_release
+  if [ -n "$root" ] && [ -n "$pid" ] && [ -f "$root/.playbook-snapshot" ] \
+    && [ "$(snapshot_package "$root")" = "$pid" ]; then
+    discard "$root"
+  fi
+  if [ -n "$common" ]; then
+    drop_review_branch "$common" "$name"
+  fi
+}
+
+# review_remove <thread-id> | --path <snapshot-root> | --branch <branch>
+review_remove() {
+  local key
+  if [ "$1" = --path ]; then
+    [ -n "${2:-}" ] || die "the snapshot root must not be empty"
+    key=$(realpath -m -- "$2") || die "cannot resolve $2"
+    review_remove_key "$key"
+    return
+  fi
+  if [ "$1" = --branch ]; then
+    [ -n "${2:-}" ] || die "the branch must not be empty"
+    review_remove_branch "$2"
+    return
+  fi
+  [ -n "$1" ] || die "the thread id must not be empty"
+  review_remove_key "$1"
 }
 
 review_add() {
@@ -531,16 +1017,94 @@ show() {
   if [ -e "$file" ]; then jq . "$file"; else echo '{}'; fi
 }
 
+# toplevel_or_self <dir>: the git toplevel of <dir> when it lies in a repository, else the
+# canonical <dir>. A worktree and any directory below it name the same toplevel.
+toplevel_or_self() {
+  local d top
+  d=$(realpath -m -- "$1") || return 1
+  if top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+    realpath -m -- "$top"
+  else
+    printf '%s' "$d"
+  fi
+}
+
+# refuse_own_target <worker|review> remove <--path <dir> | --branch <branch> | <thread-id>>:
+# a session may not remove the entry of its own worktree, even when no binding matches it.
+# The target is resolved through git: a path, or the worktree of a thread's entry, names its
+# toplevel (a subdirectory of a worktree names the worktree); a branch names itself. The
+# session's directories are $PWD and $PLAYBOOK_WORKER_WORKTREE. Refused when one of them lies
+# inside the target, or, for a branch, when a session directory is on that branch.
+refuse_own_target() {
+  local kind=$1 mode=${3:-} val=${4:-} file="" tid="" target="" branch="" entry_wt="" entry_br="" cand own cur
+  case $kind in
+    worker) file=$workers ;;
+    review) file=$reviews ;;
+  esac
+  case $mode in
+    --path) target=$(toplevel_or_self "$val") || die "cannot resolve $val" ;;
+    --branch) branch=$val ;;
+    *)
+      tid=$mode
+      if [ -n "$tid" ] && [ -r "$file" ]; then
+        entry_wt=$(jq -r --arg t "$tid" '.[$t].worktree // .[$t].snapshot_root // ""' "$file" 2>/dev/null) || entry_wt=""
+        entry_br=$(jq -r --arg t "$tid" '.[$t].branch // ""' "$file" 2>/dev/null) || entry_br=""
+      fi
+      if [ -n "$entry_wt" ]; then target=$(toplevel_or_self "$entry_wt"); fi
+      branch=$entry_br
+      ;;
+  esac
+  for cand in "${PWD:-}" "${PLAYBOOK_WORKER_WORKTREE:-}"; do
+    [ -n "$cand" ] && [ -d "$cand" ] || continue
+    if [ -n "$target" ]; then
+      own=$(toplevel_or_self "$cand") || continue
+      if path_inside "$own" "$target"; then
+        die "$target is this session's own worktree; a session may not remove its own entry"
+      fi
+    fi
+    if [ -n "$branch" ]; then
+      cur=$(git -C "$cand" symbolic-ref --short -q HEAD 2>/dev/null) || cur=""
+      if [ "$cur" = "$branch" ]; then
+        die "branch $branch is this session's own branch; a session may not remove its own entry"
+      fi
+    fi
+  done
+}
+
+# refuse_if_bound [<args>]: a session that a worker or review entry binds may not change the
+# guard registries, so a worker cannot remove its own entry. The caller is checked with
+# find_session_entry on both registries, in read-only mode (nothing is recorded), before
+# any lock is taken. Any answer but "not bound" refuses the write. A removal is refused too
+# when its target is the caller's own worktree or branch (refuse_own_target), so an unbound
+# caller that stands in its worktree cannot remove that worktree's entry.
+refuse_if_bound() {
+  local file rc
+  for file in "$workers" "$reviews"; do
+    rc=0
+    FSE_READONLY=1 find_session_entry "$file" || rc=$?
+    if [ "$rc" -ne 1 ]; then
+      die "this session is bound by a worker or review entry, or its directory is gone and cannot be matched ($file); the guard registries are not writable from it"
+    fi
+  done
+  case ${1:-}:${2:-} in
+    worker:remove | review:remove) refuse_own_target "$@" ;;
+  esac
+}
+
 # ── Dispatch ───────────────────────────────────────────────────────────
 
 [ $# -ge 1 ] || usage
 case $1 in
+  status | show) ;;
+  *) refuse_if_bound "$@" ;;
+esac
+case $1 in
   coordinator)
-    need $# 2 4
+    need $# 2 6
     case $2 in
       add)
-        need $# 3 4
-        coordinator_add "$3" "${4:-}"
+        need $# 3 6
+        coordinator_add_cmd "${@:3}"
         ;;
       remove)
         need $# 3 3
@@ -577,12 +1141,28 @@ case $1 in
     need $# 2 5
     case $2 in
       add)
-        need $# 4 5
-        worker_add "$3" "$4" "${5:-}"
+        if [ "${3:-}" = --branch ]; then
+          need $# 4 4
+          worker_add_branch "$4"
+        elif [ "${3:-}" = --path ]; then
+          need $# 4 5
+          worker_add_path "${4:-}" "${5:-}"
+        else
+          need $# 4 5
+          worker_add "$3" "$4" "${5:-}"
+        fi
         ;;
       remove)
-        need $# 3 3
-        worker_remove "$3"
+        if [ "${3:-}" = --branch ]; then
+          need $# 4 4
+          worker_remove_branch "$4"
+        elif [ "${3:-}" = --path ]; then
+          need $# 4 4
+          worker_remove_path "$4"
+        else
+          need $# 3 3
+          worker_remove "$3"
+        fi
         ;;
       *) usage ;;
     esac
@@ -599,8 +1179,8 @@ case $1 in
         review_snapshot "$@"
         ;;
       remove)
-        need $# 3 3
-        review_remove "$3"
+        need $# 3 4
+        review_remove "${@:3}"
         ;;
       *) usage ;;
     esac

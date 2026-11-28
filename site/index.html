@@ -66,7 +66,7 @@
         </div>
       </div>
       <pre class="term__body"><span class="term__line"><span class="prompt">$</span> bash hooks/tests/test-hooks.sh</span>
-<span class="term__line term__line--ok">test-hooks: 388 passed, 0 failed</span>
+<span class="term__line term__line--ok">test-hooks: 618 passed, 0 failed</span>
 <span class="term__line"><span class="prompt">$</span> bash hooks/tests/lint-skills.sh</span>
 <span class="term__line term__line--ok">skill lint: ok (10 skills)</span></pre>
     </figure>
@@ -235,7 +235,7 @@
         <ol class="steps">
           <li><strong>Renew in place (default).</strong> Run <code>playbook-registry.sh renew</code> and refresh the thread in a fresh context (<code>freshContext</code> or <code>/clear</code>). The thread ID, guard, watches, heartbeat and live child callbacks stay intact.</li>
           <li><strong>Freeze and drain (fallback).</strong> When the thread ID must change, run <code>playbook-registry.sh drain &lt;marker&gt;</code>, wait up to 15 minutes, cancel what is left and record <code>--cancelled</code>. After two forced rotations, escalate to the owner.</li>
-          <li><strong>Bind an idle candidate.</strong> Launch the successor idle, bind it with <code>bind-candidate</code> (dispatch disabled), and send the compact handoff packet.</li>
+          <li><strong>Launch the successor with the packet.</strong> Launch it with the compact handoff packet as its first message. Its first call, <code>coordinator add --marker &lt;handoff-marker&gt;</code>, binds it as a dispatch-disabled candidate while the shift drains.</li>
           <li><strong>Atomic takeover.</strong> After the successor recovers state and attaches its watches, <code>takeover</code> promotes it and sets the predecessor to <code>state: "retired"</code> so its guard keeps running. On failure before takeover, <code>abort</code> resumes the shift.</li>
         </ol>
       </div>
@@ -284,7 +284,7 @@
       <h3>Each wakeup runs one pass, then ends the turn</h3>
       <ol class="steps steps--interactive">
         <li data-wakeup-step="1"><strong>Verify completions</strong> by exact PR, branch and 40-char SHA. Never claim done from memory.</li>
-        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review snapshot (<code>review snapshot</code>) for <code>blind-review</code>, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
+        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review snapshot (<code>review snapshot --branch</code> on T3 Code, <code>review snapshot --worktree</code> on the CLI) and launch <code>blind-review</code> with the brief, on the review branch on T3 or in the worktree root on the CLI, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
         <li data-wakeup-step="3"><strong>Refill slots</strong> immediately with the next ready ticket using <code>ticket-implement</code>.</li>
         <li data-wakeup-step="4"><strong>Hygiene &amp; check rotation:</strong> settle finished children, route <code>safe-cleanup</code> for confirmed merges, and check <code>playbook-registry.sh status</code> for <code>ROTATE_DUE</code>.</li>
         <li data-wakeup-step="5"><strong>Stop the turn.</strong> Never wait in a loop; children, watches and the 20-minute heartbeat wake the shift.</li>
@@ -403,21 +403,21 @@
         <tbody>
           <tr>
             <th scope="row" data-label="Role">Coordinator</th>
-            <td data-label="Allows">Read tools, read-only git and <code>gh</code>, <code>gh issue</code> create/comment, GET-only <code>gh api</code>, publish broker (status only while draining), <code>playbook-registry.sh</code> except removing itself or a retired entry</td>
+            <td data-label="Allows">Read tools, read-only git and <code>gh</code>, <code>gh issue</code> create/comment, GET-only <code>gh api</code>, <code>git -c core.hooksPath=/dev/null worktree add</code> for a worker (<code>-b</code> branch under the worktrees root) or a review (<code>--detach</code>), publish broker (status only while draining), <code>playbook-registry.sh</code> except removing itself or a retired entry</td>
             <td data-label="Denies">Repo writes, builds, tests, mutating git, merges by CLI or forge tool, wait loops, dispatches while draining or as a <code>candidate</code>, and everything except teardown/reads once <code>retired</code></td>
             <td data-label="Active when">Thread id (<code>PLAYBOOK_THREAD_ID</code>, else <code>T3CODE_THREAD_ID</code>) is in the coordinator registry</td>
           </tr>
           <tr>
             <th scope="row" data-label="Role">Worker</th>
             <td data-label="Allows">Writes inside its own worktree; pushes only to <code>PLAYBOOK_WORKER_BRANCH</code> (or its registered branch) when set</td>
-            <td data-label="Denies">Writes outside the worktree; pushes to protected branches (<code>PLAYBOOK_PROTECTED_BRANCHES</code>, default <code>main master develop</code>), even if bound to one</td>
-            <td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, or the thread id is listed in the worker registry</td>
+            <td data-label="Denies">Writes outside the worktree; pushes to protected branches (<code>PLAYBOOK_PROTECTED_BRANCHES</code>, default <code>main master develop</code>), even if bound to one; on T3 Code, switching, renaming or deleting its own branch</td>
+            <td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, the thread id is listed in the worker registry, the session directory is a registered worktree, or its branch is registered with <code>worker add --branch</code> (T3 Code)</td>
           </tr>
           <tr>
             <th scope="row" data-label="Role">Reviewer</th>
             <td data-label="Allows">Claude Code's <code>Read</code>, <code>Grep</code> and <code>Glob</code> inside the review snapshot (including <code>base/</code> with <code>--with-base</code>). Codex reviewers use Codex's read-only sandbox.</td>
             <td data-label="Denies">Bash, write tools, MCP tools, web access, sub-agents, paths or symlinks escaping the snapshot</td>
-            <td data-label="Active when">Thread id is in the review registry with a <code>snapshot_root</code></td>
+            <td data-label="Active when">Thread id is in the review registry with a <code>snapshot_root</code>, the session directory is a registered snapshot root or review worktree, or its branch is registered with <code>review snapshot --branch</code> (T3 Code)</td>
           </tr>
         </tbody>
       </table>
@@ -524,38 +524,41 @@ done</code></pre>
         <p class="cli-box__desc">Check shift age, bump generation in place, then refresh context (<code>freshContext</code> or <code>/clear</code>) without draining healthy workers.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh coordinator add &lt;thread-id&gt; [slice]
+<pre class="code"><code>hooks/playbook-registry.sh coordinator add &lt;thread-id&gt; [slice] [--marker &lt;handoff-marker&gt;]
 hooks/playbook-registry.sh status
 hooks/playbook-registry.sh renew</code></pre>
         </div>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="rotate" hidden>
-        <p class="cli-box__desc">Fenced new-thread fallback: freeze dispatches, bind an idle candidate, atomically promote &amp; retire predecessor, or abort before takeover.</p>
+        <p class="cli-box__desc">Fenced new-thread fallback: freeze dispatches, let the successor enroll as a candidate, atomically promote &amp; retire predecessor, or abort before takeover.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
 <pre class="code"><code>hooks/playbook-registry.sh drain &lt;handoff-marker&gt; [--cancelled]
-hooks/playbook-registry.sh bind-candidate &lt;successor-thread-id&gt;
 hooks/playbook-registry.sh takeover &lt;predecessor-thread-id&gt; &lt;handoff-marker&gt;
 hooks/playbook-registry.sh abort &lt;handoff-marker&gt;</code></pre>
         </div>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="review" hidden>
-        <p class="cli-box__desc">Build a blob-exact, read-only, <code>.git</code>-free snapshot (optionally bundling <code>base/</code> and fetching a remote ref), then tear it down after the verdict.</p>
+        <p class="cli-box__desc">Build a blob-exact, read-only, <code>.git</code>-free review snapshot the reviewer is confined to, and register it before the launch, so the reviewer is guarded from its first call. On T3 Code, bind by review branch: the snapshot is built outside any worktree, and T3 creates the reviewer's launch directory on that branch. On the CLI, build a review worktree whose root is the path key. Tear it down after the verdict.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh review snapshot --with-base &lt;rev-tid&gt; &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;
-hooks/playbook-registry.sh review remove &lt;rev-tid&gt;</code></pre>
+<pre class="code"><code>hooks/playbook-registry.sh review snapshot --branch review/&lt;pr&gt;-&lt;short-head&gt; --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;   # T3 Code
+hooks/playbook-registry.sh review remove --branch review/&lt;pr&gt;-&lt;short-head&gt;
+hooks/playbook-registry.sh review snapshot --worktree --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;   # CLI
+hooks/playbook-registry.sh review remove --path &lt;worktree-root&gt;</code></pre>
         </div>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="worker" hidden>
-        <p class="cli-box__desc">Fallback activation for idle-launched worker threads when environment variables cannot be injected at launch.</p>
+        <p class="cli-box__desc">Register a worker before its launch, so it is guarded from its first call. On T3 Code, register the branch: T3 creates the worktree on it at launch. On the CLI, register the worktree by path. Unregister it after the worker finishes.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh worker add &lt;worker-tid&gt; &lt;worktree&gt; [branch]
-hooks/playbook-registry.sh worker remove &lt;worker-tid&gt;
+<pre class="code"><code>hooks/playbook-registry.sh worker add --branch &lt;branch&gt;             # T3 Code
+hooks/playbook-registry.sh worker remove --branch &lt;branch&gt;
+hooks/playbook-registry.sh worker add --path &lt;worktree&gt; [branch]   # CLI
+hooks/playbook-registry.sh worker remove --path &lt;worktree&gt;
 hooks/playbook-registry.sh show worker</code></pre>
         </div>
       </div>
@@ -566,9 +569,9 @@ hooks/playbook-registry.sh show worker</code></pre>
         <caption>When each guard is active</caption>
         <thead><tr><th scope="col">Guard</th><th scope="col">Active when</th><th scope="col">Settings</th></tr></thead>
         <tbody>
-          <tr><td data-label="Guard"><code>coordinator-guard.sh</code></td><td data-label="Active when">the thread id is in the coordinator registry</td><td data-label="Settings"><code>PLAYBOOK_COORDINATOR_REGISTRY</code> overrides the registry path</td></tr>
-          <tr><td data-label="Guard"><code>worker-guard.sh</code></td><td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, or the thread id is in the worker registry</td><td data-label="Settings"><code>PLAYBOOK_WORKER_BRANCH</code>, <code>PLAYBOOK_PROTECTED_BRANCHES</code>, <code>PLAYBOOK_WORKER_REGISTRY</code></td></tr>
-          <tr><td data-label="Guard"><code>reviewer-guard.sh</code></td><td data-label="Active when">the thread id is in the review registry with a <code>snapshot_root</code></td><td data-label="Settings"><code>PLAYBOOK_REVIEW_REGISTRY</code> overrides the registry path</td></tr>
+          <tr><td data-label="Guard"><code>coordinator-guard.sh</code></td><td data-label="Active when">the thread id is in the coordinator registry</td><td data-label="Settings"><code>PLAYBOOK_COORDINATOR_REGISTRY</code> overrides the registry path; <code>PLAYBOOK_WORKTREES_ROOT</code> is where <code>git worktree add</code> may create worktrees; <code>PLAYBOOK_DEFAULT_BRANCH</code> is the worker base branch</td></tr>
+          <tr><td data-label="Guard"><code>worker-guard.sh</code></td><td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, the thread id is in the worker registry, the session directory is a registered worktree, or its branch is registered (T3 Code)</td><td data-label="Settings"><code>PLAYBOOK_WORKER_BRANCH</code>, <code>PLAYBOOK_PROTECTED_BRANCHES</code>, <code>PLAYBOOK_WORKER_REGISTRY</code></td></tr>
+          <tr><td data-label="Guard"><code>reviewer-guard.sh</code></td><td data-label="Active when">the thread id is in the review registry with a <code>snapshot_root</code>, the session directory is a registered snapshot root or review worktree, or its branch is registered with <code>review snapshot --branch</code> (T3 Code)</td><td data-label="Settings"><code>PLAYBOOK_REVIEW_REGISTRY</code> overrides the registry path</td></tr>
         </tbody>
       </table>
     </div>
