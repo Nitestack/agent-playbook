@@ -373,7 +373,7 @@ find_session_entry() {
         return 0
       fi
       if [ "$rec" = 3 ]; then
-        SESSION_DENY="branch $branch is already bound to another worktree, or $top is held by another registry entry; this worktree cannot take the branch. Finish the bound session, then unregister the branch with playbook-registry.sh (worker or review remove --branch $branch)"
+        SESSION_DENY="branch $branch is already bound to another worktree, or $top is held by another registry entry; this worktree cannot take the branch. If the bound session is finished, unregister the branch with playbook-registry.sh (worker or review remove --branch $branch) and register it again. Otherwise use a new branch name for this worktree"
       else
         SESSION_DENY="could not record the worktree $top for branch $branch: the registry is locked or cannot be written"
       fi
@@ -647,6 +647,9 @@ git_parse() {
       --no-pager | --no-optional-locks | -P) i=$((i + 1)) ;;
       -*)
         GIT_BAD="git option $w before the subcommand cannot be analyzed"
+        if [ "$w" = -c ]; then
+          GIT_BAD+="; for a commit identity set GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in the environment instead of -c user.name/-c user.email"
+        fi
         return 0
         ;;
       *)

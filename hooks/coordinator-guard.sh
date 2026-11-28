@@ -11,7 +11,9 @@
 # true, else "active". Each state has its own rules:
 #
 # active: a registered coordinator may
-#   - read: Read/Grep/Glob, MCP orchestration tools, ls cat head tail rg jq wc ...
+#   - read: Read/Grep/Glob, MCP orchestration tools, ls cat head tail rg grep jq wc sort uniq
+#     diff tr date test [ and `sed -n '<N>p'` / `sed -n '<N>,<M>p'` (sed -i, sed scripts with
+#     w, W, e or s///w are refused; sort -o, uniq with two files, date -s are refused),
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
@@ -28,7 +30,9 @@
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
 #     remove (thread, --path or --branch form), worker add|remove (thread, --path or
 #     --branch form),
-#     coordinator add, and coordinator remove of any other entry that is not retired.
+#     coordinator add, and coordinator remove of any other entry that is not retired,
+#   - send a child a message with `t3_thread_send` in mode queue or auto; mode steer or
+#     restart is refused (a child's task changes by cancel and a new launch).
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
 #   Agent/Task, run_scheduled_task_now, t3_queue) are denied. The handoff successor
 #   may be launched only with the entry's "handoff_marker" in the call input, the
@@ -333,6 +337,119 @@ gh_allowed() {
   return 1
 }
 
+# Read-only text tools that can also write: each one is screened for its write options.
+# grep, tr, test and [ have none and are allowed as they are, like rg.
+
+# date_allowed: date reads its arguments; -s / --set changes the system clock. A -d value
+# is skipped, so a date string is never read as an option.
+date_allowed() {
+  local i=1 n=${#W[@]} a
+  while ((i < n)); do
+    a=${W[i]}
+    case $a in
+      -d | --date) i=$((i + 1)) ;;
+      --set | --set=*)
+        REASON="date --set changes the system clock"
+        return 1
+        ;;
+      -[!-]*)
+        if [[ $a == *s* ]]; then
+          REASON="date -s changes the system clock"
+          return 1
+        fi
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  return 0
+}
+
+# sort_allowed: -o / --output writes a file, -T / --temporary-directory writes temporary
+# files and --compress-program runs a program.
+sort_allowed() {
+  local a
+  for a in "${W[@]:1}"; do
+    case $a in
+      --output | --output=* | --compress-program | --compress-program=* | --temporary-directory | --temporary-directory=*)
+        REASON="sort $a writes a file or runs a program"
+        return 1
+        ;;
+      -[!-]*)
+        if [[ $a == *o* || $a == *T* ]]; then
+          REASON="sort -o and -T write files; read with sort alone"
+          return 1
+        fi
+        ;;
+    esac
+  done
+  return 0
+}
+
+# uniq_allowed: uniq [OPTION]... [INPUT [OUTPUT]]. A second file name is an OUTPUT that uniq
+# writes, so at most one input is allowed. -f, -s and -w take a value.
+uniq_allowed() {
+  local i=1 n=${#W[@]} a pos=0
+  while ((i < n)); do
+    a=${W[i]}
+    case $a in
+      -f | -s | -w | --skip-fields | --skip-chars | --check-chars) i=$((i + 1)) ;;
+      --)
+        pos=$((pos + n - i - 1))
+        break
+        ;;
+      -*) ;;
+      *) pos=$((pos + 1)) ;;
+    esac
+    i=$((i + 1))
+  done
+  if ((pos > 1)); then
+    REASON="uniq takes one input; a second file name is an output file that uniq writes"
+    return 1
+  fi
+  return 0
+}
+
+# diff_allowed: diff reads its files. -l / --paginate pipes the output through pr.
+diff_allowed() {
+  local a
+  for a in "${W[@]:1}"; do
+    case $a in
+      --paginate) REASON="diff --paginate runs pr"; return 1 ;;
+      -[!-]*)
+        if [[ $a == *l* ]]; then
+          REASON="diff -l runs pr; use diff without -l"
+          return 1
+        fi
+        ;;
+    esac
+  done
+  return 0
+}
+
+# sed_allowed: only `sed -n` with a single print command, a line or a range, and file names
+# after it. Anything else (-i, w, W, e, s///w, s///e, scripts with several commands) is
+# refused: sed's script language is not parsed here.
+sed_allowed() {
+  local re='^(\$|[0-9]+)(,(\$|[0-9]+))?p$' a
+  if [ "${W[1]:-}" != -n ]; then
+    REASON="sed is allowed only as sed -n '<line>[,<line>]p' [file...]"
+    return 1
+  fi
+  if ! [[ ${W[2]:-} =~ $re ]]; then
+    REASON="sed -n takes one print command, such as '12p' or '5,40p'; this script is refused"
+    return 1
+  fi
+  for a in "${W[@]:3}"; do
+    case $a in
+      -*)
+        REASON="sed option $a after the script is refused; only sed -n '<line>[,<line>]p' [file...] is allowed"
+        return 1
+        ;;
+    esac
+  done
+  return 0
+}
+
 # segment_allowed: W is one simple command. Sets REASON and returns 1 when denied.
 segment_allowed() {
   local cmd=${W[0]} a i hooks_off
@@ -355,9 +472,15 @@ segment_allowed() {
   case $cmd in
     publish-broker | publish-broker.sh) broker_allowed "${W[@]:1}" ;;
     playbook-registry | playbook-registry.sh) registry_allowed ;;
-    ls | cat | head | tail | wc | jq | pwd | cd | echo | basename | dirname | realpath | stat | true)
+    ls | cat | head | tail | wc | jq | pwd | cd | echo | basename | dirname | realpath | stat | true | \
+      grep | tr | test | '[')
       return 0
       ;;
+    date) date_allowed ;;
+    sort) sort_allowed ;;
+    uniq) uniq_allowed ;;
+    diff) diff_allowed ;;
+    sed) sed_allowed ;;
     rg)
       for a in "${W[@]:1}"; do
         case $a in
@@ -492,10 +615,21 @@ draining_gate() {
   esac
 }
 
-# active_gate: the shell rules and the registry rules; dispatch is open.
+# active_gate: the shell rules and the registry rules; dispatch is open. A message to a child
+# may not steer or restart it: `steer` and `restart` are refused, `queue` and `auto` pass.
 active_gate() {
+  local mode
   case $tool in
     Bash | shell | local_shell | exec_command | unified_exec) bash_gate ;;
+    *t3_thread_send*)
+      mode=$(jq -r '.tool_input.mode // ""' <<<"$HOOK_INPUT")
+      case $mode in
+        steer | restart)
+          deny "coordinator-guard: an active coordinator may not $mode a child (orchestrate section 2). Send with mode queue, or cancel the child with the host's cancel capability and launch a new one with the full brief."
+          ;;
+      esac
+      exit 0
+      ;;
     *) exit 0 ;;
   esac
 }

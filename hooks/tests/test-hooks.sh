@@ -2252,6 +2252,100 @@ check "f6: a second unsliced active coordinator also enrolls (several unsliced o
 check "f6: both are active, with no slice" \
   jq -e '.["U-1"].state == "active" and .["U-2"].state == "active" and (.["U-2"] | has("slice") | not)' "$r2u"
 
+# ── Guard friction F1: read-only text tools for a coordinator, with their write options refused ──
+for c in 'grep -n -i -B2 TODO src/lib.rs' 'grep -rn "fn main" src' 'grep -c x a.txt | sort | uniq -c' \
+  'grep foo a.txt 2>/dev/null' 'date +%F' 'date -d "2 days ago" +%F' 'date -u' 'sort -u a.txt' \
+  'sort -k2,2 -rn a.txt' 'sort -t, -k1 a.csv' 'uniq -c a.txt' 'uniq -f 1 a.txt' 'uniq a.txt' \
+  'diff a.txt b.txt' 'diff -u a.txt b.txt' 'echo abc | tr a-z A-Z' 'test -f a.txt' '[ -d src ]' \
+  'sed -n 12p file.md' "sed -n '5,40p' file.md" "sed -n '\$p' file.md" 'diff a b | grep -c x' \
+  'grep -n x a.txt | head -3'; do
+  expect_allow "coord: read-only text tool allowed: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in 'sed -i s/a/b/ f.txt' "sed -i 's/a/b/' f.txt" "sed --in-place 's/a/b/' f.txt" \
+  "sed -n '1p;w out.txt' f.txt" "sed -n 's/a/b/w out.txt' f.txt" "sed -n '1e date' f.txt" \
+  "sed 's/a/b/' f.txt" "sed -n '1,3p' f.txt -i" "sed -n 1p -i f.txt" "sed -n '1p' > out.txt" \
+  'sort -o out.txt in.txt' 'sort --output=out.txt in.txt' 'sort -ro out in' \
+  'sort --compress-program=sh in' 'sort -T /tmp in' 'uniq a.txt out.txt' 'uniq -c a b' \
+  'diff -l a b' 'diff --paginate a b' 'date -s 2020-01-01' 'date --set=2020-01-01' \
+  'grep -n -i TODO a.txt > out.txt' 'grep x a.txt >> out.txt' 'tr a b < f' 'tee out.txt' \
+  'echo x | tee out.txt' 'sed -n 1p f.txt > out.txt'; do
+  expect_deny "coord: write option refused: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny_with "coord: sed -i names the sed rule in its reason" "sed is allowed only as" \
+  "$COORD" "$(bash_call "sed -i s/a/b/ f.txt")" "${COORD_ENV[@]}"
+expect_deny_with "coord: a redirection to a file is refused by the parser" "output redirection" \
+  "$COORD" "$(bash_call 'grep -n -i TODO a.txt > out.txt')" "${COORD_ENV[@]}"
+
+# ── Guard friction F5: an active coordinator may not steer or restart a child ──
+for mode in steer restart; do
+  expect_deny_with "coord: active coordinator: send with mode $mode is denied" "may not $mode a child" \
+    "$COORD" "$(tool_call mcp__t3-code__t3_thread_send "{\"threadId\":\"child-1\",\"mode\":\"$mode\",\"message\":\"x\"}")" \
+    "${COORD_ENV[@]}"
+done
+for mode in queue auto; do
+  expect_allow "coord: active coordinator: send with mode $mode is allowed" "$COORD" \
+    "$(tool_call mcp__t3-code__t3_thread_send "{\"threadId\":\"child-1\",\"mode\":\"$mode\",\"message\":\"x\"}")" \
+    "${COORD_ENV[@]}"
+done
+expect_allow "coord: active coordinator: send without a mode is allowed (queue by default)" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"child-1","message":"x"}')" "${COORD_ENV[@]}"
+expect_deny "coord: active coordinator: steer on the attachments send is denied too" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send_attachments '{"threadId":"child-1","mode":"steer"}')" "${COORD_ENV[@]}"
+
+# ── Guard friction F8: GIT_CONFIG* by env is denied; commit identity goes by GIT_AUTHOR_* ──
+expect_deny "f8: env GIT_CONFIG_GLOBAL=... then git is denied" "$WORKER" \
+  "$(bash_call "env GIT_CONFIG_GLOBAL=$out/gitconfig git -C $wt status")" "${WORKER_ENV[@]}"
+expect_deny "f8: a GIT_CONFIG_GLOBAL prefix on git commit is denied" "$WORKER" \
+  "$(bash_call "GIT_CONFIG_GLOBAL=$out/gitconfig git -C $wt commit --allow-empty -m m")" "${WORKER_ENV[@]}"
+# Current behavior, pinned: `git -c user.name=... commit` is refused (-c cannot be analyzed),
+# and the reason names the environment route.
+expect_deny_with "f8: git -c user.name/-c user.email commit is refused; the reason names GIT_AUTHOR_NAME" \
+  "GIT_AUTHOR_NAME" "$WORKER" \
+  "$(bash_call "git -c user.name=x -c user.email=y -C $wt commit --allow-empty -m m")" "${WORKER_ENV[@]}"
+expect_allow "f8: the sanctioned route: GIT_AUTHOR_*/GIT_COMMITTER_* in the environment, then git commit" "$WORKER" \
+  "$(bash_call "GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=y GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=y git -C $wt commit --allow-empty -m m")" \
+  "${WORKER_ENV[@]}"
+
+# ── Guard friction F7: a relaunch on the same branch after worker remove --branch ──
+# The first child binds its worktree on a branch with a thread id, so the thread is pinned.
+# The orchestrator then runs worker remove --branch, removes that worktree and adds a fresh
+# one on the same branch. The second registration must bind, under a new thread id, too.
+rl=$tmp/relaunch
+rlreg=$rl/workers.json
+rlrepo=$rl/repo
+mkdir -p "$rl"
+echo '{}' >"$rlreg"
+git init -q -b main "$rlrepo"
+git -C "$rlrepo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+
+# rl_run <args...>: playbook-registry.sh with the relaunch registries.
+rl_run() {
+  (cd "$tmp" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_WORKER_REGISTRY="$rlreg" \
+    PLAYBOOK_REVIEW_REGISTRY="$rl/reviews.json" PLAYBOOK_COORDINATOR_REGISTRY="$tmp/coordinators.json" \
+    PLAYBOOK_WORKTREES_ROOT="$rl/worktrees" bash "$hooks/playbook-registry.sh" "$@")
+}
+
+check "f7: worker add --branch registers feature/rl for the first child" rl_run worker add --branch feature/rl
+git -C "$rlrepo" worktree add -q -b feature/rl "$rl/wt-a" main
+GUARD_DIR=$rl/wt-a expect_allow "f7: the first child binds its worktree and pins its thread" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$rl/wt-a/a.rs\"}")" PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl1
+check "f7: the thread is pinned to the first worktree" jq -e --arg t child-rl1 'has($t)' "$rlreg"
+check "f7: worker remove --branch feature/rl unregisters the branch" rl_run worker remove --branch feature/rl
+check "f7: no key of the removed branch remains, pins included" jq -e 'keys == []' "$rlreg"
+git -C "$rlrepo" worktree remove --force "$rl/wt-a"
+git -C "$rlrepo" worktree add -q "$rl/wt-b" feature/rl
+check "f7: worker add --branch registers the same branch again" rl_run worker add --branch feature/rl
+GUARD_DIR=$rl/wt-b expect_allow "f7: a fresh worktree on the same branch binds under a new thread" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$rl/wt-b/a.rs\"}")" PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl2
+GUARD_DIR=$rl/wt-b expect_deny "f7: the fresh worktree stays guarded after binding" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl2
+# Intentional refusal, kept: while wt-b still holds the branch binding, a second worktree on
+# the same branch is denied, and the reason tells the agent how to proceed.
+git -C "$rlrepo" worktree add -q -f "$rl/wt-c" feature/rl
+GUARD_DIR=$rl/wt-c expect_deny_with "f7: a second worktree while the branch is still bound is refused, and the reason names the way out" \
+  "use a new branch name" "$WORKER" "$(tool_call Edit "{\"file_path\":\"$rl/wt-c/a.rs\"}")" \
+  PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl3
+
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
