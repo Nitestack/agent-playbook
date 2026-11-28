@@ -42,5 +42,11 @@ A council is a discussion, not parallel monologues: every reviewer reads and ans
 3. If a real trade-off remains (scope, UX, credentials, cost or policy), stop debating. Escalate a numbered decision list to the owner, with a `(Recommended)` default for each item.
 4. **Revisions start a new cycle.** R1–R3 are pinned to one artifact revision. When the artifact is revised, verify the revised artifact with a **fresh cycle on a fresh board**. The new brief may name the changed sections as the focus, but reviewers still start cold. Do not carry round files across revisions.
 
+## 3a. A Seat That Cannot Run
+A seat can fail to run: quota exhausted, an outage, an expired login. Record it, then stop:
+1. Write `BLOCKED <seat>: <reason>, <ISO 8601 time with offset>` on the board and in the summary.
+2. **Never substitute a model silently.** Do not hand the seat's brief to another model, provider or seat.
+3. Escalate it as an owner decision: replace the seat, or accept a reduced quorum. Name the seat and the reason. Until the owner answers, the council does not reach consensus on a reduced panel.
+
 ## 4. Deliverable
-A short council summary: each reviewer's final verdict, the key defects found and resolved, the rejected findings with reasons, and the open owner decisions.
+A short council summary: each reviewer's final verdict, the key defects found and resolved, the rejected findings with reasons, any blocked seats with their reasons and the owner's choice, and the open owner decisions.

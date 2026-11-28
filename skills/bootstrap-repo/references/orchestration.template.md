@@ -17,6 +17,8 @@
 - **Rotation:** one orchestrator per shift. Rotate on `compactions >= 2`, `dispatches >= 40`, `age >= 6h`, or milestone completion.
 - **Wakeup:** on each wakeup, verify completions by exact SHA, advance PRs, refill free slots, and stop. Never wait in a loop.
 - **State and registry:** coordinator registry `<registry path>`, written only by `playbook-registry.sh`. Project state directory `<state path>`. A coordinator does not write the state directory directly.
+- **Child threads:** reviews, probes, spikes and read-only research run as subagents or delegated tasks. A separate thread is for a worktree-bound worker only. Every child brief says: open no new threads; settle any thread you open before you finish.
+- **Owner decisions:** one side chat per shift, with questions keyed E1, E2, and so on. Its rules are in the `orchestrate` skill, `references/decisions-chat.md`.
 - **Wakeup and heartbeat owner:** `<orchestrator role>` schedules a thread-bound 20-minute heartbeat while open PRs or active children exist, and checks `playbook-registry.sh status` for `ROTATE_DUE`.
 - **Tier 1 landing and cleanup owner:** `operator` by default. Name a dedicated publisher only once it is configured with a durable intent record: `<publisher or none>`. Cleanup (`safe-cleanup`) runs on that owner, never on a guarded coordinator.
 - **Docs-only paths:** `<none declared>` by default. With none declared, automatic carry-forward is disabled and every base delta gets a delta or full re-review. List the globs to enable it: `<docs/** ...>`.
