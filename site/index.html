@@ -284,7 +284,7 @@
       <h3>Each wakeup runs one pass, then ends the turn</h3>
       <ol class="steps steps--interactive">
         <li data-wakeup-step="1"><strong>Verify completions</strong> by exact PR, branch and 40-char SHA. Never claim done from memory.</li>
-        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review worktree and snapshot (<code>review snapshot --worktree</code>) and launch <code>blind-review</code> into its root with the brief, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
+        <li data-wakeup-step="2"><strong>Advance PRs:</strong> build a blob-exact review snapshot (<code>review snapshot --branch</code> on T3 Code, <code>review snapshot --worktree</code> on the CLI) and launch <code>blind-review</code> with the brief, on the review branch on T3 or in the worktree root on the CLI, route fixes to <code>rebase-and-fix</code>, hand approved green work to the operator or <code>publish-pr</code>.</li>
         <li data-wakeup-step="3"><strong>Refill slots</strong> immediately with the next ready ticket using <code>ticket-implement</code>.</li>
         <li data-wakeup-step="4"><strong>Hygiene &amp; check rotation:</strong> settle finished children, route <code>safe-cleanup</code> for confirmed merges, and check <code>playbook-registry.sh status</code> for <code>ROTATE_DUE</code>.</li>
         <li data-wakeup-step="5"><strong>Stop the turn.</strong> Never wait in a loop; children, watches and the 20-minute heartbeat wake the shift.</li>
@@ -410,14 +410,14 @@
           <tr>
             <th scope="row" data-label="Role">Worker</th>
             <td data-label="Allows">Writes inside its own worktree; pushes only to <code>PLAYBOOK_WORKER_BRANCH</code> (or its registered branch) when set</td>
-            <td data-label="Denies">Writes outside the worktree; pushes to protected branches (<code>PLAYBOOK_PROTECTED_BRANCHES</code>, default <code>main master develop</code>), even if bound to one</td>
-            <td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, or the thread id is listed in the worker registry</td>
+            <td data-label="Denies">Writes outside the worktree; pushes to protected branches (<code>PLAYBOOK_PROTECTED_BRANCHES</code>, default <code>main master develop</code>), even if bound to one; on T3 Code, switching, renaming or deleting its own branch</td>
+            <td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, the thread id is listed in the worker registry, the session directory is a registered worktree, or its branch is registered with <code>worker add --branch</code> (T3 Code)</td>
           </tr>
           <tr>
             <th scope="row" data-label="Role">Reviewer</th>
             <td data-label="Allows">Claude Code's <code>Read</code>, <code>Grep</code> and <code>Glob</code> inside the review snapshot (including <code>base/</code> with <code>--with-base</code>). Codex reviewers use Codex's read-only sandbox.</td>
             <td data-label="Denies">Bash, write tools, MCP tools, web access, sub-agents, paths or symlinks escaping the snapshot</td>
-            <td data-label="Active when">Thread id is in the review registry with a <code>snapshot_root</code></td>
+            <td data-label="Active when">Thread id is in the review registry with a <code>snapshot_root</code>, the session directory is a registered snapshot root or review worktree, or its branch is registered with <code>review snapshot --branch</code> (T3 Code)</td>
           </tr>
         </tbody>
       </table>
@@ -541,19 +541,23 @@ hooks/playbook-registry.sh abort &lt;handoff-marker&gt;</code></pre>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="review" hidden>
-        <p class="cli-box__desc">Build a review worktree whose blob-exact, read-only, <code>.git</code>-free snapshot the reviewer is confined to. Register its root before the launch, so the reviewer is guarded from its first call. Then tear it down after the verdict.</p>
+        <p class="cli-box__desc">Build a blob-exact, read-only, <code>.git</code>-free review snapshot the reviewer is confined to, and register it before the launch, so the reviewer is guarded from its first call. On T3 Code, bind by review branch: the snapshot is built outside any worktree, and T3 creates the reviewer's launch directory on that branch. On the CLI, build a review worktree whose root is the path key. Tear it down after the verdict.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh review snapshot --worktree --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;
+<pre class="code"><code>hooks/playbook-registry.sh review snapshot --branch review/&lt;pr&gt;-&lt;short-head&gt; --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;   # T3 Code
+hooks/playbook-registry.sh review remove --branch review/&lt;pr&gt;-&lt;short-head&gt;
+hooks/playbook-registry.sh review snapshot --worktree --with-base &lt;repo&gt; &lt;base-oid&gt; &lt;head-oid&gt;   # CLI
 hooks/playbook-registry.sh review remove --path &lt;worktree-root&gt;</code></pre>
         </div>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="worker" hidden>
-        <p class="cli-box__desc">Register a worktree by path before its worker is launched into it, so the worker is guarded from its first call. Unregister it after the worker finishes.</p>
+        <p class="cli-box__desc">Register a worker before its launch, so it is guarded from its first call. On T3 Code, register the branch: T3 creates the worktree on it at launch. On the CLI, register the worktree by path. Unregister it after the worker finishes.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
-<pre class="code"><code>hooks/playbook-registry.sh worker add --path &lt;worktree&gt; [branch]
+<pre class="code"><code>hooks/playbook-registry.sh worker add --branch &lt;branch&gt;             # T3 Code
+hooks/playbook-registry.sh worker remove --branch &lt;branch&gt;
+hooks/playbook-registry.sh worker add --path &lt;worktree&gt; [branch]   # CLI
 hooks/playbook-registry.sh worker remove --path &lt;worktree&gt;
 hooks/playbook-registry.sh show worker</code></pre>
         </div>
@@ -566,8 +570,8 @@ hooks/playbook-registry.sh show worker</code></pre>
         <thead><tr><th scope="col">Guard</th><th scope="col">Active when</th><th scope="col">Settings</th></tr></thead>
         <tbody>
           <tr><td data-label="Guard"><code>coordinator-guard.sh</code></td><td data-label="Active when">the thread id is in the coordinator registry</td><td data-label="Settings"><code>PLAYBOOK_COORDINATOR_REGISTRY</code> overrides the registry path; <code>PLAYBOOK_WORKTREES_ROOT</code> is where <code>git worktree add</code> may create worktrees; <code>PLAYBOOK_DEFAULT_BRANCH</code> is the worker base branch</td></tr>
-          <tr><td data-label="Guard"><code>worker-guard.sh</code></td><td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, or the thread id is in the worker registry</td><td data-label="Settings"><code>PLAYBOOK_WORKER_BRANCH</code>, <code>PLAYBOOK_PROTECTED_BRANCHES</code>, <code>PLAYBOOK_WORKER_REGISTRY</code></td></tr>
-          <tr><td data-label="Guard"><code>reviewer-guard.sh</code></td><td data-label="Active when">the thread id is in the review registry with a <code>snapshot_root</code></td><td data-label="Settings"><code>PLAYBOOK_REVIEW_REGISTRY</code> overrides the registry path</td></tr>
+          <tr><td data-label="Guard"><code>worker-guard.sh</code></td><td data-label="Active when"><code>PLAYBOOK_WORKER_WORKTREE</code> is set, the thread id is in the worker registry, the session directory is a registered worktree, or its branch is registered (T3 Code)</td><td data-label="Settings"><code>PLAYBOOK_WORKER_BRANCH</code>, <code>PLAYBOOK_PROTECTED_BRANCHES</code>, <code>PLAYBOOK_WORKER_REGISTRY</code></td></tr>
+          <tr><td data-label="Guard"><code>reviewer-guard.sh</code></td><td data-label="Active when">the thread id is in the review registry with a <code>snapshot_root</code>, the session directory is a registered snapshot root or review worktree, or its branch is registered with <code>review snapshot --branch</code> (T3 Code)</td><td data-label="Settings"><code>PLAYBOOK_REVIEW_REGISTRY</code> overrides the registry path</td></tr>
         </tbody>
       </table>
     </div>
