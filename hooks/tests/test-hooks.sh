@@ -20,7 +20,8 @@ for tool in jq realpath git mktemp; do
 done
 
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+# The fixtures include read-only snapshot trees, so the cleanup restores owner write first.
+trap 'chmod -R u+w -- "$tmp" 2>/dev/null; rm -rf -- "$tmp"' EXIT
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
@@ -1187,57 +1188,64 @@ expect_allow "worktree: PLAYBOOK_DEFAULT_BRANCH names the base" "$COORD" \
 expect_allow "worktree: a branch in the protected list is refused, others pass" "$COORD" \
   "$(bash_call "git -c core.hooksPath=/dev/null worktree add -b feature/f $wtroot/feature-f origin/main")" "${WC_ACT[@]}" PLAYBOOK_PROTECTED_BRANCHES=release
 
+# Every case below carries `-c core.hooksPath=/dev/null`, so each one reaches the rule it names
+# (path, branch, oid, -C, a chained command, a redirection, ...) and not the missing-`-c` rule.
+# The missing `-c` and a wrong `-c` value are tested on their own, after the loop.
+HOOKS_OFF="git -c core.hooksPath=/dev/null"
 for c in \
-  "git worktree add -b feature/a /tmp/elsewhere origin/main" \
-  "git worktree add -b feature/a $wtroot origin/main" \
-  "git worktree add -b feature/a $wtroot/../escape origin/main" \
-  "git worktree add -b feature/a $wtroot/x/../../escape origin/main" \
-  "git worktree add -b feature/a $wtroot/escape-link/x origin/main" \
-  "git worktree add -b feature/a $wtroot-other/x origin/main" \
-  "git worktree add -b feature/a relative-dir origin/main" \
-  "git worktree add -b feature/a \"$wtroot/my dir\" origin/main" \
-  "git worktree add -b feature/a \$wtroot/x origin/main" \
-  "git worktree add -b feature/a $wtroot/\$X origin/main" \
-  "git worktree add -b feature/a $wtroot/* origin/main" \
-  "git worktree add -b feature/a ~/x origin/main" \
-  "git worktree add -b main $wtroot/main origin/main" \
-  "git worktree add -b master $wtroot/master origin/main" \
-  "git worktree add -b develop $wtroot/develop origin/main" \
-  "git worktree add -b -x $wtroot/dash origin/main" \
-  "git worktree add -b refs/heads/feature/x $wtroot/refs origin/main" \
-  "git worktree add -b feature..x $wtroot/dots origin/main" \
-  "git worktree add -b HEAD $wtroot/head origin/main" \
-  "git worktree add -b feature/a $wtroot/a origin/feature/x" \
-  "git worktree add -b feature/a $wtroot/a HEAD" \
-  "git worktree add -b feature/a $wtroot/a main" \
-  "git worktree add -b feature/a $wtroot/a origin/main^" \
-  "git worktree add -b feature/a $wtroot/a origin/main extra" \
-  "git worktree add -b feature/a $wtroot/a" \
-  "git worktree add -B feature/a $wtroot/a origin/main" \
-  "git worktree add --force -b feature/a $wtroot/a origin/main" \
-  "git worktree add --no-checkout -b feature/a $wtroot/a origin/main" \
-  "git worktree add --orphan feature/a $wtroot/a" \
-  "git worktree add --detach $wtroot/r main" \
-  "git worktree add --detach $wtroot/r ${oid40:0:39}" \
-  "git worktree add --detach $wtroot/r $(printf 'A%.0s' $(seq 40))" \
-  "git worktree add --detach $wtroot/r $oid40 extra" \
-  "git worktree add --detach $wtroot/../r $oid40" \
-  "git worktree add --detach /tmp/elsewhere $oid40" \
-  "git worktree add -b feature/a $wtroot/a origin/main && rm -rf $out" \
-  "git worktree add -b feature/a $wtroot/a origin/main && git status" \
-  "git worktree add -b feature/a $wtroot/a origin/main; ls" \
-  "git worktree add -b feature/a $wtroot/a origin/main | cat" \
-  "git worktree add -b feature/a $wtroot/a origin/main & ls" \
-  "git worktree add -b feature/a $wtroot/a origin/main > $out/log" \
-  "git worktree add -b feature/a $wtroot/a \$(echo origin/main)" \
-  "git -C $tmp worktree add -b feature/a $wtroot/a origin/main" \
-  "git -c core.hooksPath=/x worktree add -b feature/a $wtroot/a origin/main" \
-  "/usr/bin/git worktree add -b feature/a $wtroot/a origin/main" \
-  "GIT_DIR=$tmp/x git worktree add -b feature/a $wtroot/a origin/main" \
-  "git worktree remove $wtroot/review-1" \
-  "git worktree prune"; do
+  "$HOOKS_OFF worktree add -b feature/a /tmp/elsewhere origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/../escape origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/x/../../escape origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/escape-link/x origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot-other/x origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a relative-dir origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a \"$wtroot/my dir\" origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a \$wtroot/x origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/\$X origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/* origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a ~/x origin/main" \
+  "$HOOKS_OFF worktree add -b main $wtroot/main origin/main" \
+  "$HOOKS_OFF worktree add -b master $wtroot/master origin/main" \
+  "$HOOKS_OFF worktree add -b develop $wtroot/develop origin/main" \
+  "$HOOKS_OFF worktree add -b -x $wtroot/dash origin/main" \
+  "$HOOKS_OFF worktree add -b refs/heads/feature/x $wtroot/refs origin/main" \
+  "$HOOKS_OFF worktree add -b feature..x $wtroot/dots origin/main" \
+  "$HOOKS_OFF worktree add -b HEAD $wtroot/head origin/main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/feature/x" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a HEAD" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a main" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main^" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main extra" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a" \
+  "$HOOKS_OFF worktree add -B feature/a $wtroot/a origin/main" \
+  "$HOOKS_OFF worktree add --force -b feature/a $wtroot/a origin/main" \
+  "$HOOKS_OFF worktree add --no-checkout -b feature/a $wtroot/a origin/main" \
+  "$HOOKS_OFF worktree add --orphan feature/a $wtroot/a" \
+  "$HOOKS_OFF worktree add --detach $wtroot/r main" \
+  "$HOOKS_OFF worktree add --detach $wtroot/r ${oid40:0:39}" \
+  "$HOOKS_OFF worktree add --detach $wtroot/r $(printf 'A%.0s' $(seq 40))" \
+  "$HOOKS_OFF worktree add --detach $wtroot/r $oid40 extra" \
+  "$HOOKS_OFF worktree add --detach $wtroot/../r $oid40" \
+  "$HOOKS_OFF worktree add --detach /tmp/elsewhere $oid40" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main && rm -rf $out" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main && git status" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main; ls" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main | cat" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main & ls" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main > $out/log" \
+  "$HOOKS_OFF worktree add -b feature/a $wtroot/a \$(echo origin/main)" \
+  "git -c core.hooksPath=/dev/null -C $tmp worktree add -b feature/a $wtroot/a origin/main" \
+  "/usr/bin/git -c core.hooksPath=/dev/null worktree add -b feature/a $wtroot/a origin/main" \
+  "GIT_DIR=$tmp/x $HOOKS_OFF worktree add -b feature/a $wtroot/a origin/main" \
+  "$HOOKS_OFF worktree remove $wtroot/review-1" \
+  "$HOOKS_OFF worktree prune"; do
   expect_deny "worktree: denied: $c" "$COORD" "$(bash_call "$c")" "${WC_ACT[@]}"
 done
+expect_deny "worktree: a missing -c core.hooksPath=/dev/null is refused (no other rule applies)" "$COORD" \
+  "$(bash_call "git worktree add -b feature/a $wtroot/a origin/main")" "${WC_ACT[@]}"
+expect_deny "worktree: a -c core.hooksPath with another value is refused (the value is checked)" "$COORD" \
+  "$(bash_call "git -c core.hooksPath=/x worktree add -b feature/a $wtroot/a origin/main")" "${WC_ACT[@]}"
 expect_deny "worktree: a newline chains a second command" "$COORD" \
   "$(bash_call "git worktree add -b feature/a $wtroot/a origin/main"$'\n'"ls")" "${WC_ACT[@]}"
 expect_deny "worktree: a configured default branch is protected" "$COORD" \
@@ -2027,6 +2035,210 @@ check "f9: the fix round removes, re-adds, then relaunches, in that order" \
   awk '/Fix round/ { i = index($0, "worker remove --branch <branch>"); j = index($0, "worker add --branch <branch>"); k = index($0, "relaunch"); if (i > 0 && j > i && k > j) { ok = 1 } exit } END { exit (ok ? 0 : 1) }' "$skill"
 check "f9: the orchestrate skill passes the handoff marker to the successor's enrollment" \
   grep -q -F -- 'coordinator add <its-own-thread-id> --marker <handoff-marker>' "$skill"
+
+# ── Review round 2 ─────────────────────────────────────────────────────
+# One group per finding. Each regression case fails on 370639527 (the head of round 1) and
+# passes after the fix. Fixtures are fresh per group; the round 1 worktrees are reused.
+r2=$tmp/r2
+mkdir -p "$r2"
+REG="$hooks/playbook-registry.sh"
+
+# r2reg <cwd> <thread-or-empty> <coordinator-registry> <worker-registry> [VAR=value ...] -- <args>:
+# run the registry script from <cwd> as a thread (empty for none), with the given registries.
+r2reg() {
+  local dir=$1 th=$2 coords=$3 workers=$4 extra=()
+  shift 4
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    extra+=("$1")
+    shift
+  done
+  [ $# -gt 0 ] && shift
+  (cd "$dir" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$coords" \
+    PLAYBOOK_WORKER_REGISTRY="$workers" PLAYBOOK_REVIEW_REGISTRY="$r2/none-reviews.json" \
+    ${th:+T3CODE_THREAD_ID=$th} "${extra[@]}" bash "$REG" "$@")
+}
+
+# r2_fails <command...>: true when the command exits non-zero.
+r2_fails() {
+  if "$@" >/dev/null 2>&1; then return 1; fi
+  return 0
+}
+
+r2coords=$r2/coords.json
+cat >"$r2coords" <<'JSON'
+{
+  "coord-p": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0 },
+  "coord-x": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0 },
+  "coord-y": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0 },
+  "coord-z": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0 }
+}
+JSON
+r2wt1=$(realpath "$r1/wt-r1")
+r2wt2=$(realpath "$r1/wt-r2")
+
+# ── Finding 1: a worker cannot unregister itself through a wrapper, CDPATH or a shell ──
+# The worker is bound by its worktree (PLAYBOOK_WORKER_WORKTREE). Each case below is a form the
+# round 1 guard let through; each must now be denied. The first two are the report's example.
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: builtin cd out of the worktree, then the registry through bash, is denied" "$WORKER" \
+  "$(bash_call "builtin cd /tmp && bash $REG worker remove --path $r2wt1")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: bash running the registry by basename is denied" "$WORKER" \
+  "$(bash_call "bash $REG worker remove --path $r2wt1")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: sh running the registry by basename is denied" "$WORKER" \
+  "$(bash_call "sh $REG worker remove --path $r2wt1")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: . (source) running the registry is denied" "$WORKER" \
+  "$(bash_call ". $REG worker remove --path $r2wt1")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: builtin cd out of the worktree is denied" "$WORKER" \
+  "$(bash_call "builtin cd /tmp")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: exec -a running rm outside the worktree is denied" "$WORKER" \
+  "$(bash_call "exec -a x rm -f $out/secret.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: command cd out of the worktree is denied" "$WORKER" \
+  "$(bash_call "command cd /tmp")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: a CDPATH prefix is denied, even when the directory is inside" "$WORKER" \
+  "$(bash_call "CDPATH=$out cd src")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: an empty CDPATH prefix is denied" "$WORKER" \
+  "$(bash_call "CDPATH= cd src")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f1: CDPATH through env is denied" "$WORKER" \
+  "$(bash_call "env CDPATH=$out cd src")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f1: companion: builtin cd inside the worktree is allowed" "$WORKER" \
+  "$(bash_call "builtin cd src")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f1: companion: the registry may still be read through sh" "$WORKER" \
+  "$(bash_call "sh $REG status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+
+# Registry level: a removal whose target is the caller's own worktree is refused, even when
+# no binding matches the caller (no thread, and the path is not a key).
+r2w1=$r2/w-f1.json
+cat >"$r2w1" <<JSON
+{ "tid-own": { "worktree": "$r2wt1", "branch": "feature/r1" } }
+JSON
+check "f1: a worker standing in its worktree cannot remove the entry of that worktree by thread id" \
+  r2_fails r2reg "$r2wt1" "" "$r2coords" "$r2w1" -- worker remove tid-own
+check "f1: the refused thread entry is still registered" jq -e 'has("tid-own")' "$r2w1"
+check "f1: a session whose PLAYBOOK_WORKER_WORKTREE is the target cannot remove it by path" \
+  r2_fails r2reg "$tmp" "" "$r2coords" "$r2w1" PLAYBOOK_WORKER_WORKTREE="$r2wt1" -- worker remove --path "$r2wt1"
+mkdir -p "$r2wt1/sub"
+check "f1: a subdirectory of the caller's worktree is refused as a path target" \
+  r2_fails r2reg "$r2wt1" "" "$r2coords" "$r2w1" -- worker remove --path "$r2wt1/sub"
+check "f1: a session on the target branch cannot remove that branch's entry" \
+  r2_fails r2reg "$r2wt1" "" "$r2coords" "$r2w1" -- worker remove --branch feature/r1
+check "f1: a coordinator outside the worktree may still remove that worktree's entry by path" \
+  r2reg "$tmp" "" "$r2coords" "$r2w1" -- worker remove --path "$r2wt2"
+check "f1: a coordinator on another branch may still remove a branch entry" \
+  r2reg "$r1repo" "" "$r2coords" "$r2w1" -- worker remove --branch feature/r2
+
+# ── Finding 3: a coordinator is never bound as a worker, and never pinned ──
+# A coordinator standing in a registered worker worktree (by path, or by branch) is not that
+# worker: the guard allows, and writes no pin for it.
+r2f3p=$r2/w-f3-path.json
+cat >"$r2f3p" <<JSON
+{ "$r2wt2": { "worktree": "$r2wt2", "branch": "feature/r2" } }
+JSON
+GUARD_DIR=$r2wt2 expect_allow "f3: a coordinator in a registered worker worktree is not treated as that worker" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/secret.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r2f3p" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$r2coords" T3CODE_THREAD_ID=coord-x
+check "f3: no pin was written for the coordinator by path" jq -e 'has("coord-x") | not' "$r2f3p"
+
+r2f3b=$r2/w-f3-branch.json
+cat >"$r2f3b" <<JSON
+{ "branch:feature/r2": { "branch": "feature/r2" } }
+JSON
+GUARD_DIR=$r2wt2 expect_allow "f3: a coordinator on a registered worker branch is not treated as that worker" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/secret.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r2f3b" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$r2coords" T3CODE_THREAD_ID=coord-y
+check "f3: no pin or worktree key was written for the coordinator by branch" \
+  jq -e '(has("coord-y") | not) and (has("'"$r2wt2"'") | not)' "$r2f3b"
+
+# A pin written before this rule (an old registry) does not bind the coordinator either.
+r2f3o=$r2/w-f3-old.json
+cat >"$r2f3o" <<JSON
+{ "coord-z": { "worktree": "$r2wt1", "branch": "feature/r1", "branch_bound": true, "pinned_to": "$r2wt1" } }
+JSON
+expect_allow "f3: an old pin of a coordinator is inert" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/secret.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r2f3o" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$r2coords" T3CODE_THREAD_ID=coord-z
+
+# An active coordinator's worker remove clears an existing pin of its own thread, and the
+# worktree's key with it; the coordinator runs from outside the worktree.
+r2f3r=$r2/w-f3-remove.json
+cat >"$r2f3r" <<JSON
+{ "$r2wt2": { "worktree": "$r2wt2", "branch": "feature/r2", "branch_bound": true },
+  "coord-p": { "worktree": "$r2wt2", "branch": "feature/r2", "branch_bound": true, "pinned_to": "$r2wt2" } }
+JSON
+check "f3: an active coordinator with a pin can remove the worktree entry by path" \
+  r2reg "$tmp" coord-p "$r2coords" "$r2f3r" -- worker remove --path "$r2wt2"
+check "f3: that removal clears the key and the pin" jq -e '(has("coord-p") | not) and (has("'"$r2wt2"'") | not)' "$r2f3r"
+
+r2f3s=$r2/w-f3-self.json
+cat >"$r2f3s" <<JSON
+{ "coord-p": { "worktree": "$r2wt2", "branch": "feature/r2", "branch_bound": true, "pinned_to": "$r2wt2" } }
+JSON
+check "f3: an active coordinator with a pin can remove its own pin by thread id" \
+  r2reg "$tmp" coord-p "$r2coords" "$r2f3s" -- worker remove coord-p
+check "f3: the pin is gone" jq -e 'has("coord-p") | not' "$r2f3s"
+
+# ── Finding 4: no GIT_* variable and no CDPATH, by any form, for a worker ──
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: export GIT_DIR then git restore is denied" "$WORKER" \
+  "$(bash_call "export GIT_DIR=$out; git -C . restore a.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: a GIT_DIR prefix on git restore is denied" "$WORKER" \
+  "$(bash_call "GIT_DIR=$out git -C . restore a.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: env GIT_WORK_TREE then git restore is denied" "$WORKER" \
+  "$(bash_call "env GIT_WORK_TREE=$out git -C . restore a.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: declare -x GIT_DIR then git restore is denied" "$WORKER" \
+  "$(bash_call "declare -x GIT_DIR=$out; git -C . restore a.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: typeset -x GIT_DIR then git restore is denied" "$WORKER" \
+  "$(bash_call "typeset -x GIT_DIR=$out; git -C . restore a.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: set -a then git restore is denied" "$WORKER" \
+  "$(bash_call "set -a; git -C . restore a.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: a bare GIT_WORK_TREE assignment is denied" "$WORKER" \
+  "$(bash_call "GIT_WORK_TREE=$out; git -C . restore a.txt")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: export GIT_INDEX_FILE is denied" "$WORKER" \
+  "$(bash_call "export GIT_INDEX_FILE=$out/idx && git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_deny "f4: export of a computed name is denied" "$WORKER" \
+  "$(bash_call "export \"\$NAME\"=x; git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: a plain export of another name is allowed" "$WORKER" \
+  "$(bash_call "export FOO=1; git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+GUARD_DIR=$r1/wt-r1 expect_allow "f4: companion: set -eu and set +a are allowed" "$WORKER" \
+  "$(bash_call "set -eu; set +a; git -C . status")" PLAYBOOK_WORKER_WORKTREE="$r2wt1"
+
+# ── Finding 5: a stale lock is broken by one rename and never moved back ──
+r2lk=$r2/lock-live.json
+echo '{}' >"$r2lk"
+mkdir "$r2lk.lock"
+printf '%s %s\n' "$$" "$(date +%s)" >"$r2lk.lock/owner"
+bash -c '. "$1"; lock_break "$2"' _ "$hooks/guard-lib.sh" "$r2lk.lock"
+check "f5: lock_break renames the lock away once; it is not moved back" test ! -e "$r2lk.lock"
+check "f5: no lock.stale or lock.broken leftover stays in the registry directory" \
+  bash -c "! ls -d '$r2'/lock-live.json.* 2>/dev/null | grep -q ."
+check "f5: a waiter that loses the rename (no lock) returns 0" \
+  bash -c '. "$1"; lock_break "$2"' _ "$hooks/guard-lib.sh" "$r2/no-such.lock"
+r2lk2=$r2/lock-dead.json
+echo '{}' >"$r2lk2"
+mkdir "$r2lk2.lock"
+bash -c 'exit 0' &
+r2dead=$!
+wait "$r2dead" 2>/dev/null || true
+printf '%s %s\n' "$r2dead" "$(date +%s)" >"$r2lk2.lock/owner"
+check "f5: a lock whose owner died is broken by lock_acquire, and the enrollment goes through" \
+  as_thread "$r2lk2" L2-dead coordinator add L2-dead wave-r2
+check "f5: the broken lock is gone" test ! -e "$r2lk2.lock"
+
+# ── Finding 6: removing a candidate clears its predecessor's pointer; unsliced coordinators ──
+r2c=$r2/cand.json
+cat >"$r2c" <<'JSON'
+{ "P-s": { "state": "draining", "draining": true, "handoff_marker": "M-S", "slice": "wave-s", "candidate": "C-s", "generation": 1, "cancel_count": 0, "started_at": "2020-01-01T00:00:00Z" },
+  "C-s": { "state": "candidate", "draining": false, "predecessor": "P-s", "handoff_marker": "M-S", "slice": "wave-s", "generation": 1, "started_at": "2020-01-01T00:00:00Z" } }
+JSON
+check "f6: removing the candidate C-s is allowed" as_thread "$r2c" A-owner coordinator remove C-s
+check "f6: the predecessor no longer names C-s as its candidate" jq -e '(.["P-s"] | has("candidate")) | not' "$r2c"
+check "f6: a successor carrying the marker binds after the removal" as_thread "$r2c" C-new coordinator add C-new --marker M-S
+check "f6: C-new is the candidate of P-s" jq -e '.["P-s"].candidate == "C-new" and .["C-new"].state == "candidate"' "$r2c"
+
+r2u=$r2/unsliced.json
+echo '{}' >"$r2u"
+check "f6: an unsliced active coordinator enrolls" as_thread "$r2u" U-1 coordinator add U-1
+check "f6: a second unsliced active coordinator also enrolls (several unsliced owners are allowed)" \
+  as_thread "$r2u" U-2 coordinator add U-2
+check "f6: both are active, with no slice" \
+  jq -e '.["U-1"].state == "active" and .["U-2"].state == "active" and (.["U-2"] | has("slice") | not)' "$r2u"
 
 # ── Summary ────────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

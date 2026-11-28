@@ -35,19 +35,24 @@
 #     must resolve (symlinks included) inside the worktree.
 #   - Bash: `cd` must enter the worktree; file-writing commands (rm rmdir mv cp
 #     mkdir touch ln chmod chown install tee truncate dd rsync unlink shred, and
-#     sed -i) may only name paths inside it. `env`, `command`, `nice`, `nohup`
-#     and `timeout` are looked through; `find` with -delete, -exec or -ok must
+#     sed -i) may only name paths inside it. `env`, `builtin`, `command`, `exec`,
+#     `nice`, `nohup` and `timeout` are looked through; `find` with -delete, -exec or -ok must
 #     search inside the worktree, and its -exec command is checked the same way;
 #     `sh -c`, `bash -c`, `eval` and writes through `xargs` are refused. A leading
 #     $PLAYBOOK_WORKER_WORKTREE or ${PLAYBOOK_WORKER_WORKTREE} is expanded; any
 #     other variable in a path is refused. Output redirections (other than
 #     /dev/null) and substitutions are refused by the strict parser: write files
 #     with the edit tools instead.
+#   - No GIT_* variable and no CDPATH may be set by any form (a prefix, a bare
+#     assignment, `env NAME=`, `export`, `declare -x`, `typeset -x`), and `set -a`
+#     is refused: git would act on another repository, or `cd` would enter an
+#     unchecked directory. Plain `export NAME=value` for other names is allowed.
 #   - git: mutating subcommands must name the worktree with `git -C <worktree>`,
 #     and every -C directory must resolve inside it. Read-only git runs anywhere.
 #   - git worktree (except `list`), git config writes, pushd, popd and `cd -` are refused,
-#     and playbook-registry.sh may run only `show` and `status`: a worker that moved or
-#     unregistered its own worktree would unbind itself.
+#     and playbook-registry.sh, also when a shell runs it by its basename (`bash
+#     <path>/playbook-registry.sh`), may run only `show` and `status`: a worker that
+#     moved or unregistered its own worktree would unbind itself.
 #   - git push: --all, --mirror and --tags are denied. A push must not reach a
 #     protected branch ($PLAYBOOK_PROTECTED_BRANCHES, default "main master
 #     develop"), whether named directly, in a refspec, inside --force-with-lease=,
@@ -377,8 +382,27 @@ find_allowed() {
   done
 }
 
-# unwrap: drop wrappers that run the next command (env, command, nice, nohup,
-# timeout) from the front of W.
+# forbidden_var <name>: true for a variable a worker may not set. Every GIT_* variable
+# changes which repository or work tree git acts on, and CDPATH changes where `cd` lands;
+# the guard checks neither once they are set.
+forbidden_var() {
+  case $1 in
+    GIT_* | CDPATH) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# is_registry_tool <word>: true when the word names the registry script, by its basename.
+is_registry_tool() {
+  case ${1##*/} in
+    playbook-registry | playbook-registry.sh) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# unwrap: drop wrappers that run the next command (env, command, builtin, exec, nice,
+# nohup, timeout) from the front of W. An env operand or a builtin's assignment that names a
+# forbidden variable is refused here.
 unwrap() {
   local cmd
   while ((${#W[@]} > 0)); do
@@ -392,7 +416,24 @@ unwrap() {
               REASON="env ${W[0]} cannot be analyzed"
               return 1
               ;;
+            *=*)
+              if forbidden_var "${W[0]%%=*}"; then
+                REASON="env would set ${W[0]%%=*}; a worker may not set GIT_* variables or CDPATH"
+                return 1
+              fi
+              ;;
           esac
+          W=("${W[@]:1}")
+        done
+        ;;
+      builtin)
+        W=("${W[@]:1}")
+        ;;
+      exec)
+        # exec -a <name> takes a value; -c and -l take none.
+        W=("${W[@]:1}")
+        while ((${#W[@]} > 0)) && [[ ${W[0]} == -* ]]; do
+          if [ "${W[0]}" = -a ]; then W=("${W[@]:1}"); fi
           W=("${W[@]:1}")
         done
         ;;
@@ -420,12 +461,30 @@ unwrap() {
   done
 }
 
+# registry_call_allowed: W is a playbook-registry command, with W[0] the script. A worker may
+# read the guard registries and never change them: a worker that removed its own entry would
+# unguard itself. Sets REASON and returns 1 when denied.
+registry_call_allowed() {
+  case ${W[1]:-} in
+    show | status) return 0 ;;
+    *)
+      REASON="a worker may not change the guard registries (playbook-registry ${W[1]:-?}); only show and status"
+      return 1
+      ;;
+  esac
+}
+
 # segment_allowed: W is one simple command. Sets REASON and returns 1 when denied.
 segment_allowed() {
-  local cmd a dir
+  local cmd a dir i name
   unwrap || return 1
   ((${#W[@]} > 0)) || return 0
   while [[ ${W[0]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
+    name=${W[0]%%=*}
+    if forbidden_var "$name"; then
+      REASON="a worker may not set $name: GIT_* variables and CDPATH change where git and cd act, and the guard cannot follow them"
+      return 1
+    fi
     W=("${W[@]:1}")
     ((${#W[@]} > 0)) || return 0
     unwrap || return 1
@@ -447,22 +506,48 @@ segment_allowed() {
       REASON="$cmd moves the shell directory without a check; use cd inside the worktree or git -C"
       return 1
       ;;
-    playbook-registry | playbook-registry.sh)
-      # A worker may read the guard registries and never change them: a worker that
-      # removed its own entry would unguard itself.
-      case ${W[1]:-} in
-        show | status) ;;
-        *)
-          REASON="a worker may not change the guard registries (playbook-registry ${W[1]:-?}); only show and status"
+    export | declare | typeset)
+      # export, and declare or typeset with -x, mark a variable for every child process.
+      # Naming a forbidden variable, or one whose name is not known up front, is refused.
+      local exporting=0
+      [ "$cmd" = export ] && exporting=1
+      for a in "${W[@]:1}"; do
+        case $a in -*x*) exporting=1 ;; esac
+      done
+      for a in "${W[@]:1}"; do
+        case $a in -*) continue ;; esac
+        name=${a%%=*}
+        if ((exporting)) && { forbidden_var "$name" || [[ $name == *\$* ]]; }; then
+          REASON="$cmd would export $name; a worker may not export GIT_* variables or CDPATH"
           return 1
-          ;;
-      esac
+        fi
+      done
       ;;
-    sh | bash | zsh | dash | ksh | eval)
+    set)
+      # set -a (allexport) exports every later assignment, GIT_* included.
+      for a in "${W[@]:1}"; do
+        case $a in
+          -a | -?*a* | allexport)
+            REASON="set -a (allexport) would export every later assignment, GIT_* included; a worker may not use it"
+            return 1
+            ;;
+        esac
+      done
+      ;;
+    playbook-registry | playbook-registry.sh) registry_call_allowed ;;
+    sh | bash | zsh | dash | ksh | eval | . | source)
       for a in "${W[@]:1}"; do
         if [[ $cmd == eval || $a == -*c* ]]; then
           REASON="$cmd runs a command line the guard cannot check; run the command directly"
           return 1
+        fi
+      done
+      # A shell that runs the registry script, by its basename, is the registry call.
+      for ((i = 1; i < ${#W[@]}; i++)); do
+        if is_registry_tool "${W[i]}"; then
+          W=("${W[@]:i}")
+          registry_call_allowed
+          return
         fi
       done
       ;;

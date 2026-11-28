@@ -134,10 +134,20 @@ session_branch() {
 # "<pid> <epoch-seconds>" into <lock>/owner. A waiter breaks a lock whose owner is dead
 # (kill -0 fails) or whose stamp is older than LOCK_STALE_SECONDS, so a crashed writer
 # never blocks the guards for good. A lock with no usable owner is judged by its age.
-# The break is a rename, so only one waiter wins; a waiter that renamed a lock it did not
-# judge stale puts it back.
+#
+# Limit (documented, not fixed): kill -0 answers only for a pid in this PID namespace. A
+# live owner in another namespace, such as a container, looks dead, so its lock is broken;
+# the age rule is the only backstop there.
+#
+# A stale lock is broken by one rename to "<lock>.broken.<pid>.<n>", then removed. The
+# rename is the claim: of several waiters only one wins, and a waiter that loses finds no
+# lock and simply retries the normal acquire. A renamed lock is never moved back. A live
+# writer may re-create the lock between the judgment and the rename; that lock is removed
+# with the stale one. The window is one rename wide. Registry writes stay atomic (a
+# temporary file, then mv), so the registry itself is never left half-written.
 
 LOCK_STALE_SECONDS=30
+LOCK_BREAK_N=0
 
 # lock_stale <lock> <owner-text>: true when the lock may be broken.
 lock_stale() {
@@ -152,15 +162,14 @@ lock_stale() {
   [ $((now - stamp)) -gt "$LOCK_STALE_SECONDS" ]
 }
 
-# lock_break <lock> <owner-text>: rename away a lock that was judged stale by its owner
-# text. A lock that another writer re-created meanwhile is moved back.
+# lock_break <lock>: rename the lock once to a unique name and remove it. Called only for a
+# lock that lock_stale judged stale. mv -T never moves the lock into an existing directory.
 lock_break() {
-  local lock=$1 judged=$2 moved="$1.stale.$$"
-  mv -- "$lock" "$moved" 2>/dev/null || return 0
-  if [ "$(cat -- "$moved/owner" 2>/dev/null)" = "$judged" ]; then
+  local lock=$1 moved
+  LOCK_BREAK_N=$((LOCK_BREAK_N + 1))
+  moved="$lock.broken.$$.$LOCK_BREAK_N"
+  if mv -T -- "$lock" "$moved" 2>/dev/null; then
     rm -rf -- "$moved"
-  else
-    mv -n -- "$moved" "$lock" 2>/dev/null || true
   fi
   return 0
 }
@@ -173,7 +182,7 @@ lock_acquire() {
   until mkdir -- "$lock" 2>/dev/null; do
     owner=$(cat -- "$lock/owner" 2>/dev/null) || owner=""
     if lock_stale "$lock" "$owner"; then
-      lock_break "$lock" "$owner"
+      lock_break "$lock"
     fi
     tries=$((tries + 1))
     if ((tries >= max)); then return 1; fi
@@ -279,6 +288,18 @@ pin_thread() {
   return "$rc"
 }
 
+# coordinator_registry_file: the coordinator registry, as the coordinator guard names it.
+coordinator_registry_file() {
+  printf '%s' "${PLAYBOOK_COORDINATOR_REGISTRY:-${HOME:-}/.local/state/agent-playbook/coordinator-threads.json}"
+}
+
+# is_coordinator <thread-id>: true when the coordinator registry holds an entry for the
+# thread, in any state. A coordinator is never bound as a worker or a reviewer, so it is
+# never pinned either: a pin would keep it under the worker guard.
+is_coordinator() {
+  [ -n "$1" ] && registry_entry "$(coordinator_registry_file)" "$1" >/dev/null
+}
+
 # session_binding_from_entry: when ENTRY is a branch-bound entry, set SESSION_BRANCH and
 # SESSION_TOPLEVEL from it, so the guards know the session may not leave its branch.
 session_binding_from_entry() {
@@ -293,6 +314,8 @@ session_binding_from_entry() {
 # then the branch key of the session's branch. A path match pins the thread id, and a
 # branch match records the worktree as a path key and pins the thread id too
 # (record_sticky_path), so later calls match the thread id first, wherever the shell is.
+# A thread id with an entry in the coordinator registry is never bound and never pinned: the
+# answer is 1 (not bound), whatever the directory is.
 # Sets ENTRY (the entry JSON), SESSION_BRANCH (the branch the session is bound to by a
 # branch key or a branch-bound entry, else empty), SESSION_TOPLEVEL (the worktree root of
 # that branch, else empty) and SESSION_DENY (the reason when the binding is refused).
@@ -308,6 +331,9 @@ find_session_entry() {
   SESSION_TOPLEVEL=""
   SESSION_DENY=""
   tid=$(thread_id)
+  # A coordinator is never bound, by thread, path or branch, and no pin is written for it.
+  # A pin recorded before this rule keeps no force either.
+  if is_coordinator "$tid"; then return 1; fi
   if [ -n "$tid" ] && ENTRY=$(registry_entry "$file" "$tid"); then
     session_binding_from_entry
     return 0

@@ -34,6 +34,8 @@
 #   candidate  --takeover <pred> <marker>--> candidate becomes active, pred retired (one step)
 #   draining   --abort <marker>--> active again, the bound candidate is retired
 # A retired entry is never deleted by these commands; the guards keep it inert.
+# `coordinator remove <candidate>` clears the predecessor's candidate pointer too.
+# Several unsliced active coordinators are allowed (see coordinator_add).
 #
 # Registry files, read by the guards. Each is a map whose keys are thread ids, or
 # absolute canonical directories for path registrations (see below):
@@ -49,7 +51,9 @@
 # first tool call is guarded: the guards resolve the session directory with
 # realpath and match the deepest registered directory that contains it. Remove the
 # entry with `worker remove --path` or `review remove --path` once the child has
-# finished. A removed entry unguards a still-running child, so remove it last.
+# finished. A removed entry unguards a still-running child, so remove it last. A removal is
+# refused when its target is the caller's own worktree or branch (refuse_own_target): the
+# target is resolved through git, so a subdirectory of a worktree names that worktree.
 #
 # `review snapshot` exports the head commit into a fresh directory, tree/, blob
 # for blob: no checkout, no smudge, EOL or export-ignore attributes, no .git.
@@ -204,6 +208,9 @@ require_caller() {
 #     refused, because it could be the successor without the marker.
 # Outside a drain, a marker matches nothing and is refused. An active enrollment refuses a
 # slice that another active or draining coordinator already owns (the check of `takeover`).
+# Several active coordinators without a slice are allowed on purpose: the registry keys
+# ownership by slice only, so an unsliced coordinator owns no slice and cannot collide with
+# another. Give a slice to make an owner unique.
 coordinator_add() {
   local tid=$1 slice=${2:-} marker=${3:-}
   [ -n "$tid" ] || die "the thread id must not be empty"
@@ -278,13 +285,19 @@ coordinator_add_cmd() {
 # still in its candidate state). Removing the predecessor would strand that candidate, which
 # could then neither take over nor be retired by its predecessor. The owner runs `abort` (the
 # predecessor resumes and the candidate is retired) or lets the candidate `takeover` first.
+# Removing a candidate clears the candidate pointer of its predecessor (any entry that names
+# the removed thread as its candidate), so the predecessor can bind another successor.
 coordinator_remove() {
   [ -n "$1" ] || die "the thread id must not be empty"
   update "$coordinators" "$JQ_STATE"'
     (.[$t].candidate // "") as $c
     | if $c != "" and has($c) and ((.[$c] | st) == "candidate") then
         error("coordinator remove: \($t) has a pending candidate \($c); run abort, or let the candidate take over, first")
-      else del(.[$t]) end
+      else
+        del(.[$t])
+        | with_entries(if (.value | type) == "object" and .value.candidate == $t
+                       then .value |= del(.candidate) else . end)
+      end
   ' --arg t "$1"
 }
 
@@ -1004,10 +1017,66 @@ show() {
   if [ -e "$file" ]; then jq . "$file"; else echo '{}'; fi
 }
 
-# refuse_if_bound: a session that a worker or review entry binds may not change the guard
-# registries, so a worker cannot remove its own entry. The caller is checked with
+# toplevel_or_self <dir>: the git toplevel of <dir> when it lies in a repository, else the
+# canonical <dir>. A worktree and any directory below it name the same toplevel.
+toplevel_or_self() {
+  local d top
+  d=$(realpath -m -- "$1") || return 1
+  if top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ]; then
+    realpath -m -- "$top"
+  else
+    printf '%s' "$d"
+  fi
+}
+
+# refuse_own_target <worker|review> remove <--path <dir> | --branch <branch> | <thread-id>>:
+# a session may not remove the entry of its own worktree, even when no binding matches it.
+# The target is resolved through git: a path, or the worktree of a thread's entry, names its
+# toplevel (a subdirectory of a worktree names the worktree); a branch names itself. The
+# session's directories are $PWD and $PLAYBOOK_WORKER_WORKTREE. Refused when one of them lies
+# inside the target, or, for a branch, when a session directory is on that branch.
+refuse_own_target() {
+  local kind=$1 mode=${3:-} val=${4:-} file="" tid="" target="" branch="" entry_wt="" entry_br="" cand own cur
+  case $kind in
+    worker) file=$workers ;;
+    review) file=$reviews ;;
+  esac
+  case $mode in
+    --path) target=$(toplevel_or_self "$val") || die "cannot resolve $val" ;;
+    --branch) branch=$val ;;
+    *)
+      tid=$mode
+      if [ -n "$tid" ] && [ -r "$file" ]; then
+        entry_wt=$(jq -r --arg t "$tid" '.[$t].worktree // .[$t].snapshot_root // ""' "$file" 2>/dev/null) || entry_wt=""
+        entry_br=$(jq -r --arg t "$tid" '.[$t].branch // ""' "$file" 2>/dev/null) || entry_br=""
+      fi
+      if [ -n "$entry_wt" ]; then target=$(toplevel_or_self "$entry_wt"); fi
+      branch=$entry_br
+      ;;
+  esac
+  for cand in "${PWD:-}" "${PLAYBOOK_WORKER_WORKTREE:-}"; do
+    [ -n "$cand" ] && [ -d "$cand" ] || continue
+    if [ -n "$target" ]; then
+      own=$(toplevel_or_self "$cand") || continue
+      if path_inside "$own" "$target"; then
+        die "$target is this session's own worktree; a session may not remove its own entry"
+      fi
+    fi
+    if [ -n "$branch" ]; then
+      cur=$(git -C "$cand" symbolic-ref --short -q HEAD 2>/dev/null) || cur=""
+      if [ "$cur" = "$branch" ]; then
+        die "branch $branch is this session's own branch; a session may not remove its own entry"
+      fi
+    fi
+  done
+}
+
+# refuse_if_bound [<args>]: a session that a worker or review entry binds may not change the
+# guard registries, so a worker cannot remove its own entry. The caller is checked with
 # find_session_entry on both registries, in read-only mode (nothing is recorded), before
-# any lock is taken. Any answer but "not bound" refuses the write.
+# any lock is taken. Any answer but "not bound" refuses the write. A removal is refused too
+# when its target is the caller's own worktree or branch (refuse_own_target), so an unbound
+# caller that stands in its worktree cannot remove that worktree's entry.
 refuse_if_bound() {
   local file rc
   for file in "$workers" "$reviews"; do
@@ -1017,6 +1086,9 @@ refuse_if_bound() {
       die "this session is bound by a worker or review entry, or its directory is gone and cannot be matched ($file); the guard registries are not writable from it"
     fi
   done
+  case ${1:-}:${2:-} in
+    worker:remove | review:remove) refuse_own_target "$@" ;;
+  esac
 }
 
 # ── Dispatch ───────────────────────────────────────────────────────────
@@ -1024,7 +1096,7 @@ refuse_if_bound() {
 [ $# -ge 1 ] || usage
 case $1 in
   status | show) ;;
-  *) refuse_if_bound ;;
+  *) refuse_if_bound "$@" ;;
 esac
 case $1 in
   coordinator)
