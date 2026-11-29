@@ -38,6 +38,7 @@ The body is valid only when all of these hold:
    - `Generation: <n>`
    - `Generation started: <ISO 8601 with offset>`
    - `Baseline: runs <r|unknown>, items <i|unknown>`
+   - `Role lanes: missing (legacy)` (optional, at most once, before any pending line). It is written only while the default branch's policy has no `Role lanes` table (`SKILL.md`, section 2, "Missing table (legacy)").
    - `Rotation pending: generation <n+1> since <ISO 8601 with offset>; triggers <list>; state <one line>` (optional)
 4. One optional final line may follow, at most once. Only the final record of a shift writes it (`rotation.md`, "Slice complete: retire", step 3a):
    - `Shift ended: <ISO 8601 with offset>`
@@ -45,7 +46,7 @@ The body is valid only when all of these hold:
    A record with this line means the shift is ending: readers run "Slice complete: retire" from step 1, and tear down only once the registry shows `retired`. A refused retire is followed by a record without this line. It is invalid if it also has a `Rotation pending` line.
 5. Every thread id and the shift id is a non-empty token with no spaces.
 
-The **shift id** is the `written` timestamp of the shift's first record, the one Generation 1 posts. Every later record of that shift copies it unchanged, and a new shift gets a new id. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`), so an E1 from an older shift never matches this one.
+The **shift id** is the `written` timestamp of the shift's first record, the one Generation 1 posts. Every later record of that shift copies it unchanged, and a new shift gets a new id. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`). A namespaced E-id already carries its shift (`owner-decisions.md`, section 4), and a legacy bare `E<n>` from an older shift never matches this one.
 
 ## Renewal fields
 
@@ -58,7 +59,7 @@ The renewal fields hold the generation state that `rotation.md` reads on every p
 - A **final record** copies the renewal fields, removes `Rotation pending` and adds `Shift ended`. It is posted before the retire, and a refused retire is followed by a correcting record without `Shift ended`.
 - A **takeover record** (the successor's first, see below) sets `Generation: 1`, `Generation started` to its own time and `Baseline` from its own header, with no pending line. A new thread starts its own generation count. This is the only renewal that moves the start without a commit, and it happens only through a drain and takeover.
 
-The fields keep the order above, so a successor reads the same state from the record as the predecessor did.
+The fields keep the order above, so a successor reads the same state from the record as the predecessor did. The `Role lanes` line is not a renewal field: every new record writes it while the policy on the default branch still has no `Role lanes` table, and drops it once an owner-approved table is merged there.
 
 ## Unreadable records
 

@@ -17,6 +17,21 @@ The coordinator reads this file and never edits it. The `blind-review` skill tak
 - **Defect classes.** The checklist that every full review walks (`blind-review` section 4). Keep the list, or replace it with the classes that fit the project: `Defect classes: data loss, secret or credential leak, fail-open guard, race or ordering, error handling, input validation and injection, interface or contract break, test weakening, acceptance-criteria gap`. The coordinator copies this line into each brief. When it is absent, the same default applies.
 - **Verdict line.** Each verdict carries `Reviewer: <provider> / <model> / <effort>`, matching the row or the recorded substitute, followed by the launch route in parentheses, and a `Severity bar:` line that copies the brief's value. `publish-pr` compares the part before the parentheses with this row, and checks the `Severity bar:` line against the same resolved value. The coordinator writes both lines into the brief before launch and rejects a verdict that differs from them, and a verdict without them is invalid. The coordinator posts the verdict on the PR before any merge (`blind-review` section 5).
 
+## Role lanes
+
+| Role | Model | Effort |
+|---|---|---|
+| Coordinator | `<model id>` | `<low, medium, high or xhigh>` |
+| Implementer | `<model id>` | `<effort>` |
+| Reviewer | the review rows above | the review rows above |
+| Council judge | `<model id>` | `<effort>` |
+| Council seat, default | `<top-tier model id>` for exactly one seat; the reviewer lane for every other seat | `medium` for the top-tier seat |
+
+- **Coordinator.** Reads this table and never writes it. It reads the table from `origin/<default>` on entry and on every resume, never from a PR head. Every role, the coordinator included, takes its model and effort from its row. The council judge, standalone or not, reads its own `Council judge` row the same way on entry and on every resume, and checks each seat against its row before launch (`council-review`, section 1, item 0).
+- **Costlier lane.** A model or effort above its row, an extra council seat, a new council and a delta re-review each need an owner E-id that names the role, the model, the effort and the scope. The E-id is recorded before the launch, as the substitute rule above says. An E-id never carries over to another PR.
+- **Quota shortage.** HOLD and ask the owner. Never move a role up to a costlier lane.
+- **Default council.** Exactly one seat on the top-tier model at `medium` effort. Every other seat is on the reviewer lane. The council record lists each seat's model, effort and lane, and the row or E-id that authorizes it (`council-review`, section 1).
+
 ## Publish
 
 Required checks: <check contexts, comma-separated>
