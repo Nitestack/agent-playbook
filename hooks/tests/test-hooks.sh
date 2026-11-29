@@ -3579,8 +3579,8 @@ check "bar: a bar change requires a fresh final APPROVE on the current exact tup
   grep -q -F -- 'A bar change requires a fresh final `APPROVE` on the current exact tuple under the authorized bar' "$cd_rf"
 check "bar: publish-pr check 5 matches the approval's bar value and source to the bar resolved now" \
   grep -q -F -- 'Its `Severity bar:` line has the value and source that publish-pr resolves now' "$cd_pub"
-check "bar: no skill, doc or site page says new tuple outside the verbatim content rule" \
-  bash -c "! grep -rhsF -- 'new tuple' '$here/../../skills' '$here/../../docs/universal-blueprint.md' '$here/../../site/index.html' | grep -vF -- 'Carry-forward is allowed only if the' | grep -q ."
+check "bar: no skill, doc or site page says new tuple" \
+  bash -c "! grep -rqF -- 'new tuple' '$here/../../skills' && ! grep -qF -- 'new tuple' '$here/../../docs/universal-blueprint.md' && ! grep -qF -- 'new tuple' '$here/../../site/index.html'"
 # 5. A trend HOLD is released for exactly one fix pass by a recorded owner E-id; the cap still applies.
 check "release: rebase-and-fix releases a trend HOLD for exactly one fix pass by a recorded owner E-id" \
   grep -q -F -- 'A recorded owner E-id that names this fix pass releases the HOLD for exactly that one pass.' "$cd_rf"
@@ -4075,7 +4075,7 @@ check "seat26: the reviewer does not self-validate its policy line; the publishe
 check "seat26: the policy template says each seat repeats its own row check" \
   grep -q -F -- 'Each seat repeats its own row check on entry and on every resume' "$cd_pol"
 # 3. Content rule (date-free carry-forward): one rule, stated verbatim in five places, with no commit date or createdAt in it.
-cr_rule='Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple'"'"'s base, the new tuple'"'"'s base and the current default branch, and the source verdict'"'"'s `Severity bar` line names that same bar. Otherwise the new tuple needs a fresh review. If any of these reads fails, refuse carry-forward.'
+cr_rule='Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple'"'"'s base, the target tuple'"'"'s base and the current default branch, and the source verdict'"'"'s `Severity bar` line names that same bar. Otherwise the target tuple needs a fresh review. If any of these reads fails, refuse carry-forward.'
 # count_in <text> <file> <n>: true when the text occurs at least n times in the file.
 count_in() { [ "$(grep -cF -- "$1" "$2")" -ge "$3" ]; }
 # all_in <text> <file...>: true when every file contains the text.
