@@ -2573,6 +2573,24 @@ check "council: the seat-failure escalation is a numbered owner decision that ho
   grep -q -F -- '1. replace the seat, 2. accept a reduced quorum' "$cr"
 check "council: the summary records the cumulative cycle count and the open E-ids or HOLD" \
   grep -q -F -- 'the cumulative cycle count and the cap (as recorded in the council record)' "$cr"
+check "council: a HIGH cap disposition is fix, remove the affected scope or HOLD/close, never accept or follow-up issue" \
+  grep -q -F -- 'For a HIGH finding it is `fix`, `remove the affected scope` or `HOLD/close` the proposal. The judge never recommends `accept` or `follow-up issue` for a HIGH.' "$cr"
+check "council: the MED and LOW cap dispositions keep fix, follow-up issue or accept with a recorded reason" \
+  grep -q -F -- 'For a MED or LOW finding the disposition is `fix`, `follow-up issue` or `accept` (with a recorded reason).' "$cr"
+check "council: a HIGH becomes a follow-up issue or is accepted only through an E-id that names it" \
+  grep -q -F -- 'A HIGH becomes a `follow-up issue` or is accepted only through an explicit recorded owner decision id (E-id) that names that finding.' "$cr"
+check "council: a HIGH is kept as a known open risk listed in the PR or proposal" \
+  grep -q -F -- 'The record keeps it as a known open risk, listed in the PR or proposal.' "$cr"
+check "council: silence or a general sounds-good does not close a HIGH" \
+  grep -q -F -- 'Silence, and a general "sounds good" to the list, do not close a HIGH.' "$cr"
+check "council: a scope removal for a HIGH is a scope cut with its E-id recorded before the revision" \
+  grep -q -F -- 'A scope removal is a scope cut, so its E-id is recorded before the revision, and the revision is verified by a new cycle (item 4).' "$cr"
+check "council: a HIGH is never rejected as out of scope or speculative without refuting evidence" \
+  grep -q -F -- 'A HIGH is never rejected as speculative or out of scope' "$cr"
+check "council: a HIGH closed by an E-id is excluded from consensus but still listed as a known open risk" \
+  grep -q -F -- 'A HIGH that a recorded owner decision names (section 3.5, item 5) is closed for consensus and stays listed as a known open risk in the summary.' "$cr"
+check "council: the summary lists each HIGH closed by an E-id as a known open risk" \
+  grep -q -F -- 'the known open risks (each HIGH closed by an E-id, with that id)' "$cr"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
