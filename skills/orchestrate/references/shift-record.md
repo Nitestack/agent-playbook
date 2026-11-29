@@ -24,9 +24,26 @@ The lookup has three outcomes, and every reader keeps them apart. Check the comm
 2. **No record.** The command exits 0 and prints `null` (jq's `last` of an empty list) or nothing. Only the first record of a shift may follow this outcome, at Generation 1 startup (`SKILL.md`, section 1, step 6). Everywhere else it is unreadable.
 3. **A failed lookup.** The command exits non-zero, times out or prints an error. A failed lookup is never read as no record. The caller returns `STOP`, or reports `shift record unreadable`.
 
+## Writing
+
+Post a shift record, its handoff and child lines included, through the registry. This is the one form that pins the record to the shift issue and checks its prefix, so do not post it with `gh issue comment`, except the one-time migration copy (see "Migration of records written before the end marker"):
+
+```bash
+echo '<the whole record, as one comment>' | playbook-registry.sh record shift-comment <owner>/<repo>#<shift-issue>
+```
+
+- The first line of the body starts with `Shift record |`. The registry refuses any other prefix.
+- Single-quote the body. If it contains a single quote, use double quotes and escape `$`, a backtick, `"` and `\`.
+- **Pinned first.** A record can be posted only after the operator pins the entry, from the operator's shell: `playbook-registry.sh coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>`. A coordinator never runs `coordinator pin`, and the guard refuses it. The slice is the entry's own slice; an entry that the startup enrolled without one takes the slice the operator gives here, and the registry refuses a slice that another active or draining entry owns. The pin is set once: the same pin again is a no-op, and another repo or issue is refused. An unpinned entry refuses every record, and the coordinator reports the refusal rather than working around it. Later records must name the pinned repo and issue, and `takeover` carries the pins to the successor, so a successor cannot move the record to another issue.
+- **Checked before the post.** The registry runs the check in "Validation" below on the body before it posts, with the coordinator's own thread as `Active coordinator` and the entry's slice as the milestone. A truncated or invalid record is refused, so it never becomes the newest one. The body is at most 65536 bytes. The state, the pins, the check and the post all run under the coordinators lock, the lock that takeover, drain, retire and pin also take, so none of them can land between the check and the post. The registry writes nothing to its file.
+- A coordinator may post while it is active or draining. A candidate may not, and a retired one posts its final record before `retire`.
+- The `Handoff:` and `Cancel:` lines, the `child |` lines and the `pr |` lines are lines of the same record, so they are posted this way too. Neither has a file: a handoff has no file of its own, and the review ledger is the `pr |` and `child |` lines of this record, so it has no file either.
+- The last line of the body is `End of shift record`. The registry requires it, and a body cut short before it is refused.
+- A verdict is a separate comment, and every host posts it the same way: `echo '<verdict>' | playbook-registry.sh record verdict-comment <owner>/<repo>#<n>` (`SKILL.md`, section 4, step 4). Its first line starts with `Verdict:` and its Tuple names PR `<n>`. The registry posts it only for a PR that this coordinator registered as a review entry: `review snapshot --pr` or `review add --pr` records the PR and the coordinator in the entry, and a verdict for a PR that no entry of this coordinator names is refused. No PR label is read. The entry check and the post take the reviews lock as well, after the coordinators lock, and hold it to the post, so a concurrent `review remove` waits for the post or is refused and cannot delete the entry in between. Post the verdict before the reviewer's teardown: once the entry is removed, the verdict is refused. After the post, the readback of section 4, step 4 follows it: nothing is merged or handed off before that readback passes.
+
 ## Validation
 
-The body is valid only when all of these hold:
+The body is valid only when all of these hold. The registry applies them to every `record shift-comment` before it posts, and every reader applies them to every read, so a body the registry accepts is one a reader accepts.
 
 1. Line 1 is `Shift record | slice <milestone> | written <timestamp>`. `<milestone>` is this shift's slice. `<timestamp>` is ISO 8601 with an explicit offset, such as `2026-11-29T14:20:00+01:00`.
 2. Four field lines follow, in this order, each exactly once:
@@ -58,6 +75,13 @@ The body is valid only when all of these hold:
 
    A record with this line means the shift is ending: readers run "Slice complete: retire" from step 1, and tear down only once the registry shows `retired`. A refused retire is followed by a record without this line. It is invalid if it also has a `Rotation pending` line.
 7. Every thread id is a non-empty token with no spaces, and the shift id is either 12 lowercase hex characters or a legacy timestamp (see "The shift id" below).
+8. No other line. A blank line, or any line that is not one of the forms above, makes the record invalid, and so does a line cut short. A record that was truncated mid-line therefore fails the check and is never the newest one.
+9. The last line is `End of shift record`, exactly, and nothing follows it. Writers append it to every record, after the optional `Shift ended` line. It is what makes a truncation visible: a record cut short at a line boundary has no end marker, so it fails the check too, and it is never the newest one.
+
+**Migration of records written before the end marker.** A record posted before this rule has no end marker, so it is invalid under this check and unreadable (see "Unreadable records"). The registry does not accept an unmarked body, so no new record can be posted without the marker, and a reader never accepts an unmarked record, whatever its other lines say. There is no fallback to an older record.
+
+- A live shift whose newest record is otherwise valid, with all its renewal fields (`Generation`, `Generation started` and `Baseline`), is migrated once, and only by copying it. The active coordinator posts the copy through `playbook-registry.sh record shift-comment <owner>/<repo>#<shift-issue>`. The operator may post it instead, with `gh issue comment`, only when the coordinator cannot run that command; the registry's pins and checks then do not run, so the copy is checked by the reader alone. Either way the copy keeps every line unchanged, including every field, ledger, `child |`, `pr |`, `Holds:` and `Asked:` line, and ends with `End of shift record` as its last line. It then validates like any record and becomes the newest trusted record.
+- The shift is not reset by this, and no generation or baseline changes. A copy that changes any other line is not a migration: it is a new record and must pass the check on its own. A pre-marker record without its renewal fields uses the legacy repair below instead.
 
 The **shift id** is a short token, not a time. Generation 1 derives it once from its own thread id, the thread that posts the shift's first record: the first 12 lowercase hex characters of the SHA-256 of that thread id, `printf '%s' '<thread-id>' | sha256sum | cut -c1-12`. The start time is not in the id. It is `Generation started`, which Generation 1 sets to its record's `written` time. Thread ids are unique, so two shifts that start at the same moment get different tokens, and they share one only through a 48-bit prefix collision. A reader validates the shift id by its form: 12 lowercase hex characters, or a legacy id, which is the `written` timestamp of a shift started before this change and stays valid unchanged. Every later record of that shift copies the token unchanged, and a new shift gets a new token. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`). A namespaced E-id already carries its shift (`owner-decisions.md`, section 4), and a legacy bare `E<n>` from an older shift never matches this one.
 
@@ -131,10 +155,10 @@ Records are never edited. A stale record names a predecessor or a retired thread
 
 ## Legacy repair
 
-A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, and only after the startup's legacy-schedule step has deleted the legacy heartbeat (`SKILL.md`, section 1, step 5; `references/heartbeat.md`, "Migration", step 1):
+A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, and only after the startup's legacy-schedule step has deleted the legacy heartbeat (`SKILL.md`, section 1, step 5; `references/heartbeat.md`, "Migration", step 1). A record that has all three renewal fields and lacks only the end marker is not repaired here: it is migrated by a copy, as "Migration of records written before the end marker" says.
 
 - Post one record. Copy `Shift`, `Active coordinator`, `Side chat` and `Predecessor` unchanged from the newest trusted record, and copy any renewal line that record already has unchanged.
-- Add only the missing renewal lines. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. A repair only meets a legacy record, whose shift id is its start timestamp, so that value is the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.
+- Add only the missing renewal lines and the end marker. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. A repair only meets a legacy record, whose shift id is its start timestamp, so that value is the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. The record ends with `End of shift record`. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.
 - A record that names a `Generation` above 1 with no `Generation started` is not guessed. The coordinator reports it and posts nothing.
 - Read the repair back with the lookup. It must validate. Then the v3 heartbeat is scheduled (`references/heartbeat.md`, "Migration", step 3).
 

@@ -5,6 +5,7 @@
 #   playbook-registry.sh coordinator add <thread-id> [slice] [--marker <handoff-marker>]
 #   playbook-registry.sh coordinator remove <thread-id>
 #   playbook-registry.sh coordinator retire <own-thread-id> [--keep-task <task-id>]... --confirm-no-children --confirm-no-publishes
+#   playbook-registry.sh coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>   (operator only; a registered coordinator is refused)
 #   playbook-registry.sh status [thread-id]
 #   playbook-registry.sh renew
 #   playbook-registry.sh drain <handoff-marker> [--cancelled]
@@ -20,11 +21,25 @@
 #   playbook-registry.sh review snapshot --worktree-dir <dir> [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
-#   playbook-registry.sh review add <thread-id> <snapshot-root>
+#     Every review snapshot form takes --pr <owner>/<repo>#<n>. The entry then authorizes this
+#     coordinator's verdicts on that PR (see "Records"); the review registry has no other PR link.
+#   playbook-registry.sh review add <thread-id> <snapshot-root> [--pr <owner>/<repo>#<n>]
 #   playbook-registry.sh review remove --branch <branch> [--keep-branch] | --path <snapshot-root> [--no-force] | <thread-id>
+#   playbook-registry.sh record shift-comment|verdict-comment <owner>/<repo>#<number>   (body on stdin)
 #   playbook-registry.sh show coordinator|review|worker
 #
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
+#
+# `record` posts one of the coordinator's own records through gh, so no file is written. The
+# body comes on stdin, for example: echo '<body>' | playbook-registry.sh record shift-comment o/r#27
+# It needs the entry's pins: the operator sets them once with `coordinator pin <thread-id> <slice>
+# <owner>/<repo>#<shift-issue>`, which records the repo, the shift issue and the slice the records
+# are checked against. A coordinator never pins, and an unpinned entry refuses every record. A
+# verdict goes only to a PR that this coordinator registered with `review snapshot` or `review add`
+# and `--pr`: the registration authorizes it, and no PR label is read. The body is validated before
+# the post, and the post runs under the coordinators lock. A verdict's post also runs under the
+# reviews lock, taken second, so `review remove` cannot drop its entry first. `takeover` copies the
+# pins to the successor. See "Records" below.
 #
 # Coordinator lifecycle (entries of coordinator-threads.json):
 #   active     --renew--> active (new generation, started_at kept, cancel_count kept)
@@ -116,6 +131,7 @@ workers=${PLAYBOOK_WORKER_REGISTRY:-$statedir/worker-threads.json}
 JQ_STATE='def st: .state // (if .draining == true then "draining" else "active" end);'
 
 LOCK=""
+LOCK2=""
 LOCK_TRAP=""
 
 die() {
@@ -137,21 +153,38 @@ now_iso() {
   date -u +%Y-%m-%dT%H:%M:%SZ
 }
 
-# lock_take <file>: take <file>.lock (a mkdir lock with a PID check, see guard-lib.sh),
-# waiting about 10 seconds. A lock whose owner died, or that is older than 30 seconds,
-# is broken. The EXIT trap releases it if the process dies first; lock_release restores
-# the trap the caller had.
+# lock_take <file>: take <file>.lock (a mkdir lock, see guard-lib.sh), waiting about 10 seconds.
+# A lock is broken only when its owner is provably dead or its pid was reused. A live owner's
+# lock is never broken, however old it is: the call refuses after the wait. The EXIT trap
+# releases it if the process dies first; lock_release restores the trap the caller had.
 lock_take() {
   local file=$1
   (umask 077 && mkdir -p -- "$(dirname -- "$file")")
   LOCK=$file.lock
   lock_acquire "$LOCK" 100 || die "cannot take the lock $LOCK; another live writer holds it"
   LOCK_TRAP=$(trap -p EXIT)
-  trap '[ -z "${LOCK:-}" ] || lock_free "$LOCK"' EXIT
+  trap '[ -z "${LOCK2:-}" ] || lock_free "$LOCK2"; [ -z "${LOCK:-}" ] || lock_free "$LOCK"' EXIT
 }
 
-# lock_release: drop the lock now and put back the caller's EXIT trap.
+# lock_take_second <file>: take <file>.lock while the lock of lock_take is held. The order is fixed
+# and the only nesting in this file: the coordinators lock first, then the reviews lock (record_write
+# for a verdict). No path takes them the other way round, so no two writers wait for each other.
+# Returns 1, with nothing held, when the lock stays busy for the wait. lock_release drops it first.
+lock_take_second() {
+  LOCK2=$1.lock
+  if ! lock_acquire "$LOCK2" 100; then
+    LOCK2=""
+    return 1
+  fi
+}
+
+# lock_release: drop the lock now and put back the caller's EXIT trap. A second lock (lock_take_second)
+# is dropped before the first, the reverse of the order it was taken in.
 lock_release() {
+  if [ -n "$LOCK2" ]; then
+    lock_free "$LOCK2"
+  fi
+  LOCK2=""
   if [ -n "$LOCK" ]; then
     lock_free "$LOCK"
   fi
@@ -567,8 +600,9 @@ takeover() {
               and ((.value.slice // "") == $s)) then
         error("takeover: slice \($s) already has an active or draining owner")
       else
-        .[$t] = {state: "active", draining: false, generation: ((.[$p].generation // 1) + 1),
-                 started_at: $now, cancel_count: (.[$p].cancel_count // 0), predecessor: $p, slice: $s}
+        .[$t] = ({state: "active", draining: false, generation: ((.[$p].generation // 1) + 1),
+                  started_at: $now, cancel_count: (.[$p].cancel_count // 0), predecessor: $p, slice: $s}
+                 + (.[$p] | {record_repo, shift_issue} | with_entries(select(.value != null and .value != ""))))
         | .[$p] += {state: "retired", draining: true, retired_at: $now, successor: $t, retired_by: "takeover"}
       end
   ' --arg t "$tid" --arg p "$pred" --arg m "$marker" --arg now "$(now_iso)"; then
@@ -795,12 +829,26 @@ build_snapshot() {
   chmod -R a-w -- "$root" || return 1
 }
 
+# REVIEW_PR_JSON: the PR fields a review entry records, {} when the call names no PR. review_pr_bind
+# sets it before a registration, and every registration merges it into the entry.
+REVIEW_PR_JSON='{}'
+
+# review_pr_bind <owner>/<repo>#<number>: the PR the review is for, and the thread that registers it.
+# The entry carries pr and coordinator, and record_write authorizes a verdict only for an entry whose
+# pr names the PR and whose coordinator is the verdict's author. A caller is required.
+review_pr_bind() {
+  local tid
+  record_parse "$1"
+  tid=$(require_caller)
+  REVIEW_PR_JSON=$(jq -nc --arg p "$REC_REPO#$REC_NUM" --arg c "$tid" '{pr: $p, coordinator: $c}')
+}
+
 # register_review <thread-id> <root> <package-id>: point the reviewer at its snapshot.
 register_review() {
   local status=0
   lock_take "$reviews"
-  write_registry "$reviews" '.[$t] = {snapshot_root: $r, package_id: $p}' \
-    --arg t "$1" --arg r "$2" --arg p "$3" || status=1
+  write_registry "$reviews" '.[$t] = {snapshot_root: $r, package_id: $p} + $x' \
+    --arg t "$1" --arg r "$2" --arg p "$3" --argjson x "$REVIEW_PR_JSON" || status=1
   lock_release
   return "$status"
 }
@@ -915,8 +963,8 @@ review_worktree() {
   lock_take "$reviews"
   if ! write_registry "$reviews" '
     if has($k) then error("review: \($k) is already registered")
-    else .[$k] = {snapshot_root: $r, package_id: $p, worktree: $k, common_dir: $c} end
-  ' --arg k "$wt" --arg r "$snap" --arg p "$pid" --arg c "$common"; then
+    else .[$k] = {snapshot_root: $r, package_id: $p, worktree: $k, common_dir: $c} + $x end
+  ' --arg k "$wt" --arg r "$snap" --arg p "$pid" --arg c "$common" --argjson x "$REVIEW_PR_JSON"; then
     lock_release
     undo_review "$common" "$wt" "$created" "$snap"
     die "could not register the review worktree $wt"
@@ -930,10 +978,15 @@ review_worktree() {
 # --worktree or --worktree-dir the snapshot lives in a review worktree (review_worktree).
 review_snapshot() {
   local with_base=0 fetch=0 by_path=0 by_wt=0 wt_given=0 wt_dir="" fetch_remote="" fetch_ref=""
-  local by_branch=0 branch="" common=""
+  local by_branch=0 branch="" common="" pr_arg=""
   local tid="" repo base head root pid oid
   while [ $# -gt 0 ]; do
     case $1 in
+      --pr)
+        [ $# -ge 2 ] || usage
+        pr_arg=$2
+        shift 2
+        ;;
       --path)
         by_path=1
         shift
@@ -972,6 +1025,7 @@ review_snapshot() {
       *) break ;;
     esac
   done
+  if [ -n "$pr_arg" ]; then review_pr_bind "$pr_arg"; fi
   if [ "$by_branch" = 1 ]; then
     [ $# -eq 3 ] || usage
     [ "$by_wt" = 0 ] || die "--branch cannot be combined with --worktree or --worktree-dir"
@@ -1110,8 +1164,8 @@ register_branch_review() {
   lock_take "$reviews"
   write_registry "$reviews" '
     if has($k) then error("review: branch \($b) is already registered")
-    else .[$k] = {snapshot_root: $r, package_id: $p, branch: $b, common_dir: $c} end
-  ' --arg k "branch:$1" --arg b "$1" --arg r "$2" --arg p "$3" --arg c "$4" || status=1
+    else .[$k] = {snapshot_root: $r, package_id: $p, branch: $b, common_dir: $c} + $x end
+  ' --arg k "branch:$1" --arg b "$1" --arg r "$2" --arg p "$3" --arg c "$4" --argjson x "$REVIEW_PR_JSON" || status=1
   lock_release
   return "$status"
 }
@@ -1231,12 +1285,19 @@ review_remove() {
   review_remove_key "$1"
 }
 
+# review add <thread-id> <snapshot-root> [--pr <owner>/<repo>#<n>]: register a reviewer for a
+# snapshot root that the caller prepared. --pr binds the entry to a PR, as review snapshot does.
 review_add() {
   local tid=$1 root
   [ -n "$tid" ] || die "the thread id must not be empty"
   root=$(realpath -e -- "$2" 2>/dev/null) || root=""
   [ -n "$root" ] && [ -d "$root" ] || die "snapshot root $2 is not a directory"
-  update "$reviews" '.[$t] = {snapshot_root: $r}' --arg t "$tid" --arg r "$root"
+  case $# in
+    2) REVIEW_PR_JSON='{}' ;;
+    4) [ "$3" = --pr ] || usage; review_pr_bind "$4" ;;
+    *) usage ;;
+  esac
+  update "$reviews" '.[$t] = {snapshot_root: $r} + $x' --arg t "$tid" --arg r "$root" --argjson x "$REVIEW_PR_JSON"
 }
 
 # show <coordinator|review|worker>
@@ -1335,6 +1396,306 @@ refuse_if_bound() {
   esac
 }
 
+# ── Records ────────────────────────────────────────────────────────────
+
+# A coordinator posts its own records through `record`. The entry must be pinned first: the
+# operator runs `coordinator pin` once, which sets the repo, the shift issue and the slice that
+# the records are checked against. No coordinator can pin (the guard refuses `pin`, and so does
+# this command for a registered caller), and a record never writes the registry. A verdict also
+# needs a review entry that this coordinator registered for the PR (review_registered). Every check
+# and the post run under the coordinators lock, the lock that takeover, drain, retire and pin also
+# take, so a state change cannot land between the check and the post. The body is read before the
+# lock is taken. The lock is never broken from a live owner (guard-lib.sh), so a record that waits
+# behind another writer is refused rather than run in parallel with it.
+REC_MAX_BYTES=65536
+REC_POST_TIMEOUT=15
+REC_TS='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}'
+REC_TOK='[^[:space:]|]+'
+REC_N='[0-9]+'
+REC_WHY=""
+REC_REPO=""
+REC_NUM=""
+BODY=""
+
+# record_parse <owner>/<repo>#<number>: sets REC_REPO and REC_NUM, or dies. The repo part cannot
+# be "." or "..", so the target always names a repository.
+record_parse() {
+  if ! [[ $1 =~ ^([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]*)$ ]]; then
+    die "the target must be <owner>/<repo>#<number>, not $1"
+  fi
+  REC_REPO=${BASH_REMATCH[1]}
+  REC_NUM=${BASH_REMATCH[2]}
+}
+
+# record_die <message>: releases the coordinators lock, then exits.
+record_die() {
+  lock_release
+  die "$1"
+}
+
+# record_read_body <kind> <target>: reads the body from stdin into BODY, before any lock. It
+# refuses a terminal, an empty body and one larger than REC_MAX_BYTES bytes. Trailing newlines
+# are dropped, so the post adds exactly one.
+record_read_body() {
+  local raw
+  [ ! -t 0 ] || die "record reads the body from stdin; pipe it in, for example: echo '<body>' | playbook-registry.sh record $1 $2"
+  raw=$(head -c $((REC_MAX_BYTES + 1)); printf x)
+  raw=${raw%x}
+  [ "$(printf '%s' "$raw" | wc -c)" -le "$REC_MAX_BYTES" ] \
+    || die "the body on stdin is larger than $REC_MAX_BYTES bytes; nothing is posted"
+  BODY=$(printf '%s' "$raw")
+  [ -n "$BODY" ] || die "the body on stdin is empty"
+}
+
+# rec_line <required 0|1> <regex> <what>: when the next line of the body matches <regex>, it is
+# consumed and MATCH holds the match. A required line that does not match makes the record
+# invalid, and REC_WHY names it. An optional line that does not match consumes nothing. It reads
+# the caller's L (the lines), NL (their count) and I (the next index).
+rec_line() {
+  local required=$1 re=$2 what=$3
+  if [ "$I" -lt "$NL" ] && [[ ${L[I]} =~ $re ]]; then
+    MATCH=("${BASH_REMATCH[@]}")
+    I=$((I + 1))
+    return 0
+  fi
+  if [ "$required" = 1 ]; then
+    if [ "$I" -ge "$NL" ]; then
+      REC_WHY="the record ends before line $((I + 1)), which must be $what (a truncated record is invalid)"
+    else
+      REC_WHY="line $((I + 1)) must be $what"
+    fi
+  fi
+  return 1
+}
+
+# rec_group <prefix> <regex> <what>: every line that starts with <prefix> must match <regex>, in a
+# run, before any other kind of line. The policy lines come in this fixed order, several of a kind.
+rec_group() {
+  while [ "$I" -lt "$NL" ] && [[ ${L[I]} == "$1"* ]]; do
+    rec_line 1 "$2" "$3" || return 1
+  done
+  return 0
+}
+
+# rec_task: one task line of the four forms in shift-record.md, "Policy and ledger lines".
+rec_task() {
+  rec_line 0 "^task [|] ($REC_TOK) -> pending [|] [^|]+ [|] recreating$" '' && return 0
+  rec_line 0 "^task [|] ($REC_TOK) -> ($REC_TOK) [|] [^|]+ [|] verified sha256:[0-9a-f]{64}$" '' && return 0
+  rec_line 0 "^task [|] ($REC_TOK) -> ($REC_TOK) [|] [^|]+ [|] (recreated|held)$" '' && return 0
+  rec_line 0 "^task [|] ($REC_TOK) [|] [^|]+ [|] ($REC_TOK) [|] planned$" '' && return 0
+  REC_WHY="line $((I + 1)) is not a task line of the shift record"
+  return 1
+}
+
+# record_shift_check <body> <caller> <slice>: sets REC_WHY and returns 1 unless the body is a valid
+# shift record for this caller and this shift's slice. The checks are the reader's, in the order
+# of shift-record.md, "Validation": the header, the field lines, the renewal lines, at most one
+# pending line, then the handoff, the takeover line, the policy lines, the child, PR and task
+# lines, and the optional final line. Any other line makes the record invalid.
+record_shift_check() {
+  local -a L=() MATCH=()
+  local NL=0 I=0 pending=0 child_re pr_re
+  mapfile -t L <<<"$1"
+  NL=${#L[@]}
+  rec_line 1 "^Shift record [|] slice ([^|]+) [|] written ($REC_TS)$" 'the header Shift record | slice <milestone> | written <timestamp>' || return 1
+  [ "${MATCH[1]}" = "$3" ] || { REC_WHY="the milestone on line 1 must be this shift's slice, $3"; return 1; }
+  rec_line 1 "^Shift: ${REC_TOK}$" 'Shift: <shift-id>' || return 1
+  rec_line 1 "^Active coordinator: (${REC_TOK})$" 'Active coordinator: <thread-id>' || return 1
+  [ "${MATCH[1]}" = "$2" ] || { REC_WHY="Active coordinator must be the caller, $2"; return 1; }
+  rec_line 1 "^Side chat: (${REC_TOK}|none)$" 'Side chat: <thread-id, or none>' || return 1
+  rec_line 1 "^Predecessor: (${REC_TOK}|none)$" 'Predecessor: <thread-id, or none>' || return 1
+  rec_line 1 '^Generation: ([1-9][0-9]*)$' 'Generation: <n>' || return 1
+  rec_line 1 "^Generation started: ($REC_TS)$" 'Generation started: <ISO 8601 with offset>' || return 1
+  rec_line 1 "^Baseline: runs ($REC_N|unknown), items ($REC_N|unknown)$" 'Baseline: runs <r|unknown>, items <i|unknown>' || return 1
+  rec_line 0 '^Role lanes: missing [(]legacy[)]$' '' || true
+  rec_line 0 "^Rotation pending: generation [1-9][0-9]* since $REC_TS; triggers .+; state .+$" '' && pending=1
+  rec_line 0 "^Handoff: ${REC_TOK} [|] (soft|fenced) [|] (open|aborting|complete) [|] ${REC_TS}$" '' || true
+  if rec_line 0 "^Takeover complete: (${REC_TOK}) ${REC_TS}$" ''; then
+    [ "${MATCH[1]}" = "$2" ] || { REC_WHY="a Takeover complete line must name the Active coordinator, $2"; return 1; }
+  fi
+  rec_group 'Holds: ' '^Holds: [^|]+ [|] [^|]+ [|] [^|]+ [|] [^|]+ [|] [^|]+$' 'Holds: <scope> | <reason> | <set by> | <date> | <release condition>' || return 1
+  rec_group 'Lanes: ' "^Lanes: [^|]+ / [^|]+ [|] (verified|failed|unverified) [|] ${REC_TS} [|] [^|]+$" 'Lanes: <host> / <lane> | <status> | <ISO 8601 with offset> | <evidence>' || return 1
+  rec_group 'Decisions: ' "^Decisions: ${REC_TOK}/${REC_TOK} [|] [^|]+ [|] [^|]+ [|] [^|]+$" 'Decisions: <shift-id>/<E-id> | <date> | <link> | <summary>' || return 1
+  rec_group 'Cancel: ' "^Cancel: ${REC_TOK} [|] ${REC_N}$" 'Cancel: <handoff-marker> | <cancel_count>' || return 1
+  rec_group 'Asked: ' "^Asked: ${REC_TOK} [|] ${REC_TS}$" 'Asked: <question key> | <ISO 8601 with offset>' || return 1
+  child_re="^child [|] (${REC_TOK}|none) [|] (${REC_TOK}) [|] [^|]+ [|] [^|]+ [|] PR #([1-9][0-9]*|none) [|] (${REC_TOK}) [|] (launching|running|done|unmatched|cancelled|closed|reported)$"
+  pr_re="^pr [|] #([1-9][0-9]*) [|] (${REC_TOK}) [|] (${REC_TOK})$"
+  while [ "$I" -lt "$NL" ]; do
+    case ${L[I]} in
+      'child | '*) rec_line 1 "$child_re" 'a child line' || return 1 ;;
+      'pr | '*) rec_line 1 "$pr_re" 'a pr line' || return 1 ;;
+      'task | '*) rec_task || return 1 ;;
+      *) break ;;
+    esac
+  done
+  if rec_line 0 "^Shift ended: ${REC_TS}$" ''; then
+    [ "$pending" = 0 ] || { REC_WHY="Shift ended is invalid with a Rotation pending line"; return 1; }
+  fi
+  # The end marker is the last line of every record. A record cut short anywhere before it has
+  # no marker, so it is invalid and is never the newest one.
+  rec_line 1 '^End of shift record$' 'the last line, End of shift record' || return 1
+  if [ "$I" -lt "$NL" ]; then
+    REC_WHY="line $((I + 1)) is after End of shift record, which must be the last line"
+    return 1
+  fi
+  return 0
+}
+
+# record_verdict_check <body> <pr>: sets REC_WHY and returns 1 unless the body starts with a valid
+# verdict header for this PR. A review verdict has the five record lines of blind-review section 5,
+# with its Tuple naming this PR. A carry-forward record (publish-pr section 3A) has its six lines.
+# Lines after a review's header are the reviewer's own output and are not checked here.
+record_verdict_check() {
+  local -a L=() MATCH=()
+  local NL=0 I=0 verdict
+  mapfile -t L <<<"$1"
+  NL=${#L[@]}
+  rec_line 1 '^Verdict: (APPROVE|REQUEST_CHANGES|BLOCKED|CARRY_FORWARD)$' 'the Verdict line: APPROVE, REQUEST_CHANGES, BLOCKED or CARRY_FORWARD' || return 1
+  verdict=${MATCH[1]}
+  rec_line 1 '^Tuple: #?([1-9][0-9]*) [0-9a-f]{40}[.][.][0-9a-f]{40}$' 'the Tuple line: <PR> <base_oid>..<head_oid>' || return 1
+  [ "${MATCH[1]}" = "$2" ] || { REC_WHY="the Tuple names PR ${MATCH[1]}, not PR $2"; return 1; }
+  if [ "$verdict" = CARRY_FORWARD ]; then
+    rec_line 1 '^From: [0-9a-f]{40}[.][.][0-9a-f]{40}, APPROVE comment .+$' 'the From line' || return 1
+    rec_line 1 '^Classification: MECHANICAL_CARRY_FORWARD$' 'the Classification line' || return 1
+    rec_line 1 '^Evidence: .+$' 'the Evidence line' || return 1
+    rec_line 1 "^Recorded by: ${REC_TOK}\$" 'the Recorded by line' || return 1
+    [ "$I" -ge "$NL" ] || { REC_WHY="a carry-forward record has exactly six lines"; return 1; }
+    return 0
+  fi
+  rec_line 1 '^Reviewer: [^()]+ / [^()]+ / [^()]+ [(][^()]+[)]$' 'the Reviewer line: <provider> / <model> / <effort> (<route>)' || return 1
+  rec_line 1 '^Severity bar: (HIGH|MED|LOW) [(]source: [^()]+[)]$' 'the Severity bar line' || return 1
+  # A BLOCKED record is the one prescribed when no snapshot can be read (blind-review section 0,
+  # check 1: "snapshot unavailable") or when the coordinator's digest check fails (check 2, the
+  # standard form with the snapshot root). Every other verdict names its snapshot.
+  if [ "$verdict" = BLOCKED ]; then
+    rec_line 1 '^Read scope: (snapshot unavailable|snapshot .+; [.]git reads: none)$' 'the Read scope line: snapshot unavailable, or snapshot <root>; .git reads: none' || return 1
+  else
+    rec_line 1 '^Read scope: snapshot .+; [.]git reads: none$' 'the Read scope line' || return 1
+  fi
+  return 0
+}
+
+# review_registered <owner>/<repo>#<number> <thread-id>: 0 when the review registry holds an entry
+# whose pr names that PR and whose coordinator is the thread. That entry is the authorization: it
+# exists while the review is registered (`review remove` deletes it), and no PR label is read. A
+# review registry that cannot be read refuses.
+review_registered() {
+  local doc
+  [ -e "$reviews" ] || return 1
+  doc=$(cat -- "$reviews" 2>/dev/null) || return 1
+  printf '%s' "$doc" | jq -e -s --arg p "$1" --arg c "$2" \
+    'length == 1 and (.[0] | type) == "object"
+     and ([.[0][] | objects | select(.pr == $p and .coordinator == $c)] | length > 0)' >/dev/null 2>&1
+}
+
+# record_state_recheck <thread-id> <state>: run under the lock, just before the post. It reads the
+# entry again and dies unless its state is still the one the checks used. Every writer of the
+# coordinators file takes this lock, so this only refuses a write that another writer bypassed.
+record_state_recheck() {
+  local now_state
+  now_state=$(registry_entry "$coordinators" "$1" | jq -r '.state // (if .draining == true then "draining" else "active" end)' 2>/dev/null) || now_state=""
+  [ "$now_state" = "$2" ] || record_die "this coordinator changed to ${now_state:-unknown} while the record was checked; nothing is posted"
+}
+
+# record_write <kind> <owner>/<repo>#<number>: posts the caller's record.
+#   shift-comment    a `Shift record |` comment on the shift issue. Allowed while the coordinator is
+#                    active or draining, because a handoff posts its lines while it drains.
+#   verdict-comment  a `Verdict:` comment on a PR that this coordinator registered (review_registered).
+#                    Active only.
+# The coordinator must be pinned (`coordinator pin`), the target must match the pins, the body must
+# be a valid record for this caller and slice, and for a verdict the PR must have a review entry
+# that this coordinator registered. All of it runs under the coordinators lock, with the post. A verdict
+# also takes the reviews lock second (lock order: coordinators, then reviews) and holds it across the
+# entry check and the post, so a concurrent `review remove` waits for the post or is refused. The state
+# is checked again just before the post. Nothing is written to the registry.
+record_write() {
+  local kind=$1 target=$2 tid entry st first pin_repo pin_issue slice
+  tid=$(require_caller)
+  case $kind in
+    shift-comment | verdict-comment) ;;
+    *) die "record kind must be shift-comment or verdict-comment, not $kind" ;;
+  esac
+  record_parse "$target"
+  record_read_body "$kind" "$target"
+  first=${BODY%%$'\n'*}
+  case $kind in
+    shift-comment) [[ $first == "Shift record |"* ]] || die 'a shift-comment body must start with "Shift record |"' ;;
+    verdict-comment) [[ $first == "Verdict:"* ]] || die 'a verdict-comment body must start with "Verdict:"' ;;
+  esac
+  lock_take "$coordinators"
+  entry=$(registry_entry "$coordinators" "$tid") || record_die "this thread is not a registered coordinator; nothing is recorded"
+  st=$(printf '%s' "$entry" | jq -r '.state // (if .draining == true then "draining" else "active" end)')
+  case $kind:$st in
+    shift-comment:active | shift-comment:draining | verdict-comment:active) ;;
+    *) record_die "record $kind is not allowed while this coordinator is $st" ;;
+  esac
+  pin_repo=$(printf '%s' "$entry" | jq -r '.record_repo // ""')
+  pin_issue=$(printf '%s' "$entry" | jq -r '.shift_issue // ""')
+  slice=$(printf '%s' "$entry" | jq -r '.slice // ""')
+  if [ -z "$pin_repo" ] || [ -z "$pin_issue" ] || [ -z "$slice" ]; then
+    record_die "this coordinator has no pinned record target; the operator pins it once with: playbook-registry.sh coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>"
+  fi
+  [ "$pin_repo" = "$REC_REPO" ] || record_die "this shift records only in $pin_repo, not $REC_REPO"
+  if [ "$kind" = shift-comment ] && [ "$pin_issue" != "$REC_NUM" ]; then
+    record_die "this shift's record issue is #$pin_issue, not #$REC_NUM"
+  fi
+  if [ "$kind" = shift-comment ]; then
+    record_shift_check "$BODY" "$tid" "$slice" || record_die "the shift record is invalid: $REC_WHY; nothing is posted"
+    record_state_recheck "$tid" "$st"
+    printf '%s\n' "$BODY" | timeout "$REC_POST_TIMEOUT" gh issue comment "$REC_NUM" --repo "$REC_REPO" --body-file - \
+      || record_die "gh could not post the shift record to #$REC_NUM, or it timed out; it may have posted, so read the issue before you retry"
+  else
+    record_verdict_check "$BODY" "$REC_NUM" || record_die "the verdict is invalid: $REC_WHY; nothing is posted"
+    # The reviews lock is taken second and held across the entry check and the post, so a concurrent
+    # `review remove` (which takes only the reviews lock) waits for the post or is refused. It cannot
+    # delete the entry that authorizes the verdict between the check and the post.
+    lock_take_second "$reviews" || record_die "cannot take the lock $reviews.lock; another live writer holds it; nothing is posted"
+    review_registered "$REC_REPO#$REC_NUM" "$tid" \
+      || record_die "PR #$REC_NUM in $REC_REPO has no review entry that this coordinator registered (review snapshot or review add with --pr); nothing is posted"
+    record_state_recheck "$tid" "$st"
+    printf '%s\n' "$BODY" | timeout "$REC_POST_TIMEOUT" gh pr comment "$REC_NUM" --repo "$REC_REPO" --body-file - \
+      || record_die "gh could not post the verdict to #$REC_NUM, or it timed out; it may have posted, so read the PR before you retry"
+  fi
+  lock_release
+}
+
+# coordinator_pin <thread-id> <slice> <owner>/<repo>#<shift-issue>: the operator's command. It sets
+# the record target of a live coordinator, and it is set once: a pin that names other values is
+# refused. The slice is the entry's own slice, or, for an entry enrolled without one (an older startup), the slice the
+# operator gives here (the startup's `coordinator add` may omit it). Setting it refuses a slice that
+# another active or draining entry owns, the same rule as enrollment. The guard refuses
+# `coordinator pin` for every coordinator, and this command refuses it too when the caller is a
+# registered coordinator, so no thread pins itself or another entry.
+coordinator_pin() {
+  local tid=$1 slice=$2 target=$3 caller
+  [ -n "$tid" ] || die "coordinator pin needs the thread id"
+  [ -n "$slice" ] || die "coordinator pin needs the slice"
+  record_parse "$target"
+  caller=$(thread_id)
+  lock_take "$coordinators"
+  if [ -n "$caller" ] && registry_entry "$coordinators" "$caller" >/dev/null; then
+    record_die "coordinator pin is the operator's command; the registered coordinator $caller may not pin"
+  fi
+  if ! write_registry "$coordinators" "$JQ_STATE"'
+    if has($t) | not then error("coordinator pin: \($t) is not registered")
+    elif (.[$t] | st) == "retired" then error("coordinator pin: \($t) is retired; pins go on a live entry")
+    elif ((.[$t].slice // "") != "") and (.[$t].slice != $s) then
+      error("coordinator pin: the slice of \($t) is \(.[$t].slice), not \($s)")
+    elif ((.[$t].slice // "") == "") and any(to_entries[]; .key != $t
+          and ((.value | st) == "active" or (.value | st) == "draining") and ((.value.slice // "") == $s)) then
+      error("coordinator pin: slice \($s) already has an active or draining owner")
+    elif ((.[$t].record_repo // "") != "" and .[$t].record_repo != $r)
+      or ((.[$t].shift_issue // "") != "" and ((.[$t].shift_issue | tostring) != $n))
+    then error("coordinator pin: \($t) is already pinned to \(.[$t].record_repo // "") #\(.[$t].shift_issue // ""); a pin is set once")
+    else .[$t] += {slice: $s, record_repo: $r, shift_issue: ($n | tonumber)}
+    end
+  ' --arg t "$tid" --arg s "$slice" --arg r "$REC_REPO" --arg n "$REC_NUM"; then
+    record_die "could not pin $tid"
+  fi
+  lock_release
+  printf 'pinned: %s records in %s#%s, slice %s\n' "$tid" "$REC_REPO" "$REC_NUM" "$slice"
+}
+
 # ── Dispatch ───────────────────────────────────────────────────────────
 
 [ $# -ge 1 ] || usage
@@ -1357,6 +1718,10 @@ case $1 in
       retire)
         need $# 3 999
         coordinator_retire "$3" "${@:4}"
+        ;;
+      pin)
+        need $# 5 5
+        coordinator_pin "$3" "$4" "$5"
         ;;
       *) usage ;;
     esac
@@ -1419,8 +1784,8 @@ case $1 in
     need $# 2 999
     case $2 in
       add)
-        need $# 4 4
-        review_add "$3" "$4"
+        need $# 4 6
+        review_add "${@:3}"
         ;;
       snapshot)
         shift 2
@@ -1434,6 +1799,10 @@ case $1 in
         ;;
       *) usage ;;
     esac
+    ;;
+  record)
+    need $# 3 3
+    record_write "$2" "$3"
     ;;
   show)
     need $# 2 2

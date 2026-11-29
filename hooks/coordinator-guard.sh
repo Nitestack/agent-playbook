@@ -36,6 +36,9 @@
 #     --branch form),
 #     coordinator add, coordinator retire of its own thread, and coordinator remove of any
 #     other entry that is not retired,
+#     record shift-comment and record verdict-comment with a <owner>/<repo>#<number> target
+#     (see record_allowed; the body comes on stdin, and the registry validates and posts it;
+#     `coordinator pin` is never allowed to a coordinator: the operator pins the record target),
 #   - send a child a message with `t3_thread_send` in mode queue or auto; mode steer or
 #     restart is refused (a child's task changes by cancel and a new launch).
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
@@ -43,8 +46,9 @@
 #   may be launched only with the entry's "handoff_marker" in the call input, the
 #   bound "candidate" may be messaged, a one-shot schedule may carry the marker,
 #   publish-broker may only run `status`, and the registry accepts bind-candidate,
-#   abort, status, show and review remove. Worker and snapshot registrations are
-#   frozen, because a registration removed while its child runs unguards it.
+#   abort, status, show, review remove and `record shift-comment` (the handoff lines
+#   of the shift record). Worker and snapshot registrations are frozen, because a
+#   registration removed while its child runs unguards it.
 # candidate: dispatch-disabled. No Agent/Task, delegate, subagent, launch, send,
 #   scheduled run, queue or publish-broker. The registry accepts takeover, status,
 #   show, and its own `coordinator add` (a no-op). Read tools and read-only shell remain.
@@ -102,12 +106,55 @@ entry_state() {
   jq -r '.state // (if .draining == true then "draining" else "active" end)' <<<"$1"
 }
 
+# record_allowed: W is `playbook-registry.sh record <kind> <owner>/<repo>#<number>`, with nothing
+# after the target. The body comes on stdin, which the registry reads, checks and posts with gh.
+# The target must have exactly the registry's shape, so no shell expansion can change it after this
+# check (a `$`, glob or space fails the pattern). The entry must carry all three pins the operator
+# sets with `coordinator pin`: a repo, a shift issue and a slice. Without them every record is
+# refused, so a coordinator never binds its own target. The target must agree with the pins: the
+# pinned repo, and for shift-comment the pinned issue. Sets REASON and returns 1 on refusal. The
+# registry validates the body, the PR's review entry and the entry's state again, under its lock.
+record_allowed() {
+  local kind=${W[2]:-} target=${W[3]:-} pin_repo pin_issue pin_slice repo num
+  local re='^([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]*)$'
+  if [ "${#W[@]}" -ne 4 ]; then
+    REASON="record takes exactly: record <kind> <owner>/<repo>#<number>, with the body on stdin"
+    return 1
+  fi
+  if ! [[ $target =~ $re ]]; then
+    REASON="record target must be <owner>/<repo>#<number>: $target"
+    return 1
+  fi
+  repo=${BASH_REMATCH[1]}
+  num=${BASH_REMATCH[2]}
+  pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
+  pin_issue=$(jq -r '.shift_issue // ""' <<<"$entry")
+  pin_slice=$(jq -r '.slice // ""' <<<"$entry")
+  if [ -z "$pin_repo" ] || [ -z "$pin_issue" ] || [ -z "$pin_slice" ]; then
+    REASON="this shift has no pinned record target; the operator pins it with playbook-registry.sh coordinator pin"
+    return 1
+  fi
+  if [ "$pin_repo" != "$repo" ]; then
+    REASON="this shift records only in $pin_repo, not $repo"
+    return 1
+  fi
+  if [ "$kind" = shift-comment ] && [ "$pin_issue" != "$num" ]; then
+    REASON="this shift's record issue is #$pin_issue, not #$num"
+    return 1
+  fi
+  return 0
+}
+
 # registry_allowed: W is a playbook-registry command. What it may do depends on
 # STATE. Nothing a coordinator can do may remove its own entry (that would lift
 # its guard) or a retired entry (the operator's call). Sets REASON on refusal.
 registry_allowed() {
   local cmd=${W[1]:-} arg=${W[2]:-} other other_entry
   case $STATE:$cmd:$arg in
+    active:record:shift-comment | active:record:verdict-comment | draining:record:shift-comment)
+      record_allowed
+      return
+      ;;
     active:renew:* | active:drain:* | active:status:* | active:show:*) return 0 ;;
     active:review:add | active:review:snapshot | active:review:remove) return 0 ;;
     active:worker:add | active:worker:remove | active:coordinator:add) return 0 ;;
