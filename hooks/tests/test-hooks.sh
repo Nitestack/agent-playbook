@@ -1624,6 +1624,25 @@ check "no-force: the refused forms leave the registration in place" jq -e --arg 
 check "no-force: the worktree is removed by the plain form afterwards" \
   wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt"
 
+# The safe-cleanup preflight exempts only the registered snapshot. A clean review worktree holds
+# only .playbook-review/, so the documented pathspec prints nothing and --no-force removes it.
+# One extra untracked file makes the pathspec print it, and git then refuses the removal.
+pf_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || pf_out=""
+pf_wt=$(sed -n 1p <<<"$pf_out")
+check "preflight: a review worktree is built with its snapshot" test -n "$pf_wt" -a -d "$pf_wt/.playbook-review/tree"
+check "preflight: a snapshot-only worktree passes the documented check" \
+  test -z "$(git -C "$pf_wt" status --porcelain -- . ':(exclude).playbook-review')"
+echo extra >"$pf_wt/extra.txt"
+check "preflight: an extra untracked file is reported by the documented check" \
+  test -n "$(git -C "$pf_wt" status --porcelain -- . ':(exclude).playbook-review')"
+refuses "preflight: --no-force refuses a worktree with an extra untracked file" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$pf_wt" --no-force
+check "preflight: the extra-file worktree survives the refusal" test -f "$pf_wt/extra.txt"
+rm -f -- "$pf_wt/extra.txt"
+check "preflight: --no-force removes the snapshot-only worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$pf_wt" --no-force
+check "preflight: the snapshot-only worktree directory is gone" test ! -e "$pf_wt"
+
 # ── Branch keys: a child T3 Code launches on a branch is bound by that branch ──
 # T3 Code creates the child's worktree at launch on the named branch, so the registry
 # keys "branch:<name>" and the guards match the branch of the session directory. A
@@ -2315,6 +2334,11 @@ check "safe-cleanup: every review remove --path it documents passes --no-force" 
   bash -c "! grep -o -- 'review remove --path[^\`]*' '$safe_skill' | grep -v -- '--no-force' | grep -q ."
 check "safe-cleanup: the skill documents the non-forcing worktree teardown" \
   grep -q -F -- 'review remove --path <worktree root> --no-force' "$safe_skill"
+# The preflight exempts only the registry-owned snapshot, and verifies it against the registry first.
+check "safe-cleanup: the preflight excludes only the .playbook-review snapshot path" \
+  grep -q -F -- "':(exclude).playbook-review'" "$safe_skill"
+check "safe-cleanup: the snapshot exemption is verified against the registry's snapshot_root" \
+  bash -c "grep -q -F -- 'show review' '$safe_skill' && grep -q -F -- 'snapshot_root' '$safe_skill'"
 # Tip binding: ticket-owned items match the lease SHA; items without a lease recheck the tip recorded at inventory.
 check "safe-cleanup: a ticket-owned item must match its recorded lease SHA" \
   grep -q -F -- 'The tip must equal that recorded SHA' "$safe_skill"
