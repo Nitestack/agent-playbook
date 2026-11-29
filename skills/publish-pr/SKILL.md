@@ -13,7 +13,7 @@ Require these as full 40-character lowercase OIDs and names: `pr`, `expected_bas
 **Forge host.** `host` is the host part of the PR's URL, `https://<host>/<owner>/<repo>/pull/<pr>`, taken from the URL the publish was launched with. Never take it from the default gh host, which can be a different forge. Every `gh` call in this skill acts on `<host>/<owner>/<repo>`: each `gh pr` call runs with `GH_HOST=<host>` set and names `-R <owner>/<repo>`, and each `gh api` call adds `--hostname <host>`. The host and the `<owner>/<repo>` come from the same URL, so the merge, the comments and the API reads all reach one forge. A publish always has a PR, so its source is that PR URL. The bootstrap reads in `references/pr-merge-path.md` section 1 run before any PR exists, so there `<host>` and `<owner>/<repo>` come from the target repository URL `https://<host>/<owner>/<repo>` instead, as that file's header says.
 
 ## 2. Who Publishes
-Only the publisher runs this skill. At Tier 1 that is the operator, or a dedicated publish run. Workers never merge. If the project provides an audited publish script, call it with the validated tuple and never bypass it. Never merge by hand in the forge UI.
+Only the publisher runs this skill. At Tier 1 that is the coordinator for a direct `APPROVE` on the exact head, under the one landing form the coordinator guard allows (`orchestrate` skill, section 4), and the operator for any other publish, such as a carry-forward, or a dedicated publish run. Workers never merge. If the project provides an audited publish script, call it with the validated tuple and never bypass it. Never merge by hand in the forge UI.
 
 ## 3. Pre-Publish Invariants (Fail Closed)
 Stop at the first failed check:

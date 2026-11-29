@@ -6219,6 +6219,25 @@ expect_deny "land e2e: the guard refuses another head of the same PR" "$COORD" \
   "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --match-head-commit $oid_a")" \
   PLAYBOOK_COORDINATOR_REGISTRY="$recreg" T3CODE_THREAD_ID=rec-pinned
 
+# The caps and landing text: no fixed count of implementers, reviewers or seats is left, and the
+# landing form is written where the coordinator reads it.
+check "caps: no fixed count of implementers, reviewers, seats or workers is left in skills/ or the template" \
+  bash -c '! grep -rEq -- "$1" "$2"' _ \
+  '(<n>|[0-9]+)( to [0-9]+)? (concurrent|parallel) (implementers|reviewers|workers|seats|children|jobs|fixers)|at most [0-9]+ (concurrent|parallel|implementers|reviewers|seats|children)|per-host caps|Strong worker host|Secondary worker host|Default Host Caps' \
+  "$here/../../skills"
+check "caps: orchestrate section 7 admits launches by measured load and quota" \
+  grep -q -F -- 'Host admission, by measured load.' "$skill"
+check "caps: the orchestration template names host admission instead of a count" \
+  grep -q -F -- 'no fixed count of implementers, reviewers or council seats' "$cd_orch"
+check "land: orchestrate section 4 names the one landing form with the head SHA" \
+  grep -q -F -- 'gh pr merge <n> -R <host>/<owner>/<repo> --<method> --match-head-commit <head_oid>' "$skill"
+check "land: the old operator-lands default is gone from orchestrate section 4" \
+  lacks 'Tier 1 landing defaults to the operator' "$skill"
+check "land: a carry-forward goes to the operator, never to the coordinator's landing" \
+  grep -q -F -- 'a carry-forward goes to the operator through `publish-pr`' "$skill"
+check "land: the guard documents the landing form it allows" \
+  grep -q -F -- 'merge_allowed' "$here/../coordinator-guard.sh"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

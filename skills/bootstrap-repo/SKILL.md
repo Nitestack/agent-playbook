@@ -46,7 +46,7 @@ Read the Tier 2 sections of `references/orchestration.template.md` only.
 
 1. **Brokered publishing:** workers hold no push credentials. One publisher identity, serialized by one lock, performs every push.
 2. **Owner gate for policy paths:** changes to CI, build, lint, ignore, lockfile, toolchain or agent-instruction files need the owner's signed approval on the exact head.
-3. **Host admission:** per-host caps on concurrent heavy jobs, with pause and resume thresholds on memory, pressure and free disk.
+3. **Host admission:** no fixed count of concurrent jobs. Each host admits a launch by measured load (memory, pressure, free disk), with pause and resume thresholds, and by quota.
 
 ## Repo-scoped stack skills
 

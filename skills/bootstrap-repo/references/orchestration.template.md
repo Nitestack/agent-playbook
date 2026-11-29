@@ -12,7 +12,7 @@
 | Reviewer | Reviews one exact `(PR, base, head)` tuple from a read-only snapshot | Write anything |
 | Fixer | Applies review findings and rebases a PR on its ticket's host | Start new tickets |
 
-- **Caps:** `<host>`: `<n>` concurrent implementers. Coordinator host: no heavy builds.
+- **Host admission:** no fixed count of implementers, reviewers or council seats. Each host admits a launch by its measured load (memory use, pressure, free disk, with pause and resume thresholds) and by quota (`orchestrate` skill, section 7). Coordinator host: no heavy builds.
 - **Hotspot files** (module roots, manifests, lockfiles, registration files) are expected conflict points. They never block dispatch.
 - **Rotation:** one orchestrator per shift. Rotate on `age >= 6h`, `runs >= 60` or `items >= 600` since the generation's baseline, or milestone completion.
 - **Wakeup:** on each wakeup, verify completions by exact SHA, advance PRs, refill free slots, and stop. Never wait in a loop.
@@ -28,7 +28,7 @@
 - **Owner decisions:** one side chat per shift, with questions keyed `E-<shift>-<n>` in the shift's namespace, where `<shift>` is the shift id. Legacy bare `E<n>` ids stay valid. Its rules are in the `orchestrate` skill, `references/decisions-chat.md`.
 - **Decision ledger:** `<decision-ledger>`, one project-wide issue, created once per project. Its trusted `E-ledger |` comments list the ids of every shift namespace. Each shift's owner decisions side chat writes only the lines of its own namespace (`orchestrate` skill, `references/owner-decisions.md`, section 4).
 - **Wakeup and heartbeat owner:** `<orchestrator role>` schedules a thread-bound 20-minute heartbeat while open PRs or active children exist, and runs the rotation pass in the `orchestrate` skill's `references/rotation.md` on each run.
-- **Tier 1 landing and cleanup owner:** `operator` by default. Name a dedicated publisher only once it is configured with a durable intent record: `<publisher or none>`. Cleanup (`safe-cleanup`) runs on that owner, never on a guarded coordinator.
+- **Tier 1 landing owner:** the coordinator lands its own direct `APPROVE` on the exact head, with the one `gh pr merge --match-head-commit` form the coordinator guard allows (`orchestrate` skill, section 4). Any other publish, such as a carry-forward, is the `operator`'s. Name a dedicated publisher only once it is configured with a durable intent record: `<publisher or none>`. Cleanup (`safe-cleanup`) runs on that owner, never on a guarded coordinator.
 - **Docs-only paths:** `<none declared>` by default. With none declared, automatic carry-forward is disabled and every base delta gets a delta or full re-review. List the globs to enable it: `<docs/** ...>`.
 - **Gate-defining paths:** `<CI, build, lint, ignore, lockfile, toolchain, agent-instruction, policy and migration paths>`.
 
