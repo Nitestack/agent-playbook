@@ -31,6 +31,12 @@ out=$tmp/outside
 mkdir -p "$home" "$out"
 echo secret >"$out/secret.txt"
 
+# Glob fixtures: two harmless files, so an unquoted *.txt expands to two operands in this directory.
+glob=$tmp/glob
+mkdir -p "$glob"
+echo one >"$glob/a.txt"
+echo two >"$glob/b.txt"
+
 # Coordinator registry: one live, one draining with a handoff marker.
 cat >"$tmp/coordinators.json" <<'JSON'
 {
@@ -2252,6 +2258,209 @@ check "f6: a second unsliced active coordinator also enrolls (several unsliced o
 check "f6: both are active, with no slice" \
   jq -e '.["U-1"].state == "active" and .["U-2"].state == "active" and (.["U-2"] | has("slice") | not)' "$r2u"
 
-# ── Summary ────────────────────────────────────────────────────────────
+# ── Guard friction F1: read-only text tools for a coordinator, with their write options refused ──
+for c in 'grep -n -i -B2 TODO src/lib.rs' 'grep -rn "fn main" src' 'grep -c x a.txt | sort | uniq -c' \
+  'grep foo a.txt 2>/dev/null' 'date +%F' 'date -d "2 days ago" +%F' 'date -u' 'sort -u a.txt' \
+  'sort -k2,2 -rn a.txt' 'sort -t, -k1 a.csv' 'uniq -c a.txt' 'uniq -f 1 a.txt' 'uniq a.txt' \
+  'diff a.txt b.txt' 'diff -u a.txt b.txt' 'echo abc | tr a-z A-Z' 'test -f a.txt' '[ -d src ]' \
+  'sed -n 12p file.md' "sed -n '5,40p' file.md" "sed -n '\$p' file.md" 'diff a b | grep -c x' \
+  'grep -n x a.txt | head -3' \
+  "echo hello | sed -n '1p' -" 'sort -u -' 'uniq -c -' 'diff - b.txt' 'diff a.txt -' 'grep x -'; do
+  expect_allow "coord: read-only text tool allowed: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in 'sed -i s/a/b/ f.txt' "sed -i 's/a/b/' f.txt" "sed --in-place 's/a/b/' f.txt" \
+  "sed -n '1p;w out.txt' f.txt" "sed -n 's/a/b/w out.txt' f.txt" "sed -n '1e date' f.txt" \
+  "sed 's/a/b/' f.txt" "sed -n '1,3p' f.txt -i" "sed -n 1p -i f.txt" "sed -n '1p' > out.txt" \
+  'sort -o out.txt in.txt' 'sort --output=out.txt in.txt' 'sort -ro out in' \
+  'sort --compress-program=sh in' 'sort -T /tmp in' 'uniq a.txt out.txt' 'uniq -c a b' \
+  'diff -l a b' 'diff --paginate a b' 'date -s 2020-01-01' 'date --set=2020-01-01' \
+  'grep -n -i TODO a.txt > out.txt' 'grep x a.txt >> out.txt' 'tr a b < f' 'tee out.txt' \
+  'echo x | tee out.txt' 'sed -n 1p f.txt > out.txt' \
+  "sed -n '1p' -i f" "sed -n -i '1p' f" "sed -n '1p' - -i f" "sed -n '1p' -- f"; do
+  expect_deny "coord: write option refused: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny_with "coord: sed -i names the sed rule in its reason" "sed is allowed only as" \
+  "$COORD" "$(bash_call "sed -i s/a/b/ f.txt")" "${COORD_ENV[@]}"
+expect_deny_with "coord: a redirection to a file is refused by the parser" "output redirection" \
+  "$COORD" "$(bash_call 'grep -n -i TODO a.txt > out.txt')" "${COORD_ENV[@]}"
+
+# ── Coordinator allowlists: exact option names only, for sort, uniq, diff, date and sed ──
+# GNU getopt accepts unambiguous abbreviations of long options, so an abbreviated write option
+# (--out=, --outp, --temp-d, --compress-p, --pag) must be refused like its full name.
+for c in 'uniq' 'uniq -c a.txt' 'uniq -- a.txt' 'uniq -' 'uniq -f 1 -c a.txt' \
+  'uniq --count --ignore-case a.txt' 'uniq -cdi a.txt' \
+  'sort -nr a.txt' 'sort -k 2,2 -t , a.csv' 'sort --numeric-sort --reverse a.txt' \
+  'sort --key=2,2 --field-separator=, a.csv' 'sort -s -V a.txt' 'sort -- -odd-name' \
+  'diff -U 3 a.txt b.txt' 'diff -U3 a.txt b.txt' 'diff -C2 a b' 'diff --unified=5 a b' \
+  'diff --unified a b' 'diff --color=always a b' 'diff --brief a b' 'diff -r src1 src2' \
+  'diff -w -B a b' 'diff -y a b' \
+  'date -Iseconds' 'date -I +%F' 'date --iso-8601=seconds' 'date --rfc-3339=seconds' \
+  'date --rfc-3339 seconds' 'date -uR' 'date --utc --date="2 days ago" +%F' \
+  'date -d "next monday" +%F' 'date -d 112912002026 +%F'; do
+  expect_allow "coord: allowlisted read-only use: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in 'uniq - out.txt' 'uniq in out' 'uniq --unknown' 'uniq --cou a.txt' 'uniq -f' 'uniq -cx a.txt' \
+  'uniq a b c' 'uniq -c - out' \
+  'sort --out=x in' 'sort --outp=x in' 'sort --output x in' 'sort --output=x in' \
+  'sort --temp-d=/tmp in' 'sort --temporary-directory=/tmp in' 'sort --compress-p=sh in' \
+  'sort --compress-program=sh in' 'sort --files0-f=x' 'sort --files0-from=x' \
+  'sort --random-s=x in' 'sort --random-source=x in' 'sort -no out in' 'sort -nro in' \
+  'sort -ro in.txt' 'sort -n -o out in' 'sort -oT in' 'sort -S 1G in' \
+  'diff --pag a b' 'diff --pa a b' 'diff -ul a b' 'diff -ql a b' 'diff --color=always --pag a b' \
+  'date 112912002026' 'date +%F 112912002026' 'date -I 112912002026' 'date --iso-8601 112912002026' \
+  'date --se=x' 'date --set x' 'date -f file' 'date --file=file' 'date -r file' 'date --reference=file' \
+  'date -us' 'date --da=2 +%F' 'date -' 'date --utc=x' \
+  "sed -ni 1p f.txt" "sed --expression=1p f.txt"; do
+  expect_deny "coord: allowlist refuses: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny_with "coord: a date operand that sets the clock names the rule" "would set the clock" \
+  "$COORD" "$(bash_call 'date 112912002026')" "${COORD_ENV[@]}"
+expect_deny_with "coord: a second uniq operand names the output file rule" "takes one input" \
+  "$COORD" "$(bash_call 'uniq - out.txt')" "${COORD_ENV[@]}"
+
+# ── Guard friction F5: an active coordinator may not steer or restart a child ──
+for mode in steer restart; do
+  expect_deny_with "coord: active coordinator: send with mode $mode is denied" "may not $mode a child" \
+    "$COORD" "$(tool_call mcp__t3-code__t3_thread_send "{\"threadId\":\"child-1\",\"mode\":\"$mode\",\"message\":\"x\"}")" \
+    "${COORD_ENV[@]}"
+done
+for mode in queue auto; do
+  expect_allow "coord: active coordinator: send with mode $mode is allowed" "$COORD" \
+    "$(tool_call mcp__t3-code__t3_thread_send "{\"threadId\":\"child-1\",\"mode\":\"$mode\",\"message\":\"x\"}")" \
+    "${COORD_ENV[@]}"
+done
+expect_allow "coord: active coordinator: send without a mode is allowed (queue by default)" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"child-1","message":"x"}')" "${COORD_ENV[@]}"
+expect_deny "coord: active coordinator: steer on the attachments send is denied too" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send_attachments '{"threadId":"child-1","mode":"steer"}')" "${COORD_ENV[@]}"
+
+# ── Guard friction F8: GIT_CONFIG* by env is denied; commit identity goes by GIT_AUTHOR_* ──
+expect_deny "f8: env GIT_CONFIG_GLOBAL=... then git is denied" "$WORKER" \
+  "$(bash_call "env GIT_CONFIG_GLOBAL=$out/gitconfig git -C $wt status")" "${WORKER_ENV[@]}"
+expect_deny "f8: a GIT_CONFIG_GLOBAL prefix on git commit is denied" "$WORKER" \
+  "$(bash_call "GIT_CONFIG_GLOBAL=$out/gitconfig git -C $wt commit --allow-empty -m m")" "${WORKER_ENV[@]}"
+# Current behavior, pinned: `git -c user.name=... commit` is refused (-c cannot be analyzed),
+# and the reason names the environment route.
+expect_deny_with "f8: git -c user.name/-c user.email commit is refused; the reason names GIT_AUTHOR_NAME" \
+  "GIT_AUTHOR_NAME" "$WORKER" \
+  "$(bash_call "git -c user.name=x -c user.email=y -C $wt commit --allow-empty -m m")" "${WORKER_ENV[@]}"
+expect_allow "f8: the sanctioned route: GIT_AUTHOR_*/GIT_COMMITTER_* in the environment, then git commit" "$WORKER" \
+  "$(bash_call "GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=y GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=y git -C $wt commit --allow-empty -m m")" \
+  "${WORKER_ENV[@]}"
+
+# ── Guard friction F7: a relaunch on the same branch after worker remove --branch ──
+# The first child binds its worktree on a branch with a thread id, so the thread is pinned.
+# The orchestrator then runs worker remove --branch, removes that worktree and adds a fresh
+# one on the same branch. The second registration must bind, under a new thread id, too.
+rl=$tmp/relaunch
+rlreg=$rl/workers.json
+rlrepo=$rl/repo
+mkdir -p "$rl"
+echo '{}' >"$rlreg"
+git init -q -b main "$rlrepo"
+git -C "$rlrepo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+
+# rl_run <args...>: playbook-registry.sh with the relaunch registries.
+rl_run() {
+  (cd "$tmp" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_WORKER_REGISTRY="$rlreg" \
+    PLAYBOOK_REVIEW_REGISTRY="$rl/reviews.json" PLAYBOOK_COORDINATOR_REGISTRY="$tmp/coordinators.json" \
+    PLAYBOOK_WORKTREES_ROOT="$rl/worktrees" bash "$hooks/playbook-registry.sh" "$@")
+}
+
+check "f7: worker add --branch registers feature/rl for the first child" rl_run worker add --branch feature/rl
+git -C "$rlrepo" worktree add -q -b feature/rl "$rl/wt-a" main
+GUARD_DIR=$rl/wt-a expect_allow "f7: the first child binds its worktree and pins its thread" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$rl/wt-a/a.rs\"}")" PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl1
+check "f7: the thread is pinned to the first worktree" jq -e --arg t child-rl1 'has($t)' "$rlreg"
+check "f7: worker remove --branch feature/rl unregisters the branch" rl_run worker remove --branch feature/rl
+check "f7: no key of the removed branch remains, pins included" jq -e 'keys == []' "$rlreg"
+git -C "$rlrepo" worktree remove --force "$rl/wt-a"
+git -C "$rlrepo" worktree add -q "$rl/wt-b" feature/rl
+check "f7: worker add --branch registers the same branch again" rl_run worker add --branch feature/rl
+GUARD_DIR=$rl/wt-b expect_allow "f7: a fresh worktree on the same branch binds under a new thread" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$rl/wt-b/a.rs\"}")" PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl2
+GUARD_DIR=$rl/wt-b expect_deny "f7: the fresh worktree stays guarded after binding" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl2
+# Intentional refusal, kept: while wt-b still holds the branch binding, a second worktree on
+# the same branch is denied, and the reason tells the agent how to proceed.
+git -C "$rlrepo" worktree add -q -f "$rl/wt-c" feature/rl
+GUARD_DIR=$rl/wt-c expect_deny_with "f7: a second worktree while the branch is still bound is refused, and the reason names the way out" \
+  "use a new branch name" "$WORKER" "$(tool_call Edit "{\"file_path\":\"$rl/wt-c/a.rs\"}")" \
+  PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl3
+
+# ── Unquoted expansion in the screened text tools ──────────────────────
+# The shell expands an unquoted glob, brace, ~ or $ before the program runs, so the argv can
+# differ from the words the guard read. The screened tools refuse such an argument. Quoted and
+# backslash-escaped characters are literal and stay allowed.
+check "expansion fixture: unquoted *.txt expands to two operands in the fixture directory" \
+  bash -c 'cd "$1" && set -- *.txt && [ "$#" -eq 2 ]' _ "$glob"
+EXP_REASON="unquoted expansion; quote the argument or list files explicitly"
+for c in 'uniq *.txt' 'uniq -c a.txt b*' 'sort *.txt' 'sort $X' 'sort "$X"' 'sort $OPT a.txt' \
+  'diff {a.txt,b.txt}' 'diff a.txt {b,c}.txt' 'date -d ~ +%F' 'date -d ~/x +%F' \
+  'test -f *' '[ -d src* ]' 'grep -n [ab].txt' 'sed -n 1p *.txt' 'sed -n 1p f?.txt' 'tr a-z A-Z $X'; do
+  GUARD_DIR=$glob expect_deny_with "coord: unquoted expansion is refused: $c" "$EXP_REASON" \
+    "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in "uniq '*.txt'" 'uniq "*.txt"' 'uniq \*.txt' "sort 'a{b,c}'" "date -d '~' +%F" \
+  "test -f 'a*'" "[ -d '\$HOME' ]" "echo abc | tr '[:lower:]' '[:upper:]'" 'sort "a b" a.txt' \
+  "sed -n '1,3p' 'a*.txt'" 'uniq -c "a.txt"' '[ -f a.txt ]'; do
+  GUARD_DIR=$glob expect_allow "coord: quoted or escaped literal is allowed: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+# A $ that starts no expansion is literal, and so is an ANSI-C $'…' string: the shell passes its
+# decoded text as one quoted word, so the decoded argument is what the option checks see.
+for c in "sort \$'literal*'" "grep \$'it\\'s' file" 'grep "$" input.txt' \
+  "grep 'a\$' f" 'grep "a$" f' 'grep a\$ f' "grep \$'\\x41' f" 'grep "$" -' 'grep "$ " f'; do
+  GUARD_DIR=$glob expect_allow "coord: a literal \$ or ANSI-C string is allowed: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+# A line continuation that is not inside a word separates arguments, as the shell reads it.
+GUARD_DIR=$glob expect_allow "coord: a continuation between arguments is allowed" "$COORD" \
+  "$(bash_call "$(printf 'grep a \\\n f')")" "${COORD_ENV[@]}"
+# A decoded argument is screened as the words the shell passes, not as the source spelling.
+for c in "sort \$'-o' x" "sort \$'\\x2do' x" "sort \$'\\055o' x"; do
+  GUARD_DIR=$glob expect_deny_with "coord: an ANSI-C string that decodes to a refused option is denied by the option rule: $c" \
+    "is not on the read-only allowlist" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in 'grep "$1" f' 'grep $1 f' 'grep "${X}" f' 'grep "$X" f' 'grep "a$X" f' 'grep "$@" f' \
+  'grep "$(id)" f' 'grep $"$X" f'; do
+  GUARD_DIR=$glob expect_deny "coord: a \$ that starts an expansion is refused: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+# A line continuation (backslash-newline) is removed by the shell before it reads an expansion, so
+# `$\<newline>HOME` expands while the parser reads a literal $. The word is refused, unquoted and
+# inside double quotes; the reason tells the agent to put the argument on one line.
+CONT_REASON="line continuation inside an argument; put the argument on one line"
+for c in $'grep $\\\nHOME f' $'grep "$\\\nHOME" f' $'grep $\\\n"HOME" f' $'sort $\\\n\'-o\' x' \
+  $'grep a\\\nb f' $'grep "a\\\nb" f'; do
+  label=${c//$'\n'/<nl>}
+  GUARD_DIR=$glob expect_deny_with "coord: a line continuation inside an argument is refused: $label" \
+    "$CONT_REASON" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+# A $"…" locale string is translated by the shell, so the text it runs can differ from the text the
+# guard read. It is refused with its own reason, and an option hidden in it is refused too.
+for c in 'grep $"a*" f' 'grep $"HOME" f' 'sort $"-o" x' 'grep a$"b" f' 'uniq $"-c" a.txt'; do
+  GUARD_DIR=$glob expect_deny_with "coord: a locale string \$\"…\" is refused: $c" "locale string" \
+    "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny_with "coord: a locale string names the plain-quotes fix in its reason" \
+  "use plain quotes" "$COORD" "$(bash_call 'grep $"a" f')" "${COORD_ENV[@]}"
+expect_deny_with "coord: an ANSI-C \\u escape is not modelled and is refused with a reason" \
+  "unsupported ANSI-C escape" "$COORD" "$(bash_call "grep \$'\\u0041' f")" "${COORD_ENV[@]}"
+expect_deny_with "coord: an ANSI-C escape that decodes to NUL is refused with a reason" \
+  "NUL" "$COORD" "$(bash_call "grep \$'a\\x00b' f")" "${COORD_ENV[@]}"
+expect_deny_with "coord: an ANSI-C escape that decodes to a US or RS byte is refused" \
+  "control byte" "$COORD" "$(bash_call "grep \$'a\\x1fb' f")" "${COORD_ENV[@]}"
+expect_deny "coord: a backtick in a screened tool is refused by the parser" "$COORD" \
+  "$(bash_call 'sort `echo a`')" "${COORD_ENV[@]}"
+expect_deny "coord: process substitution in a screened tool is refused by the parser" "$COORD" \
+  "$(bash_call 'diff <(echo a) b')" "${COORD_ENV[@]}"
+# A control byte would split a word differently in the guard than in the shell.
+expect_deny_with "coord: a US (0x1f) byte in the command is refused; the reason names the bytes" \
+  "control bytes" "$COORD" "$(bash_call "$(printf 'sort x\x1f-o\x1fout in')")" "${COORD_ENV[@]}"
+expect_deny_with "coord: an RS (0x1e) byte in the command is refused" \
+  "control bytes" "$COORD" "$(bash_call "$(printf 'uniq a\x1eb')")" "${COORD_ENV[@]}"
+
+# ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

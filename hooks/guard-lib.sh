@@ -373,7 +373,7 @@ find_session_entry() {
         return 0
       fi
       if [ "$rec" = 3 ]; then
-        SESSION_DENY="branch $branch is already bound to another worktree, or $top is held by another registry entry; this worktree cannot take the branch. Finish the bound session, then unregister the branch with playbook-registry.sh (worker or review remove --branch $branch)"
+        SESSION_DENY="branch $branch is already bound to another worktree, or $top is held by another registry entry; this worktree cannot take the branch. If the bound session is finished, unregister the branch with playbook-registry.sh (worker or review remove --branch $branch) and register it again. Otherwise use a new branch name for this worktree"
       else
         SESSION_DENY="could not record the worktree $top for branch $branch: the registry is locked or cannot be written"
       fi
@@ -459,23 +459,117 @@ protected_branch() {
 # backticks, <( )), input redirection and here-documents, and every output
 # redirection except `2>&1`-style duplication and `>/dev/null`.
 #
-# Result: CMDS holds one element per simple command, words joined by US.
-# split_cmd <element> fills the array W with its words.
+# Result: CMDS holds one element per simple command: its words joined by US, then RS, then one
+# flag digit per word (a bit set, see WX below). split_cmd <element> fills the array W with its
+# words and WX with their flags. Neither US nor RS may appear in the command text (refused), so
+# the separators are exact.
+#
+# WX matters for the screened text tools. A word's flag is a bit set:
+#   1: a character the shell would expand is unquoted: glob characters * ? [, brace {, tilde ~,
+#      and a $ that starts an expansion (see _dollar_expands; the double-quoted $ too).
+#      Backslash-escaped and quoted characters are literal and not flagged. The shell passes such
+#      a word to the program as the words it expands to, so the argv can differ from W:
+#      `uniq *.txt` can become two operands, `sort $X` can become an option.
+#   2: a line continuation (backslash-newline) inside the word. The shell removes it before it
+#      recognises an expansion, so `$\<newline>HOME` expands although the parser reads a literal $.
+#   4: a $"…" locale string. The shell translates it, so its text can differ from the text read.
+# Backticks and process substitution are refused by the parser itself.
+#
+# ANSI-C $'…' is decoded by the parser (see _ansi_escape), so its text is literal and the option
+# checks see the decoded argument.
 
 US=$'\x1f'
+RS=$'\x1e'
 CMDS=()
 W=()
+WX=()
 PARSE_ERR=""
+
+# _dollar_expands <next>: true when a $ followed by <next> starts an expansion: a parameter name,
+# a digit, {, [ (arithmetic) or a special parameter. Any other next character (a quote, a space,
+# the end of the word) leaves the $ literal. The caller refuses $( before asking.
+_dollar_expands() {
+  case $1 in
+    [A-Za-z_0-9] | '{' | '[' | '@' | '*' | '#' | '?' | '-' | '$' | '!') return 0 ;;
+  esac
+  return 1
+}
+
+# _ansi_escape <s> <i>: decode the ANSI-C escape whose backslash is s[i], inside $'...'. Sets
+# ESC_CHAR to the decoded text and ESC_NEXT to the index just after the escape. Supported:
+# \\ \' \" \? \a \b \e \E \f \n \r \t \v, \NNN (1 to 3 octal digits) and \xHH (1 or 2 hex digits).
+# Any other escape is refused with a reason rather than guessed. A NUL (bash would truncate the
+# word) and a US or RS byte (the separators of parse_command) are refused too.
+ESC_CHAR=""
+ESC_NEXT=0
+_ansi_escape() {
+  local s=$1 i=$2 n=${#1} c j v=0 k=0 base=0 maxd=0 digit
+  c=${s:i+1:1}
+  case $c in
+    '\' | "'" | '"' | '?') ESC_CHAR=$c ;;
+    a) ESC_CHAR=$'\a' ;;
+    b) ESC_CHAR=$'\b' ;;
+    e | E) ESC_CHAR=$'\e' ;;
+    f) ESC_CHAR=$'\f' ;;
+    n) ESC_CHAR=$'\n' ;;
+    r) ESC_CHAR=$'\r' ;;
+    t) ESC_CHAR=$'\t' ;;
+    v) ESC_CHAR=$'\v' ;;
+    [0-7]) base=8 maxd=3 ;;
+    x) base=16 maxd=2 ;;
+    *)
+      PARSE_ERR="unsupported ANSI-C escape \\$c in \$'...'; quote the argument without \$'...'"
+      return 1
+      ;;
+  esac
+  if ((base)); then
+    j=$((i + 1))
+    if ((base == 16)); then j=$((i + 2)); fi
+    while ((k < maxd && j < n)); do
+      digit=${s:j:1}
+      if ((base == 8)); then
+        [[ $digit == [0-7] ]] || break
+      else
+        [[ $digit == [0-9a-fA-F] ]] || break
+      fi
+      v=$((v * base + ${base}#${digit}))
+      k=$((k + 1))
+      j=$((j + 1))
+    done
+    if ((k == 0)); then
+      PARSE_ERR="ANSI-C \\x needs one or two hex digits; quote the argument without \$'...'"
+      return 1
+    fi
+    v=$((v & 255))
+    if ((v == 0)); then
+      PARSE_ERR="a NUL byte in an ANSI-C string is not supported; quote the argument without \$'...'"
+      return 1
+    fi
+    printf -v ESC_CHAR "\\$((v / 64))$((v / 8 % 8))$((v % 8))"
+    ESC_NEXT=$j
+  else
+    ESC_NEXT=$((i + 2))
+  fi
+  if [ "$ESC_CHAR" = "$US" ] || [ "$ESC_CHAR" = "$RS" ]; then
+    PARSE_ERR="an ANSI-C escape decodes to control byte 0x1e or 0x1f, which is not allowed"
+    return 1
+  fi
+  return 0
+}
 
 # The helpers below read and write the locals of parse_command (dynamic scoping).
 _flush_word() {
-  if ((inword)); then words+=("$cur"); fi
+  if ((inword)); then
+    words+=("$cur")
+    xflags+=("$curx")
+  fi
   cur=""
+  curx=0
   inword=0
 }
 
 _flush_cmd() {
-  local w joined="" first=1
+  local w x joined="" flags="" first=1
   if ((${#words[@]} > 0)); then
     for w in "${words[@]}"; do
       if ((first)); then
@@ -485,22 +579,39 @@ _flush_cmd() {
         joined+="$US$w"
       fi
     done
-    CMDS+=("$joined")
+    for x in "${xflags[@]}"; do flags+=$x; done
+    CMDS+=("$joined$RS$flags")
   fi
   words=()
+  xflags=()
 }
 
 parse_command() {
-  local s=$1 n i=0 cur="" inword=0 words=() q="" c nxt rest redir_len
+  local s=$1 n i=0 cur="" curx=0 inword=0 words=() xflags=() q="" c nxt rest redir_len
   local re_dup='^(>&[0-9]+)($|[[:space:];|&)])'
   local re_null='^(>>?[[:space:]]*/dev/null)($|[[:space:];|&)])'
   n=${#s}
   CMDS=()
   PARSE_ERR=""
+  if [[ $s == *"$US"* || $s == *"$RS"* ]]; then
+    PARSE_ERR="control bytes 0x1e and 0x1f are not allowed"
+    return 1
+  fi
   while ((i < n)); do
     c=${s:i:1}
     if [ "$q" = "'" ]; then
       if [ "$c" = "'" ]; then q=""; else cur+=$c; fi
+    elif [ "$q" = ansi ]; then
+      # $'...': the escapes are decoded, and the decoded text is literal.
+      case $c in
+        "'") q="" ;;
+        '\')
+          _ansi_escape "$s" "$i" || return 1
+          cur+=$ESC_CHAR
+          i=$((ESC_NEXT - 1))
+          ;;
+        *) cur+=$c ;;
+      esac
     elif [ "$q" = '"' ]; then
       case $c in
         '"') q="" ;;
@@ -511,7 +622,11 @@ parse_command() {
               cur+=$nxt
               i=$((i + 1))
               ;;
-            $'\n') i=$((i + 1)) ;;
+            $'\n')
+              # The shell removes a line continuation inside double quotes too (see WX).
+              curx=$((curx | 2))
+              i=$((i + 1))
+              ;;
             *) cur+=$c ;;
           esac
           ;;
@@ -525,6 +640,7 @@ parse_command() {
             return 1
           fi
           cur+=$c
+          if _dollar_expands "${s:i+1:1}"; then curx=$((curx | 1)); fi
           ;;
         *) cur+=$c ;;
       esac
@@ -544,6 +660,9 @@ parse_command() {
           if [ "$nxt" != $'\n' ]; then
             cur+=$nxt
             inword=1
+          elif ((inword)); then
+            # A continuation inside a word is removed by the shell before it reads an expansion.
+            curx=$((curx | 2))
           fi
           ;;
         '`')
@@ -551,12 +670,38 @@ parse_command() {
           return 1
           ;;
         '$')
-          if [ "${s:i+1:1}" = "(" ]; then
-            PARSE_ERR="command substitution is not allowed here"
-            return 1
-          fi
+          nxt=${s:i+1:1}
+          case $nxt in
+            '(')
+              PARSE_ERR="command substitution is not allowed here"
+              return 1
+              ;;
+            "'")
+              # $'...' (ANSI-C): the quote is consumed here and the next state decodes it.
+              q=ansi
+              inword=1
+              i=$((i + 1))
+              ;;
+            '"')
+              # $"..." is a locale string: the shell translates it, so the word is flagged (see WX)
+              # and the screened tools refuse it. Otherwise it reads as a double-quoted string.
+              q='"'
+              inword=1
+              curx=$((curx | 4))
+              i=$((i + 1))
+              ;;
+            *)
+              cur+=$c
+              inword=1
+              if _dollar_expands "$nxt"; then curx=$((curx | 1)); fi
+              ;;
+          esac
+          ;;
+        '*' | '?' | '[' | '{' | '~')
+          # Glob, brace and tilde characters: the shell may expand them (see the header note).
           cur+=$c
           inword=1
+          curx=$((curx | 1))
           ;;
         ' ' | $'\t' | $'\r') _flush_word ;;
         $'\n' | ';' | '|' | '&' | '(' | ')')
@@ -582,6 +727,7 @@ parse_command() {
             redir_len=${#BASH_REMATCH[1]}
             if [[ $cur =~ ^[0-9]+$ ]]; then
               cur=""
+              curx=0
               inword=0
             fi
             i=$((i + redir_len - 1))
@@ -606,15 +752,24 @@ parse_command() {
   _flush_cmd
 }
 
-# split_cmd <element of CMDS>: fill W with the words of one simple command.
+# split_cmd <element of CMDS>: fill W with the words of one simple command, and WX with one flag
+# digit per word (the bits listed in parse_command).
 split_cmd() {
-  local t=$1
+  local t=$1 f="" k
   W=()
+  WX=()
+  if [[ $t == *"$RS"* ]]; then
+    f=${t##*"$RS"}
+    t=${t%"$RS"*}
+  fi
   while [[ $t == *"$US"* ]]; do
     W+=("${t%%"$US"*}")
     t=${t#*"$US"}
   done
   W+=("$t")
+  for ((k = 0; k < ${#f}; k++)); do
+    WX+=("${f:k:1}")
+  done
 }
 
 # ── git ────────────────────────────────────────────────────────────────
@@ -647,6 +802,9 @@ git_parse() {
       --no-pager | --no-optional-locks | -P) i=$((i + 1)) ;;
       -*)
         GIT_BAD="git option $w before the subcommand cannot be analyzed"
+        if [ "$w" = -c ]; then
+          GIT_BAD+="; for a commit identity set GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in the environment instead of -c user.name/-c user.email"
+        fi
         return 0
         ;;
       *)

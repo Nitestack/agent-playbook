@@ -11,7 +11,13 @@
 # true, else "active". Each state has its own rules:
 #
 # active: a registered coordinator may
-#   - read: Read/Grep/Glob, MCP orchestration tools, ls cat head tail rg jq wc ...
+#   - read: Read/Grep/Glob, MCP orchestration tools, ls cat head tail rg grep jq wc tr test [,
+#     `sed -n '<N>p'` / `sed -n '<N>,<M>p'` (sed -i and other scripts are refused), and sort,
+#     uniq, diff and date with only the options listed in their screen functions (exact names,
+#     no abbreviations; sort -o, uniq with two operands and a date operand that sets the clock
+#     are refused). The screened tools (sed grep tr test [ sort uniq diff date) also refuse an
+#     argument with an unquoted glob, brace, ~ or $ expansion, a line continuation inside an
+#     argument, or a $"…" locale string: quote it or list the files,
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
@@ -28,7 +34,9 @@
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
 #     remove (thread, --path or --branch form), worker add|remove (thread, --path or
 #     --branch form),
-#     coordinator add, and coordinator remove of any other entry that is not retired.
+#     coordinator add, and coordinator remove of any other entry that is not retired,
+#   - send a child a message with `t3_thread_send` in mode queue or auto; mode steer or
+#     restart is refused (a child's task changes by cancel and a new launch).
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
 #   Agent/Task, run_scheduled_task_now, t3_queue) are denied. The handoff successor
 #   may be launched only with the entry's "handoff_marker" in the call input, the
@@ -333,6 +341,201 @@ gh_allowed() {
   return 1
 }
 
+# Text tools that can also take an output destination or run an external helper. Each is screened
+# against an exact allowlist of its options (opt_scan): a listed option is the only one accepted,
+# long names must match exactly (no abbreviations) and a combined cluster is refused if any letter
+# in it is not listed. grep, tr, test and [ take no option that names an output destination or
+# runs an external helper, so they are allowed as they are, like rg. sed is limited to `sed -n` by
+# sed_allowed.
+#
+# expansion_free runs first for every screened tool: an argument the shell would expand (a glob,
+# a brace list, ~ or $) is a different argv from the words the guard reads, so it is refused.
+#
+# expansion_free: no argument of W may carry an unquoted expansion character, a line continuation
+# inside the word, or a $"…" locale string (the bits of WX, see parse_command). W[0] is the command
+# name and is not checked, so `[` may be the name of test.
+expansion_free() {
+  local k f
+  for ((k = 1; k < ${#W[@]}; k++)); do
+    f=${WX[k]:-0}
+    if ((f & 2)); then
+      REASON="line continuation inside an argument; put the argument on one line"
+      return 1
+    fi
+    if ((f & 4)); then
+      REASON='locale string $"…" is not allowed; use plain quotes'
+      return 1
+    fi
+    if ((f & 1)); then
+      REASON="${W[0]} argument ${W[k]} has an unquoted expansion; quote the argument or list files explicitly"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# list_has <name> <words>: true when <name> is one of the space-separated <words>, exactly.
+list_has() {
+  [[ " $2 " == *" $1 "* ]]
+}
+
+# opt_scan <plain-short> <value-short> <optional-short> <plain-long> <value-long> <optional-long>
+# Reads the words of W after the command name the way getopt does, against the lists given:
+#   - a short cluster (-abc) must list every letter. A letter of <value-short> takes the rest of
+#     the cluster, or the next word when it ends the cluster. A letter of <optional-short> takes
+#     only the rest of the cluster and never the next word (-I, -Iseconds);
+#   - a long option must match a listed name exactly: --name for <plain-long>, --name VALUE or
+#     --name=VALUE for <value-long>, --name or --name=VALUE for <optional-long>;
+#   - a lone "-" and every word after "--" are operands.
+# Sets OPERANDS to the operands, in order. Returns 1 and sets REASON at the first option that is
+# not listed or that lacks its value.
+opt_scan() {
+  local ps=$1 vs=$2 os=$3 pl=$4 vl=$5 ol=$6 cmd=${W[0]##*/}
+  local i=1 n=${#W[@]} w name rest c j attached
+  OPERANDS=()
+  while ((i < n)); do
+    w=${W[i]}
+    case $w in
+      --)
+        i=$((i + 1))
+        while ((i < n)); do
+          OPERANDS+=("${W[i]}")
+          i=$((i + 1))
+        done
+        return 0
+        ;;
+      --*)
+        name=${w#--}
+        attached=0
+        if [[ $name == *=* ]]; then
+          attached=1
+          name=${name%%=*}
+        fi
+        if list_has "$name" "$pl"; then
+          if ((attached)); then
+            REASON="$cmd --$name takes no value"
+            return 1
+          fi
+        elif list_has "$name" "$vl"; then
+          if ((!attached)); then
+            if ((i + 1 >= n)); then
+              REASON="$cmd --$name needs a value"
+              return 1
+            fi
+            i=$((i + 1))
+          fi
+        elif ! list_has "$name" "$ol"; then
+          REASON="$cmd option $w is not on the read-only allowlist (long names must match exactly)"
+          return 1
+        fi
+        ;;
+      -?*)
+        rest=${w:1}
+        for ((j = 0; j < ${#rest}; j++)); do
+          c=${rest:j:1}
+          if [[ $ps == *"$c"* ]]; then
+            continue
+          fi
+          if [[ $vs == *"$c"* ]]; then
+            if ((j + 1 == ${#rest})); then
+              if ((i + 1 >= n)); then
+                REASON="$cmd -$c needs a value"
+                return 1
+              fi
+              i=$((i + 1))
+            fi
+            break
+          fi
+          if [[ $os == *"$c"* ]]; then
+            break
+          fi
+          REASON="$cmd option -$c in $w is not on the read-only allowlist"
+          return 1
+        done
+        ;;
+      *)
+        OPERANDS+=("$w")
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  return 0
+}
+
+# date_allowed: a bare operand sets the clock (`date 112912002026`), so the only operand allowed is
+# +FORMAT. -d/--date takes a date string and changes nothing; -s/--set, -f/--file and -r/--reference
+# are not listed, so they are refused.
+date_allowed() {
+  local k
+  opt_scan "uR" "d" "I" "utc universal rfc-email" "date rfc-3339" "iso-8601" || return 1
+  for ((k = 0; k < ${#OPERANDS[@]}; k++)); do
+    case ${OPERANDS[k]} in
+      +*) ;;
+      *)
+        REASON="date operand ${OPERANDS[k]} would set the clock; only +FORMAT is allowed"
+        return 1
+        ;;
+    esac
+  done
+  return 0
+}
+
+# sort_allowed: -o/--output names an output file, -T/--temporary-directory picks where temporary
+# files go (GNU sort may spill to temporary files even without it), --compress-program runs an
+# external helper, and --files0-from and --random-source are not needed here.
+sort_allowed() {
+  opt_scan "bCcdfghiMnrsuVz" "kt" "" \
+    "ignore-leading-blanks dictionary-order ignore-case general-numeric-sort human-numeric-sort ignore-nonprinting month-sort numeric-sort reverse stable unique version-sort zero-terminated" \
+    "key field-separator" "check"
+}
+
+# uniq_allowed: uniq reads one input (stdin with no operand, or "-") and writes an OUTPUT when it is
+# given a second operand, so at most one operand is allowed. -f, -s and -w take a value.
+uniq_allowed() {
+  opt_scan "cdDiuz" "fsw" "" "count repeated unique ignore-case zero-terminated" \
+    "skip-fields skip-chars check-chars" "all-repeated group" || return 1
+  if ((${#OPERANDS[@]} > 1)); then
+    REASON="uniq takes one input; a second operand is an output file that uniq writes"
+    return 1
+  fi
+  return 0
+}
+
+# diff_allowed: diff reads its two files (or "-" for stdin). -l and --paginate pipe the output
+# through pr, so they are not listed.
+diff_allowed() {
+  opt_scan "ucqrNwbBiysa" "UC" "" \
+    "brief recursive new-file ignore-all-space ignore-space-change ignore-blank-lines ignore-case side-by-side report-identical-files text" \
+    "" "unified context color"
+}
+
+# sed_allowed: only `sed -n` with a single print command, a line or a range, and file names
+# after it. Anything else (-i, w, W, e, s///w, s///e, scripts with several commands) is
+# refused: sed's script language is not parsed here.
+sed_allowed() {
+  local re='^(\$|[0-9]+)(,(\$|[0-9]+))?p$' a
+  if [ "${W[1]:-}" != -n ]; then
+    REASON="sed is allowed only as sed -n '<line>[,<line>]p' [file...]"
+    return 1
+  fi
+  if ! [[ ${W[2]:-} =~ $re ]]; then
+    REASON="sed -n takes one print command, such as '12p' or '5,40p'; this script is refused"
+    return 1
+  fi
+  # A lone "-" after the script is GNU sed's stdin operand, not an option; "--" and any other
+  # word that starts with "-" after the script stay refused.
+  for a in "${W[@]:3}"; do
+    case $a in
+      -) ;;
+      -*)
+        REASON="sed option $a after the script is refused; only sed -n '<line>[,<line>]p' [file...] is allowed"
+        return 1
+        ;;
+    esac
+  done
+  return 0
+}
+
 # segment_allowed: W is one simple command. Sets REASON and returns 1 when denied.
 segment_allowed() {
   local cmd=${W[0]} a i hooks_off
@@ -353,11 +556,20 @@ segment_allowed() {
     return 1
   fi
   case $cmd in
+    sed | grep | tr | test | '[' | sort | uniq | diff | date) expansion_free || return 1 ;;
+  esac
+  case $cmd in
     publish-broker | publish-broker.sh) broker_allowed "${W[@]:1}" ;;
     playbook-registry | playbook-registry.sh) registry_allowed ;;
-    ls | cat | head | tail | wc | jq | pwd | cd | echo | basename | dirname | realpath | stat | true)
+    ls | cat | head | tail | wc | jq | pwd | cd | echo | basename | dirname | realpath | stat | true | \
+      grep | tr | test | '[')
       return 0
       ;;
+    date) date_allowed ;;
+    sort) sort_allowed ;;
+    uniq) uniq_allowed ;;
+    diff) diff_allowed ;;
+    sed) sed_allowed ;;
     rg)
       for a in "${W[@]:1}"; do
         case $a in
@@ -492,10 +704,21 @@ draining_gate() {
   esac
 }
 
-# active_gate: the shell rules and the registry rules; dispatch is open.
+# active_gate: the shell rules and the registry rules; dispatch is open. A message to a child
+# may not steer or restart it: `steer` and `restart` are refused, `queue` and `auto` pass.
 active_gate() {
+  local mode
   case $tool in
     Bash | shell | local_shell | exec_command | unified_exec) bash_gate ;;
+    *t3_thread_send*)
+      mode=$(jq -r '.tool_input.mode // ""' <<<"$HOOK_INPUT")
+      case $mode in
+        steer | restart)
+          deny "coordinator-guard: an active coordinator may not $mode a child (orchestrate section 2). Send with mode queue, or cancel the child with the host's cancel capability and launch a new one with the full brief."
+          ;;
+      esac
+      exit 0
+      ;;
     *) exit 0 ;;
   esac
 }
