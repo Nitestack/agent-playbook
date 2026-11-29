@@ -2264,7 +2264,8 @@ for c in 'grep -n -i -B2 TODO src/lib.rs' 'grep -rn "fn main" src' 'grep -c x a.
   'sort -k2,2 -rn a.txt' 'sort -t, -k1 a.csv' 'uniq -c a.txt' 'uniq -f 1 a.txt' 'uniq a.txt' \
   'diff a.txt b.txt' 'diff -u a.txt b.txt' 'echo abc | tr a-z A-Z' 'test -f a.txt' '[ -d src ]' \
   'sed -n 12p file.md' "sed -n '5,40p' file.md" "sed -n '\$p' file.md" 'diff a b | grep -c x' \
-  'grep -n x a.txt | head -3'; do
+  'grep -n x a.txt | head -3' \
+  "echo hello | sed -n '1p' -" 'sort -u -' 'uniq -c -' 'diff - b.txt' 'diff a.txt -' 'grep x -'; do
   expect_allow "coord: read-only text tool allowed: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
 for c in 'sed -i s/a/b/ f.txt' "sed -i 's/a/b/' f.txt" "sed --in-place 's/a/b/' f.txt" \
@@ -2274,7 +2275,8 @@ for c in 'sed -i s/a/b/ f.txt' "sed -i 's/a/b/' f.txt" "sed --in-place 's/a/b/' 
   'sort --compress-program=sh in' 'sort -T /tmp in' 'uniq a.txt out.txt' 'uniq -c a b' \
   'diff -l a b' 'diff --paginate a b' 'date -s 2020-01-01' 'date --set=2020-01-01' \
   'grep -n -i TODO a.txt > out.txt' 'grep x a.txt >> out.txt' 'tr a b < f' 'tee out.txt' \
-  'echo x | tee out.txt' 'sed -n 1p f.txt > out.txt'; do
+  'echo x | tee out.txt' 'sed -n 1p f.txt > out.txt' \
+  "sed -n '1p' -i f" "sed -n -i '1p' f" "sed -n '1p' - -i f" "sed -n '1p' -- f"; do
   expect_deny "coord: write option refused: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
 expect_deny_with "coord: sed -i names the sed rule in its reason" "sed is allowed only as" \

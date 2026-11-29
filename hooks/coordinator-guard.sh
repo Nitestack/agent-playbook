@@ -522,8 +522,11 @@ sed_allowed() {
     REASON="sed -n takes one print command, such as '12p' or '5,40p'; this script is refused"
     return 1
   fi
+  # A lone "-" after the script is GNU sed's stdin operand, not an option; "--" and any other
+  # word that starts with "-" after the script stay refused.
   for a in "${W[@]:3}"; do
     case $a in
+      -) ;;
       -*)
         REASON="sed option $a after the script is refused; only sed -n '<line>[,<line>]p' [file...] is allowed"
         return 1
