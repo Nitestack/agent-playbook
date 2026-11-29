@@ -7,7 +7,7 @@ description: Apply review fixes, resolve conflicts, renumber migrations and reba
 
 Use this when an existing PR needs review fixes, conflict resolution, migration renumbering or a rebase onto a moved base. It keeps all hands-on work out of the orchestrator.
 
-An approved head is never rebased before its approval is recorded. Only this worker rebases before approval, and its result is a new tuple. That tuple needs new approval evidence before it can land, even when the outcome is `MECHANICAL_CARRY_FORWARD`. At publish time, only a Path B forge merge may rebase or squash an approved head, and only with the audit in `publish-pr` section 3.
+An approved head is never rebased before its approval is recorded. Only this worker rebases before approval, and its result is a new tuple. That tuple needs new approval evidence before it can land, even when the outcome is `MECHANICAL_CARRY_FORWARD`. At publish time, only the forge merge (`gh pr merge` in `publish-pr` section 6) may rebase or squash an approved head, and only with the post-merge audit that `publish-pr` runs (section 6, step 5).
 
 ## 1. Safe Pre-Check (Ticket-Host Affinity)
 1. Run on the **same host and worktree** as the original ticket whenever it exists.

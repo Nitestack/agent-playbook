@@ -9,8 +9,8 @@ A reviewer checks one exact tuple and reports defects only. It works from a fres
 
 ## 0. Start-of-Run Check (Every Run, Resumes Included)
 Every run starts here, including a resumed one:
-1. **Snapshot present.** The reviewer checks with Read or Glob that `<snapshot>/REVIEW.patch` and `<snapshot>/tree/` exist. If either is missing, it outputs the four record lines of section 5 with `Verdict: BLOCKED`, the brief's `Tuple:` and `Reviewer:` lines, and `Read scope: snapshot unavailable`, then one line `snapshot missing`, and stops. The coordinator posts that record, so it supersedes any earlier approval for the tuple. It never reviews the live checkout or any other tree.
-2. **Snapshot unchanged.** The coordinator computes the tree and snapshot digests before each launch and again before it posts the verdict. It compares them with the values recorded when the snapshot was built (`references/readonly-enforcement.md`, "Snapshot and tree digests"). A change, or a digest that prints nothing, voids the verdict.
+1. **Snapshot present.** The reviewer checks with Read or Glob that `<snapshot>/REVIEW.patch` and `<snapshot>/tree/` exist. If either is missing, it outputs the record lines of section 5 with `Verdict: BLOCKED` and `Read scope: snapshot unavailable`, then one line `snapshot missing`, and stops. It never reviews the live checkout or any other tree. The coordinator posts that record, which supersedes any earlier approval for the tuple.
+2. **Snapshot unchanged.** The coordinator computes the tree and snapshot digests before each launch and again before it posts the verdict. It compares them with the values recorded when the snapshot was built (`references/readonly-enforcement.md`, "Snapshot and tree digests"). A change, or a digest that prints nothing, voids the verdict. A `Verdict: BLOCKED` record is exempt from this check, because it exists precisely because the snapshot is missing or changed. When this check fails, the coordinator posts a standard `Verdict: BLOCKED` record (`snapshot changed`), which supersedes any earlier approval for that tuple.
 3. **No resume.** A reviewer that paused, for example at a usage limit, is never resumed. Its context may describe a snapshot that has since been torn down or changed. The coordinator relaunches it with a fresh brief, and this check runs again.
 4. **Void on head change.** A verdict is valid only for the tuple it names. When the PR head moves, every earlier verdict is void. `publish-pr` refuses it (its section 3A), and the coordinator relaunches on the current head.
 
@@ -79,15 +79,11 @@ Every finding carries exactly one severity. A finding is **blocking** when its s
 - **Fixed bar.** The reviewer applies the brief's bar, which is the policy and owner value (section 1). The reviewer does not lower a severity to close a round, and the coordinator never changes the bar during a PR's review rounds. A change to the bar is an owner decision (`rebase-and-fix` section 2b).
 
 ## 5. Output Format
-- **Record lines (the first five lines of the output):**
-  ```
-  Verdict: APPROVE | REQUEST_CHANGES | BLOCKED
-  Tuple: <PR> <base_oid>..<head_oid>
-  Reviewer: <provider> / <model> / <effort> (<launch route or provider instance>)
-  Severity bar: <HIGH|MED|LOW> (source: <source>)
-  Read scope: snapshot <root>; .git reads: none
-  ```
-  `Reviewer:` is copied from the brief's line (section 1), route suffix included. `Severity bar:` is copied from the brief's line (section 1). `<root>` is the snapshot root the brief named.
+- **Verdict:** `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`. The first five lines of the output are the record lines, in this order: `Verdict:`, `Tuple:`, `Reviewer:`, `Severity bar:`, `Read scope:`.
+- **Tuple:** `<PR> <base_oid>..<head_oid>`.
+- **Reviewer:** `<provider> / <model> / <effort> (<launch route or provider instance>)`, copied from the brief's `Reviewer:` line (section 1), route suffix included.
+- **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief (section 1).
+- **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **Verdict record on the PR:** the coordinator posts the record lines and the rest of the output verbatim, as one PR comment, before any enqueue or merge. It posts `REQUEST_CHANGES` and `BLOCKED` the same way, so the PR shows every verdict. A provisional verdict (section 4a) is not posted; only the final verdict is. `publish-pr` reads the record from the PR (its section 3A), not from a handoff file.
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
 - **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.

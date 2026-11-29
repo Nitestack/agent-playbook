@@ -1,18 +1,12 @@
-# PR Merge Path (Path B)
+# PR Merge Reference
 
-Read this when `publish-pr` section 2A asks for the rule read, when a publish calls the merge endpoint (section 2 and 3 below), or when a bootstrap chooses the merge method (section 1). Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6B.1, equal to `<expected_base_oid>`), `<landed>` (the `sha` in the merge response).
+Read this when `publish-pr` section 4 checks the rules, when a publish calls `gh pr merge` (sections 2 and 3 below), or when bootstrap chooses the merge method (section 1). Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6.1, equal to `<expected_base_oid>`), `<landed>` (the `mergeCommit.oid` after the merge).
 
-## 1. Effective rules and qualifying methods
+## 1. Rules and qualifying merge methods
 
-**Path A rule check.** The read must succeed and return an array of `{type, parameters}` objects. Anything else is a failed read, and it selects Path B (`publish-pr` 2A):
+**Rule read.** `gh api repos/<owner>/<repo>/rules/branches/<default>` must succeed and return an array of `{type, parameters}` objects. Any other result is a failed read and stops the publish. A `merge_queue` type also stops it.
 
-```bash
-gh api repos/<owner>/<repo>/rules/branches/<default>
-```
-
-Path A allows only `deletion`, `non_fast_forward`, `required_linear_history` and `creation`. Every other type selects Path B. A `merge_queue` type stops the publish.
-
-**Qualifying merge methods (bootstrap only).** When bootstrap writes the merge method into `docs/orchestration.md`, the method must qualify. A method qualifies only when all three hold:
+**Qualifying merge methods (bootstrap only).** The method that bootstrap writes into `docs/orchestration.md` must qualify. A method qualifies only when all three hold:
 1. The repository enables it (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`):
    ```bash
    gh api repos/<owner>/<repo> --jq '{merge: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}'
@@ -23,33 +17,30 @@ Path A allows only `deletion`, `non_fast_forward`, `required_linear_history` and
    ```
 3. It is not `merge` when a `required_linear_history` rule applies.
 
-A publish does not repeat this check. The forge refuses a disallowed method with `405`, which is a stop (section 4).
+A publish does not repeat this check. The forge refuses a disallowed method, which is a stop.
 
-## 2. Merge with the REST endpoint and a head guard
+## 2. The merge call and the base guard
 
-Use `PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge`. Parameters, checked against the GitHub REST reference ("Merge a pull request"):
-- `sha` (string): the pull request head must match this value, or the merge is not performed and the endpoint returns `409`.
-- `merge_method` (string): `merge`, `squash` or `rebase`.
-- `commit_title`, `commit_message` (optional).
+Check the flags against `gh pr merge --help` for the installed `gh` before you rely on them. Verified on gh 2.105: `--rebase`, `--squash`, `--merge` and `--match-head-commit SHA`. `gh pr merge` calls the forge merge API, and `--match-head-commit` makes the forge refuse the merge when the head is not that SHA.
 
 ```bash
-gh api -X PUT repos/<owner>/<repo>/pulls/<pr>/merge -f sha=<expected_head_oid> -f merge_method=<method>
+gh pr merge <pr> -R <owner>/<repo> --<method> --match-head-commit <expected_head_oid>
 ```
 
-Response codes: `200` returns `{sha, merged, message}`, where `sha` is the merge commit. `405` means the merge cannot be performed. `409` means the head did not match `sha`. The reference says the endpoint does not support merge queues, so stop before the call if a `merge_queue` rule applies, and treat a queue-related error as a stop.
+Without `--auto`, `gh` merges directly. On a branch with a merge queue, `gh` adds the PR to the queue instead, which is why a `merge_queue` rule stops the publish before the call. Never pass `--admin`.
 
-**Base guard, immediately before the call.** The `sha` field guards only the head. Re-read both:
+**Base guard, immediately before the call.** The head guard covers only the head. Re-read both values:
 ```bash
 gh api repos/<owner>/<repo>/git/ref/heads/<default> --jq .object.sha   # must equal <expected_base_oid>
 gh pr view <pr> -R <owner>/<repo> --json baseRefName,baseRefOid,headRefOid,state   # baseRefName = <default>, baseRefOid = <expected_base_oid>, headRefOid = <expected_head_oid>, state = OPEN
 ```
 Any other value stops the publish. If only the base moved, route `NEEDS_REBASE`.
 
-**What this guarantees.** The head is guarded exactly. The target branch tip and name are not guarded atomically: the forge checks the head, not the base or target name, so a push to the base after the re-read and before the merge is not refused. The post-merge audit (section 3) detects that case. It is an incident report to the owner, never a silent pass.
+**What it guarantees.** GitHub rewrites SHAs on rebase and squash, so the landed commits are new objects with new SHAs. The head guard is exact. The target branch tip and name are not guarded atomically: the forge checks the head, not the base, so a push to the base after the re-read and before the merge is not refused. The post-merge audit (section 3) detects that case. It is an incident report to the owner, never a silent pass.
 
 ## 3. Post-merge audit
 
-Run it after the merge, and re-poll for forge lag up to three times, three seconds apart, before you conclude. Let `M` be the `sha` from the merge response, `P` the pre-merge tip, `H` the `expected_head_oid`:
+Confirm the state first: `gh pr view <pr> -R <owner>/<repo> --json state,mergeCommit` must show `MERGED`. Re-poll for forge lag up to three times, three seconds apart. Let `M` be `mergeCommit.oid`, `P` the pre-merge tip, `H` the `expected_head_oid`:
 
 ```bash
 git -C "<worktree>" fetch origin "<default>"
@@ -57,7 +48,7 @@ gh pr view <pr> -R <owner>/<repo> --json mergeCommit,baseRefName --jq '[.mergeCo
 git -C "<worktree>" merge-base --is-ancestor "$M" "origin/<default>"
 ```
 
-First, `P` must equal `<expected_base_oid>`. If it does not, the merge landed on a moved base: an incident (below). The merge must also have landed on `<default>`, which the `baseRefName` check and the ancestry check above confirm.
+`P` must equal `<expected_base_oid>`. If it does not, the merge landed on a moved base: an incident (below).
 
 **Squash.** One landed commit, `M`, with exactly one parent, `P`, and the tree of `H`:
 ```bash
@@ -65,9 +56,9 @@ git -C "<worktree>" rev-list --parents -n 1 "$M"          # exactly two fields: 
 git -C "<worktree>" rev-parse "$M^" "$M^{tree}"           # first is P; second is the tree of H
 git -C "<worktree>" rev-parse "$H^{tree}"                 # equal to the second value above
 ```
-Tree equality here holds because the base is unchanged. A squash of `H` onto `P = <expected_base_oid>` must reproduce the tree of `H`.
+Tree equality holds because the base is unchanged: a squash of `H` onto `P` must reproduce the tree of `H`.
 
-**Rebase.** The landed commits are `P..M`, each a single-parent commit, chained onto `P`, with the same count and the same content as the approved series:
+**Rebase.** The landed commits are `P..M`, each a single-parent commit, chained onto `P`, with the same count and content as the approved series:
 1. Every landed commit has one parent: `git -C "<worktree>" rev-list --parents <pre_merge_tip>..<landed>` prints lines with exactly two fields each.
 2. The count matches: `git -C "<worktree>" rev-list --count <expected_base_oid>..<expected_head_oid>` equals `git -C "<worktree>" rev-list --count <pre_merge_tip>..<landed>`. Both must be greater than zero.
 3. The oldest landed commit's parent is `P`: `git -C "<worktree>" rev-list --reverse --first-parent <pre_merge_tip>..<landed>` lists it first, and its `^` equals `P`.
@@ -79,22 +70,22 @@ Tree equality here holds because the base is unchanged. A squash of `H` onto `P 
    ```
    Patch IDs alone are not evidence: an empty output on both sides compares equal. Check step 4 in addition.
 
-**Merge commit.** Two parents, in order, and the expected tree:
+**Merge commit.** Two parents, in order, and the expected tree (`git merge-tree --write-tree` needs git 2.38 or newer):
 ```bash
-git -C "<worktree>" rev-parse "<landed>^1" # must equal <expected_base_oid>
-git -C "<worktree>" rev-parse "<landed>^2" # must equal <expected_head_oid>
-git -C "<worktree>" rev-parse "<landed>^{tree}" # must equal the tree from: git merge-tree --write-tree <expected_base_oid> <expected_head_oid>
+git -C "<worktree>" rev-parse "<landed>^1"          # must equal <expected_base_oid>
+git -C "<worktree>" rev-parse "<landed>^2"          # must equal <expected_head_oid>
+git -C "<worktree>" rev-parse "<landed>^{tree}"     # must equal the tree from: git merge-tree --write-tree <expected_base_oid> <expected_head_oid>
 ```
-`git merge-tree --write-tree` needs git 2.38 or newer. With the base unchanged, the expected tree equals the tree of `H`.
 
 **Recording.** Write the landed SHA, the method, the pre-merge tip and each check's result into the publish record.
 
-**Incident.** Any failed check after the merge means the content may differ from the approval, or the merge landed on a moved base. Stop, and report to the owner with the PR, `P`, `H`, `M`, the failing check and its output. Do not revert, retry or push a fix on your own.
+**Incident.** Any failed check after the merge means the content may differ from the approval, or the merge landed on a moved base. Stop and report to the owner with the PR, `P`, `H`, `M`, the failing check and its output. Do not revert, retry or push a fix on your own.
 
 ## 4. Failure handling
 
-- **`409`:** the PR head moved. Any verdict for the old head is void. Stop, and route the PR to the coordinator for a review of its current head.
-- **`405`** (a forge-required check or approval is missing, the method is not allowed, or a rule refused the merge): stop and escalate. Do not fall back to a direct push or to an admin bypass.
-- **Queue-related error, or a `merge_queue` rule:** stop and escalate. Do not retry through another endpoint.
+- **Head mismatch** (`--match-head-commit` refuses): the PR head moved. Any verdict for the old head is void. Stop, and route the PR to the coordinator for a review of its current head.
+- **Other `gh` error, `405`** (a required check or approval is missing, the method is not allowed, or a rule refused the merge): stop and escalate. Do not retry through another route, and do not use an admin bypass.
+- **Queue or auto-merge outcome, or a `merge_queue` rule:** stop and escalate.
 - **Base guard failed before the call:** the target branch moved. Route `NEEDS_REBASE`. Nothing was merged.
+- **Confirm shows not `MERGED` after the re-polls:** stop and report. A queued or open PR is not a landing.
 - **Audit failed after the call:** incident (section 3).

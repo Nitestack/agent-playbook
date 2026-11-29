@@ -18,8 +18,6 @@ The coordinator reads this file and never edits it. The `blind-review` skill tak
 
 ## Publish
 
-Publish path: pr-merge
 Required checks: <check contexts, comma-separated>
 
-- **Publish path** is `pr-merge` or `direct-push`, and the default is `pr-merge`. Write `direct-push` only as an owner decision. `publish-pr` then pushes directly, and only when the effective rules allow it. Any other value, or an unreadable line, means `pr-merge`.
-- **Required checks** lists the project's checks. Every one must be `success` on the exact head before any publish.
+- **Required checks** lists the project's checks. Every one must be `success` on the exact head before any publish. Publishing is only through `gh pr merge` (`publish-pr`); a direct push is not a publish path.
