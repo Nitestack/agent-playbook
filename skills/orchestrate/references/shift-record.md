@@ -34,7 +34,7 @@ The body is valid only when all of these hold:
 4. One optional final line may follow, at most once. Only the final record of a shift writes it (`rotation.md`, "Slice complete: retire", step 3a):
    - `Shift ended: <ISO 8601 with offset>`
 
-   A record with this line means the shift is ending: readers run "Slice complete: retire" from step 2, and tear down only once the registry shows `retired`. A refused retire is followed by a record without this line. It is invalid if it also has a `Rotation pending` line.
+   A record with this line means the shift is ending: readers run "Slice complete: retire" from step 1, and tear down only once the registry shows `retired`. A refused retire is followed by a record without this line. It is invalid if it also has a `Rotation pending` line.
 5. Every thread id and the shift id is a non-empty token with no spaces.
 
 The **shift id** is the `written` timestamp of the shift's first record, the one Generation 1 posts. Every later record of that shift copies it unchanged, and a new shift gets a new id. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`), so an E1 from an older shift never matches this one.
