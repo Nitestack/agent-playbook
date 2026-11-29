@@ -142,7 +142,7 @@ Each PR keeps `bash hooks/tests/test-hooks.sh` at `0 failed`, `shellcheck`, `lin
 
 1. **This ADR.** Docs only.
 2. **Export the corpus from the suite.** `expect_allow` and `expect_deny` in `test-hooks.sh` write `{name, guard, payload, env, expect}` lines to a file when an environment variable names one. The cases do not change. This replaces the scratch instrumentation used here.
-3. **Rust analyzer for the coordinator policy, not wired.** A Cargo crate in `analyzer/` at the repository root, with `Cargo.lock` committed, and table tests for every screen and the parser glue. CI runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --locked`, `cargo deny check` and `cargo vet`. The corpus runner from step 2 is a Rust test, so the Rust code has a direct test against the same expectations.
+3. **Rust analyzer for the coordinator policy, not wired.** A Cargo crate in `analyzer/` at the repository root, with `Cargo.lock` committed, and table tests for every screen and the parser glue. CI runs `cargo fmt --check`, `cargo clippy --locked -- -D warnings`, `cargo test --locked`, `cargo deny check` and `cargo vet`. The corpus runner from step 2 is a Rust test, so the Rust code has a direct test against the same expectations.
 4. **Parity job.** Run the corpus through the bash entrypoint and the Rust analyzer; the two must agree on every in-scope case. Out-of-scope state cases stay in bash. Start advisory, then make it required. This is a subset check; the release gate below is the full check.
 5. **Switch the coordinator entrypoint** to call the analyzer when `PLAYBOOK_ANALYZER=rust` is set. The default stays `bash`. CI runs the full `test-hooks.sh` in both modes (release gate below).
 6. **Release pipeline, install paths and Nix.**
@@ -184,7 +184,7 @@ Current:
 
 Proposed:
 
-> Guards may depend on bash 4 or newer, `jq`, `git`, GNU coreutils and the kit's verified Rust analyzer binary. The binary is built from the `analyzer/` crate in this repository and installed by the kit's installer, which verifies the signed checksum list, the release tag, the binary checksum and the binary's version, or by the kit's Nix flake output, pinned to a release tag whose signature the consumer verifies. An active guard that needs the binary denies when it is missing, unverified or of another version. Passive sessions are unchanged. The analyzer source stays in its own top-level directory and never goes under `skills/`. Do not add any other runtime or dependency to a guard without a new ADR that amends this rule.
+> Guards may depend on bash 4 or newer, `jq`, `git`, GNU coreutils and the kit's verified Rust analyzer binary. The binary is built from the `analyzer/` crate in this repository and installed by the kit's installer, which verifies the build-provenance attestation of the checksum list against the requested release tag, the binary checksum and the binary's version, or by the kit's Nix flake output, pinned to a release tag whose signature the consumer verifies. An active guard that needs the binary denies when it is missing, unverified or of another version. Passive sessions are unchanged. The analyzer source stays in its own top-level directory and never goes under `skills/`. Do not add any other runtime or dependency to a guard without a new ADR that amends this rule.
 
 ## Risks
 
