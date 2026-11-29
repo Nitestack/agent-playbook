@@ -35,3 +35,4 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
    - evidence per AC: test names and observed behavior
    - each new dependency with a one-sentence justification, and the Assumptions and Unverified lists.
 3. Report only facts verified on the exact pushed head. No self-assessment prose.
+4. When reading `gh` JSON in a shell, write it to a file (`gh … --json … > "$f"`), check the exit status right after, then read the file. Do not pipe `gh` into `head` and rely on `PIPESTATUS`; it is bash-only and missing in zsh.
