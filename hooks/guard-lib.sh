@@ -522,8 +522,8 @@ protected_branch() {
 #
 # WX matters for the screened text tools. A word's flag is a bit set:
 #   1: a character the shell would expand is unquoted: glob characters * ? [, brace {, a tilde ~ at
-#      the start of a word,
-#      and a $ that starts an expansion (see _dollar_expands; the double-quoted $ too, and a $'
+#      the start of a word or right after an = or : (see the '~' case), and a $ that starts an
+#      expansion (see _dollar_expands; the double-quoted $ too, and a $'
 #      inside double quotes, which is literal to the shell but refused as an ANSI-C look-alike).
 #      Backslash-escaped and quoted characters are literal and not flagged. The shell passes such
 #      a word to the program as the words it expands to, so the argv can differ from W:
@@ -764,8 +764,11 @@ parse_command() {
           curx=$((curx | 1))
           ;;
         '~')
-          # A tilde expands only at the start of a word, so HEAD~1 is literal and not flagged.
-          if [ -z "$cur" ]; then curx=$((curx | 1)); fi
+          # A tilde expands at the start of a word and after = or : (x=~, PATH=a:~/b, --opt=~), since
+          # bash expands it in assignment-shaped words, arguments included. HEAD~1 and main~3 stay literal.
+          # A quoted or escaped = or : before the ~ is flagged too: conservative, the parser does not
+          # track the quoting of the character before the ~.
+          if [ -z "$cur" ] || [[ $cur == *[=:] ]]; then curx=$((curx | 1)); fi
           cur+=$c
           inword=1
           ;;

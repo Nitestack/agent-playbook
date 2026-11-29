@@ -3348,6 +3348,19 @@ for c in "sort \$'literal*'" "grep \$'it\\'s' file" 'grep "$" input.txt' \
   GUARD_DIR=$glob expect_allow "coord: a literal \$ or ANSI-C string is allowed: $c" "$COORD" \
     "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
+# Bash also expands an unquoted ~ after an = or : in an assignment-shaped word, arguments included:
+# `grep x=~ f` passes x=/home/… . Such a ~ is refused; a quoted ~ and a revision such as HEAD~1 are
+# literal and allowed.
+for c in 'grep x=~ input' 'grep x=~/a input' 'grep PATH=a:~/b input' 'grep --opt=~ input' \
+  'grep a:~ input'; do
+  GUARD_DIR=$glob expect_deny_with "coord: an unquoted ~ after = or : is refused: $c" "$EXP_REASON" \
+    "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in "grep 'x=~' input" 'grep "x=~" input' "grep 'a:~/b' input" 'grep HEAD~1 input' \
+  'grep main~3 input' 'grep "HEAD~1" input'; do
+  GUARD_DIR=$glob expect_allow "coord: a quoted ~ or a revision is allowed: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
 # A line continuation that is not inside a word separates arguments, as the shell reads it.
 GUARD_DIR=$glob expect_allow "coord: a continuation between arguments is allowed" "$COORD" \
   "$(bash_call "$(printf 'grep a \\\n f')")" "${COORD_ENV[@]}"
