@@ -2369,9 +2369,12 @@ r1l2=$r1/lock-old.json
 echo '{}' >"$r1l2"
 mkdir "$r1l2.lock"
 printf '%s %s\n' "$$" "$((now_s - 3600))" >"$r1l2.lock/owner"
-check "f6: a lock older than 30 seconds is broken, even with a live owner" \
+# Changed from main: a live owner's lock is never broken by its age (a lock is broken only when its
+# owner is provably dead or its pid was reused). The waiter refuses after its tries.
+refuses "f6: a lock older than 30 seconds held by a live owner is never broken" \
   as_thread "$r1l2" L-old coordinator add L-old wave-m
-check "f6: the old lock is gone" test ! -e "$r1l2.lock"
+check "f6: the old lock of a live owner is still held" test -d "$r1l2.lock"
+rm -rf "$r1l2.lock"
 
 r1l3=$r1/lock-live.json
 echo '{}' >"$r1l3"
@@ -2389,6 +2392,100 @@ GUARD_DIR=$r1/wt-r2 expect_allow "f6: a guard whose registry lock is stale binds
   "$(tool_call Edit "{\"file_path\":\"$r1/wt-r2/a.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r1l4"
 check "f6: the stale lock was broken and the worktree recorded" \
   jq -e --arg p "$(realpath "$r1/wt-r2")" 'has($p)' "$r1l4"
+
+# An abandoned break-lock (dead owner) is never removed: the registry refuses the write at once, names
+# the break-lock in its message, and leaves both the primary lock and the break-lock in place.
+r1l5=$r1/lock-abandoned.json
+echo '{}' >"$r1l5"
+mkdir "$r1l5.lock"
+printf '%s %s\n' "$dead" "$now_s" >"$r1l5.lock/owner"
+mkdir "$r1l5.lock.break"
+printf '%s %s\n' "$dead" "$now_s" >"$r1l5.lock.break/owner"
+refuses "f6: an abandoned break-lock refuses the registry write" \
+  as_thread "$r1l5" L-aband coordinator add L-aband wave-q
+check "f6: the refusal names the abandoned break-lock and the operator step" \
+  grep -q -F -- "abandoned break-lock $r1l5.lock.break; operator: verify no live owner, then remove it" "$tmp/refuse-err"
+check "f6: the abandoned break-lock is left in place" test -d "$r1l5.lock.break"
+check "f6: the primary lock is left in place" test -d "$r1l5.lock"
+check "f6: nothing is registered for the refused thread" jq -e 'has("L-aband") | not' "$r1l5"
+rm -rf "$r1l5.lock" "$r1l5.lock.break"
+
+# Stale locks are broken only under "<lock>.break" (guard-lib.sh, "Locks"). A judgment of a dead owner
+# never removes a live replacement: the replacement lands between the judgment and the break.
+lkd=$tmp/lockbreak
+mkdir -p "$lkd"
+lk=$lkd/reg.json
+gl=$hooks/guard-lib.sh
+bash -c 'exit 0' &
+lk_dead=$!
+wait "$lk_dead" 2>/dev/null || true
+sleep 300 &
+lk_live=$!
+lk_start=$(bash -c 'source "$1"; proc_start "$2"' _ "$gl" "$lk_live")
+lk_now=$(date +%s)
+lk_dead_text="$lk_dead $lk_now"
+lk_live_text="$lk_live $lk_now $lk_start"
+mkdir "$lk.lock"
+printf '%s\n' "$lk_dead_text" >"$lk.lock/owner"
+lk_judged=$(cat "$lk.lock/owner")
+rm -rf "$lk.lock"
+mkdir "$lk.lock"
+printf '%s\n' "$lk_live_text" >"$lk.lock/owner"
+check "lock race: the replacement is a live owner, so it is not stale" \
+  bash -c 'source "$1"; ! lock_stale "$2" "$(cat "$2/owner")"' _ "$gl" "$lk.lock"
+check "lock race: a stale break from the old judgment leaves the live replacement" \
+  bash -c 'source "$1"; lock_break "$2" "$3"' _ "$gl" "$lk.lock" "$lk_judged"
+check "lock race: the live lock survives the stale break" test -d "$lk.lock"
+check "lock race: the live lock still names its live owner" test "$(cat "$lk.lock/owner")" = "$lk_live_text"
+check "lock race: no break-lock is left behind" test ! -e "$lk.lock.break"
+check "lock race: a third process cannot take the live lock" \
+  bash -c 'source "$1"; ! lock_acquire "$2" 3' _ "$gl" "$lk.lock"
+check "lock race: the third process's refused acquire keeps the live owner" \
+  test "$(cat "$lk.lock/owner")" = "$lk_live_text"
+
+# A breaker holding the break-lock excludes another breaker: the judged stale lock stays until the
+# break-lock is free, and the same judgment then breaks it.
+rm -rf "$lk.lock"
+mkdir "$lk.lock"
+printf '%s\n' "$lk_dead_text" >"$lk.lock/owner"
+mkdir "$lk.lock.break"
+printf '%s\n' "$lk_live_text" >"$lk.lock.break/owner"
+check "lock break: a judgment waits while another breaker holds the break-lock" \
+  bash -c 'source "$1"; lock_break "$2" "$3"; test -d "$2" && test "$(cat "$2/owner")" = "$3"' _ "$gl" "$lk.lock" "$lk_dead_text"
+rm -rf "$lk.lock.break"
+check "lock break: once the break-lock is free, the same judgment breaks the dead lock" \
+  bash -c 'source "$1"; lock_break "$2" "$3"; test ! -e "$2"' _ "$gl" "$lk.lock" "$lk_dead_text"
+
+# An abandoned break-lock (its owner is dead) is never removed. The waiter refuses at once, its message
+# names the break-lock path and the operator step, and neither lock is touched. The operator removes it.
+mkdir "$lk.lock"
+printf '%s\n' "$lk_dead_text" >"$lk.lock/owner"
+mkdir "$lk.lock.break"
+printf '%s\n' "$lk_dead_text" >"$lk.lock.break/owner"
+check "lock break: an abandoned break-lock refuses the waiter" \
+  bash -c 'source "$1"; ! lock_acquire "$2" 100 2>"$3"' _ "$gl" "$lk.lock" "$lkd/abandoned-err"
+check "lock break: the refusal names the break-lock path and the operator step" \
+  grep -q -F -- "abandoned break-lock $lk.lock.break; operator: verify no live owner, then remove it" "$lkd/abandoned-err"
+check "lock break: the abandoned break-lock is still there, with its owner" \
+  bash -c 'test "$(cat "$1/owner")" = "$2"' _ "$lk.lock.break" "$lk_dead_text"
+check "lock break: the primary lock is untouched by the refusal" \
+  bash -c 'test "$(cat "$1/owner")" = "$2"' _ "$lk.lock" "$lk_dead_text"
+rm -rf "$lk.lock.break"
+# A break-lock whose pid was reused is abandoned too, and an ownerless break-lock older than the
+# stale window is abandoned: both are refused with nothing removed.
+mkdir "$lk.lock.break"
+printf '%s %s 1\n' "$lk_live" "$lk_now" >"$lk.lock.break/owner"
+check "lock break: a break-lock whose pid was reused is refused and kept" \
+  bash -c 'source "$1"; ! lock_acquire "$2" 100 2>/dev/null && test -d "$2.break"' _ "$gl" "$lk.lock"
+rm -rf "$lk.lock.break"
+mkdir "$lk.lock.break"
+touch -d '1 hour ago' "$lk.lock.break"
+check "lock break: an ownerless break-lock older than the stale window is refused and kept" \
+  bash -c 'source "$1"; ! lock_acquire "$2" 100 2>/dev/null && test -d "$2.break"' _ "$gl" "$lk.lock"
+rmdir "$lk.lock.break"
+kill "$lk_live" 2>/dev/null || true
+wait "$lk_live" 2>/dev/null || true
+rm -rf "$lk.lock" "$lk.lock.break"
 
 # ── Finding 7: a worker cannot write config; the coordinator's worktree add runs no hook ──
 GUARD_DIR=$r1/wt-r1 expect_deny "f7: a worker may not write git config" "$WORKER" \
@@ -2829,6 +2926,31 @@ check "f5: a lock whose owner died is broken by lock_acquire, and the enrollment
   as_thread "$r2lk2" L2-dead coordinator add L2-dead wave-r2
 check "f5: the broken lock is gone" test ! -e "$r2lk2.lock"
 
+# A stale break removes only the lock it judged. A live writer that takes the path between the judgment
+# and the rename leaves a live lock: lock_break reads the owner again and moves that lock back, so it is
+# never removed. A lock still judged stale under the same owner is removed.
+r2rc=$r2/lock-race.json
+echo '{}' >"$r2rc"
+mkdir "$r2rc.lock"
+printf '%s %s\n' "$$" "$(date +%s)" >"$r2rc.lock/owner"
+bash -c '. "$1"; lock_break "$2" "99999 1"' _ "$hooks/guard-lib.sh" "$r2rc.lock"
+check "f5 race: a live lock whose owner differs from the judged one is moved back, not removed" test -d "$r2rc.lock"
+check "f5 race: the live owner's pid is intact after the restore" \
+  bash -c "[ \"\$(cut -d' ' -f1 '$r2rc.lock/owner')\" = '$$' ]"
+check "f5 race: no renamed copy is left beside the restored lock" \
+  bash -c "! ls -d '$r2rc.lock'.broken.* 2>/dev/null | grep -q ."
+rm -rf "$r2rc.lock"
+r2rc2=$r2/lock-judged.json
+echo '{}' >"$r2rc2"
+mkdir "$r2rc2.lock"
+bash -c 'exit 0' &
+r2judged=$!
+wait "$r2judged" 2>/dev/null || true
+printf '%s %s\n' "$r2judged" "$(date +%s)" >"$r2rc2.lock/owner"
+r2judged_owner=$(cat "$r2rc2.lock/owner")
+bash -c '. "$1"; lock_break "$2" "$3"' _ "$hooks/guard-lib.sh" "$r2rc2.lock" "$r2judged_owner"
+check "f5 race: a lock still stale under the judged owner is removed" test ! -e "$r2rc2.lock"
+
 # ── Finding 6: removing a candidate clears its predecessor's pointer; unsliced coordinators ──
 r2c=$r2/cand.json
 cat >"$r2c" <<'JSON'
@@ -3112,6 +3234,19 @@ check "pr15 f5: the old unfiltered tuple-only readback is gone" \
   bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
 check "pr15 f5: the APPROVE dedup and readback apply newest-verdict precedence (publish-pr section 3A, check 7)" \
   grep -q -F -- 'The APPROVE must also be the newest verdict for the tuple (`publish-pr` section 3A, check 7)' "$skill"
+
+# Verdict readback is status-neutral: it runs for APPROVE, REQUEST_CHANGES and BLOCKED alike, and the
+# newest-verdict check belongs only to the decision to publish an APPROVE (publish-pr section 3A).
+check "readback: every verdict is read back by its id or URL and checked against the posted Verdict line" \
+  grep -q -F -- 'The post is read back, for every verdict: fetch the returned comment by its id or URL, verify the returned comment by the same trusted-author and exact-line test, and check that its `Verdict:` line equals the verdict that was posted (`APPROVE`, `REQUEST_CHANGES` or `BLOCKED`).' "$skill"
+check "readback: a REQUEST_CHANGES verdict is read back the same way, status-neutral" \
+  grep -q -F -- 'The readback is status-neutral: a `REQUEST_CHANGES` or `BLOCKED` verdict is read back the same way' "$skill"
+check "readback: the readback does not ask for the newest verdict" \
+  grep -q -F -- 'the readback does not ask whether the verdict is the newest for its tuple' "$skill"
+check "readback: the newest-verdict check applies only when deciding to publish an APPROVE" \
+  grep -q -F -- 'The newest-verdict check (`publish-pr` section 3A, check 7) applies only when deciding to publish an APPROVE.' "$skill"
+check "readback: the old readback that required the newest verdict is gone" \
+  bash -c "! grep -q -F -- 'and check that it is now the newest verdict for the tuple' '$skill'"
 
 # ── Fix round 3 for PR #15: legacy schedules, unknown registry state, failed reads ──
 hbref=$here/../../skills/orchestrate/references/heartbeat.md
@@ -4098,6 +4233,14 @@ check "carry26: publish-pr item 7 requires a carry-forward to pass the content r
   grep -q -F -- 'and passes the content rule of section 3A, check 5.' "$cd_pub"
 check "carry26: publish-pr check 5 matches the bar value and source resolved now" \
   grep -q -F -- 'Its `Severity bar:` line has the value and source that publish-pr resolves now' "$cd_pub"
+check "carry27: the status-neutral readback covers a CARRY_FORWARD verdict" \
+  grep -q -F -- 'A `CARRY_FORWARD` verdict is read back the same way, and its `Verdict:` line must equal `CARRY_FORWARD`' "$cd_skill"
+check "carry27: the CARRY_FORWARD readback checks identity, trusted author, tuple and status, not the content rule" \
+  grep -q -F -- 'the readback checks identity, trusted author, the exact tuple and the posted status only' "$cd_skill"
+check "carry27: the CARRY_FORWARD readback leaves the content rule and source approval to publish-pr" \
+  grep -q -F -- 'Its content rule and source approval stay with `publish-pr` section 3A' "$cd_skill"
+check "carry27: the carry-forward teardown follows its readback" \
+  grep -q -F -- 'After the readback, remove that entry with `playbook-registry.sh review remove carry-pr-<n>`' "$cd_skill"
 check "carry26: the content rule reads no commit date, committer date or PR createdAt" \
   lacks 'committer date|dated after|as an instant|creation time of the source' "$cd_pub" "$cd_rf" "$cd_bb" "$cd_blueprint" "$cd_skill"
 check "carry26: publish-pr's carry-forward validation applies the content rule of check 5" \
@@ -4348,6 +4491,711 @@ no_capture() {
 check "r4: no skill, doc or README captures a default-branch OID with \$( (the recipe types the OID in literally)" no_capture
 printf '%s\n' 'oid=$(git -C "<worktree>" rev-parse --verify origin/<default>)' >"$tmp/r4-old-recipe.md"
 check "r4: the capture pin catches the old recipe (self-check)" capture_hits "$tmp/r4-old-recipe.md"
+# ── Coordinator records: record shift-comment and record verdict-comment ──
+# A registered coordinator posts its own shift record and verdicts through the registry, with the
+# body on stdin. The guard allows only that form. The operator pins the record target once, with
+# `coordinator pin`, and an unpinned entry refuses every record (no trust on first use). A verdict
+# goes only to a PR that this coordinator registered as a review entry (`review snapshot --pr` or
+# `review add --pr`): no PR label is read. A fake gh on PATH logs its argv, its stdin and whether the
+# coordinators lock is held during each post. It never reaches the network. An empty thread id runs
+# the registry as the operator's shell, which is the only caller that may pin.
+recbin=$tmp/recbin
+ghlog=$tmp/gh-calls.log
+ghbody=$tmp/gh-body.txt
+ghmode=$tmp/gh-mode
+ghlock=$tmp/gh-lock.txt
+recseed=$tmp/records-seed.json
+recguard=$tmp/records-guard.json
+recreg=$tmp/records-reg.json
+recrev=$tmp/records-reviews.json
+prrev=$tmp/pr-reviews.json
+mkdir -p "$recbin"
+: >"$ghlog"
+: >"$ghbody"
+: >"$ghlock"
+printf ok >"$ghmode"
+cat >"$recbin/gh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$ghlog"
+if [ "\$1 \$2" = "pr view" ]; then
+  echo '{"labels":[]}'
+  exit 0
+fi
+cat >>"$ghbody"
+if [ -d "$recreg.lock" ]; then echo held >>"$ghlock"; else echo free >>"$ghlock"; fi
+[ "\$(cat "$ghmode")" = fail ] && exit 1
+echo "https://example.invalid/comment/1"
+SH
+chmod +x "$recbin/gh"
+
+# Registry fixtures: the seeds are never changed. Each registry case starts from a fresh copy.
+# rec-fresh is unpinned; rec-pinned is pinned to o/r#27. rec-noslice and rec-nosl2 have no slice.
+cat >"$recseed" <<'JSON'
+{
+  "rec-fresh": { "state": "active", "generation": 1, "slice": "M1" },
+  "rec-pinned": { "state": "active", "generation": 1, "slice": "M1", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-drain": { "state": "draining", "draining": true, "handoff_marker": "HM-1", "generation": 1, "slice": "M1", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-cand": { "state": "candidate", "predecessor": "rec-drain", "handoff_marker": "HM-1", "slice": "", "generation": 1 },
+  "rec-ret": { "state": "retired", "retired_by": "takeover", "successor": "rec-fresh", "slice": "M1", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-noslice": { "state": "active", "generation": 1, "record_repo": "o/r", "shift_issue": 27 },
+  "rec-nosl2": { "state": "active", "generation": 1 }
+}
+JSON
+cp "$recseed" "$recguard"
+cp "$recseed" "$recreg"
+
+# The review registry for the records: a PR entry names its PR and the coordinator that registered
+# it. rev-fresh-5 and rev-pinned-5 are registered PRs of their own coordinators, rev-other-6 is
+# another coordinator's PR, and rev-plain has no PR at all.
+cat >"$recrev" <<'JSON'
+{
+  "rev-fresh-5": { "snapshot_root": "/snap/fresh-5", "pr": "o/r#5", "coordinator": "rec-fresh" },
+  "rev-pinned-5": { "snapshot_root": "/snap/pinned-5", "pr": "o/r#5", "coordinator": "rec-pinned" },
+  "rev-other-6": { "snapshot_root": "/snap/other-6", "pr": "o/r#6", "coordinator": "rec-other" },
+  "rev-plain": { "snapshot_root": "/snap/plain" }
+}
+JSON
+
+# rec_as <thread> <registry args...>: the registry, as that thread, against the mutable copies. The
+# review registry is $REC_REVIEWS when the caller sets it, else $recrev.
+rec_as() {
+  local thread=$1
+  shift
+  env -i PATH="$recbin:$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$recreg" \
+    PLAYBOOK_REVIEW_REGISTRY="${REC_REVIEWS:-$recrev}" T3CODE_THREAD_ID="$thread" \
+    bash "$hooks/playbook-registry.sh" "$@"
+}
+
+# rec_expect allow|deny <name> <body> <thread> <registry args...>: pipes the body to the registry.
+rec_expect() {
+  local want=$1 name=$2 body=$3 thread=$4 rc=0
+  shift 4
+  printf '%s\n' "$body" | rec_as "$thread" "$@" >/dev/null 2>"$tmp/rec-err" || rc=$?
+  if { [ "$want" = allow ] && [ "$rc" -eq 0 ]; } || { [ "$want" = deny ] && [ "$rc" -ne 0 ]; }; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL (expected $want, exit $rc): $name -- $(cat "$tmp/rec-err")"
+  fi
+}
+
+# rec_refuse <name> <thread> <registry args...>: the registry refuses the call, with no body.
+rec_refuse() {
+  local name=$1 thread=$2 rc=0
+  shift 2
+  rec_as "$thread" "$@" >/dev/null 2>"$tmp/rec-err" </dev/null || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL (expected a refusal): $name"
+  fi
+}
+
+# rec_body <thread-id> [slice]: a complete, valid shift record that names <thread-id> as the Active
+# coordinator, with one launching child line and the end marker. It validates for that thread and
+# that slice only (M1 by default).
+rec_body() {
+  printf '%s\n' \
+    "Shift record | slice ${2:-M1} | written 2026-11-29T14:20:00+01:00" \
+    'Shift: 2026-11-29T14:20:00+01:00' \
+    "Active coordinator: $1" \
+    'Side chat: none' \
+    'Predecessor: none' \
+    'Generation: 1' \
+    'Generation started: 2026-11-29T14:20:00+01:00' \
+    'Baseline: runs 0, items 0' \
+    'child | none | key-1 | 27 | host-a | PR #none | rec-fresh | launching' \
+    'End of shift record'
+}
+
+oid_a=$(printf 'a%.0s' {1..40})
+oid_b=$(printf 'b%.0s' {1..40})
+shift_text=$(rec_body rec-fresh)
+printf '%s\n' "$shift_text" >"$tmp/expected-body.txt"
+verdict_text=$(printf '%s\n' "Verdict: APPROVE" "Tuple: 5 $oid_a..$oid_b" "Reviewer: p / m / e (route)" \
+  "Severity bar: MED (source: default)" "Read scope: snapshot /s; .git reads: none" "Verified Scope: none")
+
+# No trust on first use: an unpinned entry refuses every record, and a refusal writes nothing.
+before=$(cksum <"$recreg")
+: >"$ghlog"
+rec_expect deny "record: an unpinned coordinator's shift record is refused (no trust on first use)" "$shift_text" rec-fresh record shift-comment o/r#27
+rec_expect deny "record: an unpinned coordinator's verdict is refused (no trust on first use)" "$verdict_text" rec-fresh record verdict-comment o/r#5
+check "record: a refused unpinned record posts nothing" bash -c "! grep -q 'comment' '$ghlog'"
+check "record: a refused unpinned record writes nothing to the registry" reg_same "$recreg" "$before"
+
+# The operator pins the entry once. The operator's shell has an empty thread id; a registered
+# coordinator may not pin, whatever it names.
+cp "$recseed" "$recreg"
+rec_refuse "pin: a registered coordinator may not pin its own entry" rec-fresh coordinator pin rec-fresh M1 o/r#27
+rec_refuse "pin: a registered coordinator may not pin another entry" rec-pinned coordinator pin rec-fresh M1 o/r#27
+rec_refuse "pin: a slice the entry does not have is refused" "" coordinator pin rec-fresh M2 o/r#27
+check "pin: a refused pin writes nothing" reg_same "$recreg" "$(cksum <"$recseed")"
+rec_refuse "pin: an unregistered thread cannot be pinned" "" coordinator pin stranger M1 o/r#27
+rec_refuse "pin: a retired entry cannot be pinned" "" coordinator pin rec-ret M1 o/r#27
+rec_refuse "pin: a target without a number is refused" "" coordinator pin rec-fresh M1 o/r
+check "pin: the operator pins the entry to its slice, repo and shift issue" \
+  rec_as "" coordinator pin rec-fresh M1 o/r#27
+check "pin: the pins are on the entry" \
+  jq -e '.["rec-fresh"].record_repo == "o/r" and .["rec-fresh"].shift_issue == 27 and .["rec-fresh"].slice == "M1"' "$recreg"
+rec_refuse "pin: a pin is set once, another issue is refused" "" coordinator pin rec-fresh M1 o/r#28
+rec_refuse "pin: a pin is set once, another repo is refused" "" coordinator pin rec-fresh M1 o/other#27
+check "pin: the same pin again is a no-op" rec_as "" coordinator pin rec-fresh M1 o/r#27
+check "pin: an unsliced entry takes the slice the operator gives" rec_as "" coordinator pin rec-noslice M3 o/r#27
+check "pin: the slice is set on the unsliced entry, with its pins" \
+  jq -e '.["rec-noslice"].slice == "M3" and .["rec-noslice"].record_repo == "o/r" and .["rec-noslice"].shift_issue == 27' "$recreg"
+rec_refuse "pin: an unsliced entry may not take a slice an active owner already has" "" coordinator pin rec-nosl2 M1 o/r#27
+check "pin: the refused slice is not set" jq -e '.["rec-nosl2"] | has("slice") | not' "$recreg"
+
+# The documented startup, end to end: `coordinator add` with the slice, the operator's pin, then the
+# first shift record, which posts. A second startup that enrolls without a slice gets its slice at pin.
+check "startup: the thread enrolls with its slice" rec_as rec-new coordinator add rec-new M4
+check "startup: the enrolled entry is active with that slice" \
+  jq -e '.["rec-new"].slice == "M4" and .["rec-new"].state == "active"' "$recreg"
+check "startup: the operator pins the entry" rec_as "" coordinator pin rec-new M4 o/r#40
+: >"$ghlog"
+: >"$ghbody"
+rec_expect allow "startup: the first shift record posts after add with slice and pin" "$(rec_body rec-new M4)" rec-new record shift-comment o/r#40
+check "startup: the first record posts to issue 40" grep -q -x -F -- 'issue comment 40 --repo o/r --body-file -' "$ghlog"
+check "startup: the first record is the body that was checked" cmp -s "$ghbody" <(rec_body rec-new M4)
+check "startup (no slice): the thread enrolls with no slice" rec_as rec-new2 coordinator add rec-new2
+rec_expect deny "startup (no slice): an unpinned unsliced entry records nothing" "$(rec_body rec-new2 M5)" rec-new2 record shift-comment o/r#41
+check "startup (no slice): the operator pins it and gives the slice" rec_as "" coordinator pin rec-new2 M5 o/r#41
+rec_expect allow "startup (no slice): the first record posts with the slice the operator gave" "$(rec_body rec-new2 M5)" rec-new2 record shift-comment o/r#41
+
+# Once pinned, the coordinator's own records are allowed on the pinned target. The registry copy is
+# reset first, so this block sees rec-fresh exactly as the pins above left it.
+cp "$recseed" "$recreg"
+rec_as "" coordinator pin rec-fresh M1 o/r#27 >/dev/null
+: >"$ghlog"
+: >"$ghbody"
+: >"$ghlock"
+before_post=$(cksum <"$recreg")
+rec_expect allow "record: the pinned coordinator posts its shift record" "$shift_text" rec-fresh record shift-comment o/r#27
+check "record: gh posts to issue 27 of o/r, with the body on stdin" grep -q -x -F -- 'issue comment 27 --repo o/r --body-file -' "$ghlog"
+check "record: the body reaches gh unchanged" cmp -s "$ghbody" "$tmp/expected-body.txt"
+check "record: the post runs while the coordinators lock is held" grep -q -x held "$ghlock"
+check "record: a post writes nothing to the registry" reg_same "$recreg" "$before_post"
+rec_expect allow "record: another shift record on the pinned issue is allowed" "$shift_text" rec-fresh record shift-comment o/r#27
+rec_expect deny "record: another issue is refused once the shift issue is pinned" "$shift_text" rec-fresh record shift-comment o/r#28
+rec_expect deny "record: another repo is refused once the repo is pinned" "$shift_text" rec-fresh record shift-comment o/other#27
+rec_expect deny "record: a verdict on another repo is refused" "$verdict_text" rec-fresh record verdict-comment o/other#5
+
+# A verdict is authorized by the review entry the coordinator registered for the PR. The slice label
+# plays no part: no PR is read, and a PR with no label at all is allowed when it is registered.
+: >"$ghlog"
+rec_expect allow "review entry: a verdict on a PR the coordinator registered is allowed" "$verdict_text" rec-fresh record verdict-comment o/r#5
+check "review entry: a verdict posts a PR comment on o/r" grep -q -x -F -- 'pr comment 5 --repo o/r --body-file -' "$ghlog"
+check "review entry: no PR label is read for a verdict" bash -c "! grep -q 'pr view' '$ghlog'"
+: >"$ghlog"
+rec_expect deny "review entry: a verdict on an unregistered PR is refused" \
+  "$(sed 's/^Tuple: 5 /Tuple: 7 /' <<<"$verdict_text")" rec-fresh record verdict-comment o/r#7
+rec_expect deny "review entry: a verdict on another coordinator's PR is refused" \
+  "$(sed 's/^Tuple: 5 /Tuple: 6 /' <<<"$verdict_text")" rec-fresh record verdict-comment o/r#6
+rec_expect deny "review entry: a PR that no review entry names is refused" \
+  "$(sed 's/^Tuple: 5 /Tuple: 8 /' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#8
+check "review entry: the refused verdicts post no PR comment" bash -c "! grep -q 'pr comment' '$ghlog'"
+cp "$recrev" "$recrev.keep"
+jq 'del(.["rev-fresh-5"])' "$recrev.keep" >"$recrev"
+rec_expect deny "review entry: a review entry that is removed is no longer live" "$verdict_text" rec-fresh record verdict-comment o/r#5
+printf 'not json\n' >"$recrev"
+rec_expect deny "review entry: an unreadable review registry refuses the verdict" "$verdict_text" rec-fresh record verdict-comment o/r#5
+mv "$recrev.keep" "$recrev"
+check "review entry: the review registry is restored" jq -e 'has("rev-fresh-5")' "$recrev"
+
+# A failed post is reported, and it changes nothing in the registry.
+before_fail=$(cksum <"$recreg")
+printf fail >"$ghmode"
+rec_expect deny "record: a failed gh post is reported" "$shift_text" rec-fresh record shift-comment o/r#27
+check "record: a failed post changes nothing in the registry" reg_same "$recreg" "$before_fail"
+printf ok >"$ghmode"
+
+# Who may record: an unregistered thread, a candidate, a retired coordinator and a draining one.
+cp "$recseed" "$recreg"
+rec_expect deny "record: an unregistered thread records nothing" "$(rec_body stranger)" stranger record shift-comment o/r#27
+rec_expect deny "record: a candidate may not record" "$(rec_body rec-cand)" rec-cand record shift-comment o/r#27
+rec_expect deny "record: a retired coordinator may not record" "$(rec_body rec-ret)" rec-ret record shift-comment o/r#27
+rec_expect allow "record: a draining coordinator posts its shift record on the pinned issue" "$(rec_body rec-drain)" rec-drain record shift-comment o/r#27
+rec_expect deny "record: a draining coordinator may not post a verdict" "$verdict_text" rec-drain record verdict-comment o/r#5
+rec_expect deny "record: a draining coordinator may not move the shift record to another issue" "$(rec_body rec-drain)" rec-drain record shift-comment o/r#28
+
+# Kinds and targets: only the two kinds, and only <owner>/<repo>#<number>.
+rec_expect deny "record: an unknown kind is refused" "$verdict_text" rec-fresh record merge o/r#5
+rec_expect deny "record: a target without a number is refused" "$shift_text" rec-fresh record shift-comment o/r
+rec_expect deny "record: issue 0 is refused" "$shift_text" rec-fresh record shift-comment o/r#0
+rec_expect deny "record: a dot-dot repo is refused" "$shift_text" rec-fresh record shift-comment o/..#27
+rec_expect deny "record: a target with a trailing character is refused" "$shift_text" rec-fresh record shift-comment o/r#27x
+
+# Body prefixes and empty bodies: refused before any lock, and nothing is written.
+cp "$recseed" "$recreg"
+before=$(cksum <"$recreg")
+rec_expect deny "record: a shift record must start with Shift record |" 'Notice | x' rec-pinned record shift-comment o/r#27
+rec_expect deny "record: the prefix must be exact, with the space and the bar" 'Shift record|x' rec-pinned record shift-comment o/r#27
+rec_expect deny "record: a verdict must start with Verdict:" "$shift_text" rec-pinned record verdict-comment o/r#5
+rec_expect deny "record: an empty body is refused" '' rec-pinned record shift-comment o/r#27
+check "record: refused records write nothing to the registry" reg_same "$recreg" "$before"
+
+# Validation: a body is checked by the reader's rules before the post (shift-record.md, "Validation").
+# Each variant below edits the valid record of rec-pinned. Lines are inserted before the end marker,
+# which is the last line of a valid record.
+rpb=$(rec_body rec-pinned)
+rec_expect allow "validate: a complete record of the caller's slice is allowed" "$rpb" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a last line cut short is refused" \
+  "$(sed '/^child /s/ | rec-fresh | launching$//' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a record truncated before its Baseline line is refused" "$(sed '/^Baseline/,$d' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a record without its Shift line is refused" "$(sed '/^Shift: /d' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a shift id that is a word, not an id, is refused" "$(sed '/^Shift: /s/.*/Shift: typo/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a shift id of 12 characters with uppercase hex is refused" "$(sed '/^Shift: /s/.*/Shift: 0123456789AB/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a shift id of 11 hex characters is refused" "$(sed '/^Shift: /s/.*/Shift: 0123456789a/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a shift id of 12 lowercase hex characters is allowed" "$(sed '/^Shift: /s/.*/Shift: 0123456789ab/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a legacy shift id, the written timestamp, is allowed" "$(sed '/^Shift: /s/.*/Shift: 2026-11-29T14:20:00+01:00/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a record without its Generation line is refused" "$(sed '/^Generation: 1$/d' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a milestone other than the slice is refused" "$(sed '1s/slice M1/slice M2/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a timestamp without an offset is refused" "$(sed '1s/+01:00$//' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: an Active coordinator other than the caller is refused" "$(rec_body rec-fresh)" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a free text line is refused" "$(sed '/^End of shift record/i Notice | not a record line' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a policy line after a ledger line is refused" \
+  "$(sed '/^End of shift record/i Holds: M1 | reason | operator | 2026-11-29 | release' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a Lanes line between the header and the ledger is allowed" \
+  "$(sed '/^child /i Lanes: host-a / lane-1 | verified | 2026-11-29T14:30:00+01:00 | probe task-1' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a Lanes line with an unknown status is refused" \
+  "$(sed '/^child /i Lanes: host-a / lane-1 | maybe | 2026-11-29T14:30:00+01:00 | probe' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a child line with an unknown state is refused" "$(sed '/^child /s/| launching$/| sleeping/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a PR line is allowed" "$(sed '/^End of shift record/i pr | #5 | rec-pinned | rec-pinned' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a PR line with no number is refused" "$(sed '/^End of shift record/i pr | five | rec-pinned | rec-pinned' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a task line with a verified fingerprint is allowed" \
+  "$(sed "/^End of shift record/i task | t-1 -> t-2 | Title | verified sha256:$(printf 'c%.0s' {1..64})" <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a task line with a short fingerprint is refused" \
+  "$(sed '/^End of shift record/i task | t-1 -> t-2 | Title | verified sha256:abc' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a Takeover complete line that names another thread is refused" \
+  "$(sed '/^Baseline/a Takeover complete: rec-other 2026-11-29T14:30:00+01:00' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a Takeover complete line that names the Active coordinator is allowed" \
+  "$(sed '/^Baseline/a Takeover complete: rec-pinned 2026-11-29T14:30:00+01:00' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a Handoff line with an unknown mode is refused" \
+  "$(sed '/^Baseline/a Handoff: HM-1 | sideways | open | 2026-11-29T14:30:00+01:00' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a Handoff line in the open state is allowed" \
+  "$(sed '/^Baseline/a Handoff: HM-1 | soft | open | 2026-11-29T14:30:00+01:00' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a final record with Shift ended is allowed" \
+  "$(sed '/^End of shift record/i Shift ended: 2026-11-29T15:00:00+01:00' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: Shift ended with a Rotation pending line is refused" \
+  "$(sed '/^Baseline/a Rotation pending: generation 2 since 2026-11-29T14:30:00+01:00; triggers runtime; state waiting' <<<"$rpb" | sed '/^End of shift record/i Shift ended: 2026-11-29T15:00:00+01:00')" \
+  rec-pinned record shift-comment o/r#27
+
+# The end marker: the last line of every shift record. A record cut short before it is refused, and
+# nothing may follow it.
+rec_expect deny "end: a record without its end marker is refused (truncated)" "$(sed '$d' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "end: a record cut after a ledger line, before the marker, is refused" \
+  "$(sed '$d' <<<"$rpb" | sed '/^child /a pr | #5 | rec-pinned | rec-pinned')" rec-pinned record shift-comment o/r#27
+rec_expect deny "end: a line after the end marker is refused" "$(printf '%s\nchild | none | key-2 | 27 | host-a | PR #none | rec-pinned | launching\n' "$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "end: a second end marker is refused" "$(printf '%s\nEnd of shift record\n' "$rpb")" rec-pinned record shift-comment o/r#27
+
+# Verdicts: the header lines of blind-review section 5, and a Tuple that names this PR.
+rec_expect allow "validate: a verdict with its record lines is allowed" "$verdict_text" rec-pinned record verdict-comment o/r#5
+rec_expect deny "validate: a verdict without its Read scope line is refused" \
+  "$(sed '/^Read scope/d' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "validate: a verdict whose Tuple names another PR is refused" \
+  "$(sed 's/^Tuple: 5 /Tuple: 6 /' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "validate: a verdict with a short base OID is refused" \
+  "$(sed "s/^Tuple: 5 $oid_a/Tuple: 5 abc/" <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "validate: a Reviewer line without its route is refused" \
+  "$(sed 's/ (route)$//' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "validate: a Severity bar line without its source is refused" \
+  "$(sed 's/ (source: default)$//' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "validate: an unknown verdict word is refused" \
+  "$(sed 's/^Verdict: APPROVE/Verdict: MAYBE/' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
+
+# BLOCKED: the prescribed forms of blind-review section 0, which name no snapshot when none was read.
+# A BLOCKED posted after an APPROVE for the same tuple is accepted; readers then take the newest.
+blocked_text=$(printf '%s\n' "Verdict: BLOCKED" "Tuple: 5 $oid_a..$oid_b" "Reviewer: p / m / e (route)" \
+  "Severity bar: MED (source: default)" "Read scope: snapshot unavailable" "snapshot missing")
+: >"$ghbody"
+rec_expect allow "blocked: an APPROVE for the tuple is posted first" "$verdict_text" rec-pinned record verdict-comment o/r#5
+rec_expect allow "blocked: a BLOCKED after an APPROVE for the same tuple is accepted" "$blocked_text" rec-pinned record verdict-comment o/r#5
+check "blocked: the BLOCKED record is the newest verdict posted" \
+  bash -c "grep '^Verdict:' '$ghbody' | tail -1 | grep -qx 'Verdict: BLOCKED'"
+rec_expect allow "blocked: the snapshot-changed form (the snapshot root named) is accepted" \
+  "$(sed 's/^Read scope: .*/Read scope: snapshot \/snap\/pinned-5; .git reads: none/' <<<"$blocked_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "blocked: a BLOCKED without its Reviewer line is refused" "$(sed '/^Reviewer/d' <<<"$blocked_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "blocked: a BLOCKED with an unknown read scope is refused" \
+  "$(sed 's/^Read scope: .*/Read scope: somewhere/' <<<"$blocked_text")" rec-pinned record verdict-comment o/r#5
+rec_expect deny "blocked: the unavailable form is refused for an APPROVE" \
+  "$(sed 's/^Verdict: BLOCKED/Verdict: APPROVE/' <<<"$blocked_text")" rec-pinned record verdict-comment o/r#5
+
+carry=$(printf '%s\n' "Verdict: CARRY_FORWARD" "Tuple: 5 $oid_b..$oid_a" \
+  "From: $oid_a..$oid_b, APPROVE comment https://example.invalid/c/1" "Classification: MECHANICAL_CARRY_FORWARD" \
+  "Evidence: p1 p2; base delta paths: docs/x.md" "Recorded by: rec-pinned")
+rec_expect allow "validate: a carry-forward record with its six lines is allowed" "$carry" rec-pinned record verdict-comment o/r#5
+rec_expect deny "validate: a carry-forward record with an extra line is refused" "$(printf '%s\nextra\n' "$carry")" \
+  rec-pinned record verdict-comment o/r#5
+
+# A posted CARRY_FORWARD readback allows the teardown (orchestrate step 4): the record posts while its
+# carry-pr entry is registered, then `review remove carry-pr-<n>`, which the readback precedes, takes the
+# entry, and the record is refused from then on.
+carry_rev=$tmp/carry-reviews.json
+# rev-pinned-5 (another entry for o/r#5 by the same coordinator) is dropped from the copy, so the PR is
+# authorized by the carry-pr entry alone and the refusal after the teardown is not due to another entry.
+jq 'del(.["rev-pinned-5"]) + {"carry-pr-5": {"snapshot_root": "/snap/carry-5", "pr": "o/r#5", "coordinator": "rec-pinned"}}' "$recrev" >"$carry_rev"
+REC_REVIEWS=$carry_rev rec_expect allow "carry: the CARRY_FORWARD record posts while its carry-pr entry is registered" \
+  "$carry" rec-pinned record verdict-comment o/r#5
+REC_REVIEWS=$carry_rev rec_as rec-pinned review remove carry-pr-5 >/dev/null 2>&1
+check "carry: the teardown after the readback removes the carry-pr entry" jq -e 'has("carry-pr-5") | not' "$carry_rev"
+REC_REVIEWS=$carry_rev rec_expect deny "carry: the CARRY_FORWARD record is refused once the teardown took the entry" \
+  "$carry" rec-pinned record verdict-comment o/r#5
+
+# The review entries made by the review commands: `review add --pr` and `review snapshot --pr` each
+# record the PR and the caller, and the verdict then follows the entry until `review remove`.
+echo '{}' >"$prrev"
+mkdir -p "$tmp/pr9-snap"
+pr_as() {
+  local thread=$1
+  shift
+  env -i PATH="$recbin:$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$recreg" \
+    PLAYBOOK_REVIEW_REGISTRY="$prrev" T3CODE_THREAD_ID="$thread" \
+    bash "$hooks/playbook-registry.sh" "$@"
+}
+check "review add --pr: a coordinator registers a reviewer for its PR" \
+  pr_as rec-pinned review add rev-pr9 "$tmp/pr9-snap" --pr o/r#9
+check "review add --pr: the entry records the PR and the coordinator" \
+  jq -e '.["rev-pr9"] | .pr == "o/r#9" and .coordinator == "rec-pinned" and .snapshot_root != null' "$prrev"
+check "review snapshot --pr: a snapshot registration records the PR and the coordinator" \
+  bash -c "snap11=\$(env -i PATH='$PATH' HOME='$home' PLAYBOOK_COORDINATOR_REGISTRY='$recreg' PLAYBOOK_REVIEW_REGISTRY='$prrev' T3CODE_THREAD_ID=rec-fresh bash '$hooks/playbook-registry.sh' review snapshot --pr o/r#11 rev-snap11 '$src' '$snap_base' '$snap_head') && test -d \"\$snap11\" && jq -e '.[\"rev-snap11\"] | .pr == \"o/r#11\" and .coordinator == \"rec-fresh\"' '$prrev' >/dev/null"
+refuses "review add --pr: a PR that is not owner/repo#number is refused" \
+  pr_as rec-fresh review add rev-pr10 "$tmp/pr9-snap" --pr o/r
+refuses "review add --pr: a registration with --pr and no caller is refused" \
+  pr_as "" review add rev-pr12 "$tmp/pr9-snap" --pr o/r#12
+check "review add without --pr: the entry names no PR, so it authorizes no verdict" \
+  bash -c "env -i PATH='$PATH' HOME='$home' PLAYBOOK_COORDINATOR_REGISTRY='$recreg' PLAYBOOK_REVIEW_REGISTRY='$prrev' T3CODE_THREAD_ID=rec-fresh bash '$hooks/playbook-registry.sh' review add rev-plain9 '$tmp/pr9-snap' && jq -e '.[\"rev-plain9\"] | has(\"pr\") | not' '$prrev' >/dev/null"
+pr9_verdict=$(sed 's/^Tuple: 5 /Tuple: 9 /' <<<"$verdict_text")
+REC_REVIEWS=$prrev rec_expect allow "review add --pr: the verdict on the registered PR is allowed" "$pr9_verdict" rec-pinned record verdict-comment o/r#9
+pr_as rec-pinned review remove rev-pr9 >/dev/null
+REC_REVIEWS=$prrev rec_expect deny "review add --pr: the verdict is refused once the entry is removed" "$pr9_verdict" rec-pinned record verdict-comment o/r#9
+
+# Verdict before teardown: the post needs the review entry, so it runs while the entry exists, and a
+# verdict is refused once `review remove` has taken the entry. Each case starts from its own copy.
+cp "$recseed" "$recreg"
+ord_rev=$tmp/order-reviews.json
+cp "$recrev" "$ord_rev"
+: >"$ghlog"
+REC_REVIEWS=$ord_rev rec_expect allow "order: the verdict posts while its review entry exists" "$verdict_text" rec-pinned record verdict-comment o/r#5
+check "order: the post ran while the entry was still registered" jq -e 'has("rev-pinned-5")' "$ord_rev"
+REC_REVIEWS=$ord_rev rec_as rec-pinned review remove rev-pinned-5 >/dev/null 2>&1
+check "order: the removal took the entry" jq -e 'has("rev-pinned-5") | not' "$ord_rev"
+REC_REVIEWS=$ord_rev rec_expect deny "order: the verdict is refused once the removal took the entry" "$verdict_text" rec-pinned record verdict-comment o/r#5
+check "order: only the first verdict reached gh" test "$(grep -c 'pr comment' "$ghlog")" -eq 1
+
+# Lock order: a verdict takes the reviews lock second. While a live writer holds it, the verdict waits,
+# is refused, posts nothing, and releases the coordinators lock it took first.
+rl_rev=$tmp/lock-reviews.json
+cp "$recrev" "$rl_rev"
+mkdir "$rl_rev.lock"
+printf '%s %s\n' "$$" "$(date +%s)" >"$rl_rev.lock/owner"
+: >"$ghlog"
+REC_REVIEWS=$rl_rev rec_expect deny "lock: a verdict is refused while a live writer holds the reviews lock" "$verdict_text" rec-pinned record verdict-comment o/r#5
+rm -rf "$rl_rev.lock"
+check "lock: the refused verdict posted nothing" bash -c "! grep -q 'pr comment' '$ghlog'"
+check "lock: the refused verdict released the coordinators lock it had taken" test ! -d "$recreg.lock"
+
+# Concurrent removal: a verdict holds the reviews lock from its entry check to its post. A `review
+# remove` started during the post waits for that lock, so the post still finds the entry. The fake gh
+# sleeps while the removal waits, then records whether the entry is still there when it posts.
+race_rev=$tmp/race-reviews.json
+race_reg=$tmp/race-records.json
+race_bin=$tmp/racebin
+race_seen=$tmp/race-seen.txt
+mkdir -p "$race_bin"
+cp "$recseed" "$race_reg"
+cp "$recrev" "$race_rev"
+: >"$race_seen"
+# The fake gh is synchronized, not timed: it touches $race_entered when the post reaches it, then
+# blocks until the test touches $race_release. A release that never comes records "timeout", which
+# fails the post's check; the post never proceeds on its own.
+race_entered=$tmp/race-entered
+race_release=$tmp/race-release
+rm -f "$race_entered" "$race_release"
+cat >"$race_bin/gh" <<SH
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "pr view" ]; then
+  echo '{"labels":[]}'
+  exit 0
+fi
+cat >/dev/null
+: >"$race_entered"
+waited=0
+until [ -e "$race_release" ]; do
+  if [ "\$waited" -ge 300 ]; then echo timeout >>"$race_seen"; echo "https://example.invalid/comment/2"; exit 0; fi
+  sleep 0.1
+  waited=\$((waited + 1))
+done
+if jq -e 'has("rev-pinned-5")' "$race_rev" >/dev/null 2>&1; then echo present >>"$race_seen"; else echo gone >>"$race_seen"; fi
+echo "https://example.invalid/comment/2"
+SH
+chmod +x "$race_bin/gh"
+(printf '%s\n' "$verdict_text" | env -i PATH="$race_bin:$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$race_reg" \
+  PLAYBOOK_REVIEW_REGISTRY="$race_rev" T3CODE_THREAD_ID=rec-pinned bash "$hooks/playbook-registry.sh" \
+  record verdict-comment o/r#5 >/dev/null 2>&1; echo $? >"$tmp/race-rc") &
+race_pid=$!
+race_entered_ok=0
+for _ in $(seq 100); do
+  if [ -e "$race_entered" ]; then race_entered_ok=1; break; fi
+  sleep 0.1
+done
+check "race: the post reached gh while it held the reviews lock" \
+  bash -c 'test "$1" = 1 && test -d "$2.lock"' _ "$race_entered_ok" "$race_rev"
+race_rm_rc=0
+race_rm_out=$tmp/race-rm-rc
+rm -f "$race_rm_out"
+(env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$race_reg" PLAYBOOK_REVIEW_REGISTRY="$race_rev" \
+  bash "$hooks/playbook-registry.sh" review remove rev-pinned-5 >/dev/null 2>&1; echo $? >"$race_rm_out") &
+race_rm_pid=$!
+# The removal runs while the post is held. It must not finish: it needs the reviews lock.
+sleep 1
+check "race: review remove has not finished while the post is held" \
+  bash -c 'test ! -e "$1" && kill -0 "$2"' _ "$race_rm_out" "$race_rm_pid"
+touch "$race_release"
+wait "$race_pid"
+wait "$race_rm_pid"
+race_rm_rc=$(cat "$race_rm_out" 2>/dev/null || echo missing)
+check "race: the verdict posted while the entry was still registered" grep -q -x -F -- present "$race_seen"
+check "race: the verdict exits 0" test "$(cat "$tmp/race-rc")" = 0
+check "race: the removal waited for the post and then succeeded" test "$race_rm_rc" = 0
+check "race: the entry is gone after the removal, and no lock is left held" \
+  bash -c "jq -e 'has(\"rev-pinned-5\") | not' '$race_rev' >/dev/null && test ! -d '$race_rev.lock' && test ! -d '$race_reg.lock'"
+
+# Doc-order pins. before <file> <first> <second>: the first line holding <first> comes before the first
+# line holding <second>. A string with no line fails.
+before() {
+  local a b
+  a=$(grep -n -F -m1 -- "$2" "$1" | cut -d: -f1)
+  b=$(grep -n -F -m1 -- "$3" "$1" | cut -d: -f1)
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+check "order doc: the orchestrate review flow posts the verdict before the reviewer's teardown" \
+  before "$skill" 'Post every verdict with' 'comes after this post and its readback'
+check "order doc: the orchestrate step 6 teardown follows the posted and read-back verdict" \
+  grep -q -F -- 'after the final verdict is posted and read back (step 4), never before' "$skill"
+check "order doc: the carry-forward entry is removed after its record is posted" \
+  before "$skill" 'then post the record with `record verdict-comment`' 'review remove carry-pr-<n>'
+check "order doc: blind-review tears the reviewer down after the post and its readback" \
+  grep -q -F -- 'Teardown** after the coordinator has posted the final verdict and read it back (section 5)' "$bb"
+check "order doc: blind-review removes the snapshot only after the posted verdict" \
+  grep -q -F -- 'the snapshot is removed only after that verdict is posted and read back (section 5)' "$bb"
+check "order doc: the README says a verdict needs its entry, so the teardown comes after the post" \
+  grep -q -F -- 'after its verdict is posted and read back: `record verdict-comment` refuses a PR whose review entry is gone.' "$readme"
+check "order doc: the README records the reviews lock taken second for a verdict" \
+  grep -q -F -- 'so `review remove` waits for the post or is refused and cannot delete the entry in between' "$readme"
+check "order doc: the old teardown-before-post sentence is gone from orchestrate" \
+  bash -c "! grep -q -F -- 'Then tear the reviewer down with the matching command' '$skill'"
+check "order doc: the old teardown-before-post sentence is gone from blind-review" \
+  bash -c "! grep -q -F -- 'after the final verdict (section 4a), once the reviewer has finished' '$bb'"
+check "order doc: the old snapshot sentence is gone from blind-review" \
+  bash -c "! grep -q -F -- 'and the snapshot is removed after it.' '$bb'"
+
+# One-time migration of a live record written before the end marker (shift-record.md, "Migration").
+check "migrate: a valid pre-marker record is migrated once, by a copy" \
+  grep -q -F -- 'is migrated once, and only by copying it.' "$shr"
+check "migrate: the copy keeps every line unchanged and ends with the end marker" \
+  grep -q -F -- 'ends with `End of shift record` as its last line.' "$shr"
+check "migrate: a copy that changes any other line is not a migration" \
+  grep -q -F -- 'A copy that changes any other line is not a migration' "$shr"
+check "migrate: a reader never accepts an unmarked record, whatever its other lines say" \
+  grep -q -F -- 'a reader never accepts an unmarked record, whatever its other lines say' "$shr"
+check "migrate: a pre-marker record with its renewal fields is not repaired by the legacy repair" \
+  grep -q -F -- 'is not repaired here: it is migrated by a copy' "$shr"
+check "migrate: the orchestrate startup names the one-time migration and the unmarked original" \
+  grep -q -F -- 'migrated once: the operator, or the coordinator through `record shift-comment`, posts a copy' "$skill"
+check "migrate: the orchestrate startup says readers never accept the unmarked original" \
+  grep -q -F -- 'Readers never accept the unmarked original' "$skill"
+
+# The size bound: a body over 65536 bytes is refused before any lock is taken, and nothing is posted.
+{ printf 'Shift record | slice M1 | written x\n'; head -c 70000 /dev/zero | tr '\0' a; } >"$tmp/big-body.txt"
+: >"$ghlog"
+big_rc=0
+rec_as rec-pinned record shift-comment o/r#27 <"$tmp/big-body.txt" >/dev/null 2>"$tmp/big-err" || big_rc=$?
+check "size: a body over 65536 bytes is refused" test "$big_rc" -ne 0
+check "size: an oversize body posts nothing" test ! -s "$ghlog"
+
+# The lock covers the check and the post. A coordinator drained or retired while a record waits for
+# the lock is refused on the state it reads under the lock, and the record posts nothing.
+race_case() {
+  local name=$1 filter=$2 race_pid race_rc
+  cp "$recseed" "$recreg"
+  : >"$ghlog"
+  mkdir "$recreg.lock"
+  printf '%s %s\n' "$$" "$(date +%s)" >"$recreg.lock/owner"
+  (printf '%s\n' "$verdict_text" | rec_as rec-pinned record verdict-comment o/r#5 >/dev/null 2>"$tmp/race-err"; echo $? >"$tmp/race-rc") &
+  race_pid=$!
+  sleep 1
+  jq "$filter" "$recreg" >"$recreg.next" && mv "$recreg.next" "$recreg"
+  rm -rf "$recreg.lock"
+  wait "$race_pid"
+  race_rc=$(cat "$tmp/race-rc")
+  check "$name: the record is refused" test "$race_rc" -ne 0
+  check "$name: nothing is posted" bash -c "! grep -q 'pr comment' '$ghlog'"
+}
+race_case "race: drained while waiting" '.["rec-pinned"].state = "draining" | .["rec-pinned"].draining = true'
+race_case "race: retired while waiting" '.["rec-pinned"].state = "retired" | .["rec-pinned"].retired_by = "retire"'
+
+# Takeover, drain and retire take the same lock, so none can land inside a record's check and post.
+cp "$recseed" "$recreg"
+mkdir "$recreg.lock"
+printf '%s %s\n' "$$" "$(date +%s)" >"$recreg.lock/owner"
+rec_refuse "lock: a drain waits for the lock a record holds, and is refused" rec-pinned drain HM-9
+rm -rf "$recreg.lock"
+check "lock: the refused drain left the entry active" jq -e '.["rec-pinned"].state == "active"' "$recreg"
+
+# A delayed live writer: its lock is older than the stamp rule ever allowed, but its owner is alive,
+# so the lock is never broken. The drain is refused while the writer holds it, and the registry is
+# unchanged, so nothing lands mid-post.
+cp "$recseed" "$recreg"
+sleep 120 &
+live_w=$!
+mkdir "$recreg.lock"
+printf '%s %s %s\n' "$live_w" "$(($(date +%s) - 3600))" "$(awk '{print $22}' "/proc/$live_w/stat")" >"$recreg.lock/owner"
+rec_refuse "lock: a drain is refused while a live writer holds a lock older than 30 seconds" rec-pinned drain HM-9
+check "lock: the live writer's lock is still held" test -d "$recreg.lock"
+check "lock: the drain during a live writer changed nothing" reg_same "$recreg" "$(cksum <"$recseed")"
+kill "$live_w" 2>/dev/null || true
+wait "$live_w" 2>/dev/null || true
+rm -rf "$recreg.lock"
+
+# A pid that is alive but has another start time is a reused pid: its lock is broken, and the drain
+# goes through.
+cp "$recseed" "$recreg"
+mkdir "$recreg.lock"
+printf '%s %s %s\n' "$$" "$(date +%s)" 1 >"$recreg.lock/owner"
+check "lock: a reused pid's lock is broken, and the drain goes through" rec_as rec-pinned drain HM-9
+check "lock: the drain took effect" jq -e '.["rec-pinned"].state == "draining"' "$recreg"
+
+# Takeover carries the pins to the successor, so the successor cannot move the shift record. The
+# other active entry on the slice would refuse the takeover, so this block removes it from its copy.
+cp "$recseed" "$recreg"
+jq 'del(.["rec-fresh"], .["rec-pinned"])' "$recseed" >"$recreg"
+check "takeover: the candidate takes over from the draining shift" rec_as rec-cand takeover rec-drain HM-1
+check "takeover: the successor inherits the repo, the shift issue and the slice" \
+  jq -e '.["rec-cand"].record_repo == "o/r" and .["rec-cand"].shift_issue == 27 and .["rec-cand"].slice == "M1"' "$recreg"
+rec_expect deny "takeover: the successor may not move the shift record to another issue" "$(rec_body rec-cand)" rec-cand record shift-comment o/r#28
+rec_expect allow "takeover: the successor posts its shift record on the inherited issue" "$(rec_body rec-cand)" rec-cand record shift-comment o/r#27
+
+# Guard: the coordinator's shell may carry only that form, and the pins are read from its entry.
+sh_ok="echo 'Shift record | slice M1 | written 2026-11-29T14:20:00+01:00' | playbook-registry.sh record shift-comment"
+vd_ok="echo 'Verdict: APPROVE' | playbook-registry.sh record verdict-comment"
+RG_FRESH=(PLAYBOOK_COORDINATOR_REGISTRY="$recguard" T3CODE_THREAD_ID=rec-fresh)
+RG_PIN=(PLAYBOOK_COORDINATOR_REGISTRY="$recguard" T3CODE_THREAD_ID=rec-pinned)
+RG_DRAIN=(PLAYBOOK_COORDINATOR_REGISTRY="$recguard" T3CODE_THREAD_ID=rec-drain)
+RG_CAND=(PLAYBOOK_COORDINATOR_REGISTRY="$recguard" T3CODE_THREAD_ID=rec-cand)
+RG_RET=(PLAYBOOK_COORDINATOR_REGISTRY="$recguard" T3CODE_THREAD_ID=rec-ret)
+RG_NOSLICE=(PLAYBOOK_COORDINATOR_REGISTRY="$recguard" T3CODE_THREAD_ID=rec-noslice)
+expect_deny "guard record: an unpinned coordinator may not post its shift record" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27")" "${RG_FRESH[@]}"
+expect_deny "guard record: an unpinned coordinator may not post a verdict" "$COORD" \
+  "$(bash_call "$vd_ok o/r#5")" "${RG_FRESH[@]}"
+expect_deny "guard record: an entry with no slice may not post its shift record" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27")" "${RG_NOSLICE[@]}"
+expect_allow "guard record: the pinned coordinator posts its shift record on the pinned issue" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27")" "${RG_PIN[@]}"
+expect_deny "guard record: the pinned coordinator may not post on another issue" "$COORD" \
+  "$(bash_call "$sh_ok o/r#28")" "${RG_PIN[@]}"
+expect_deny "guard record: the pinned coordinator may not post on another repo" "$COORD" \
+  "$(bash_call "$sh_ok o/other#27")" "${RG_PIN[@]}"
+expect_deny "guard record: a verdict may not go to another repo" "$COORD" \
+  "$(bash_call "$vd_ok o/other#5")" "${RG_PIN[@]}"
+expect_allow "guard record: a verdict on the pinned repo passes the guard (the registry checks the review entry)" "$COORD" \
+  "$(bash_call "$vd_ok o/r#5")" "${RG_PIN[@]}"
+expect_allow "guard record: a draining coordinator posts its shift record on the pinned issue" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27")" "${RG_DRAIN[@]}"
+expect_deny "guard record: a draining coordinator may not post on another issue" "$COORD" \
+  "$(bash_call "$sh_ok o/r#28")" "${RG_DRAIN[@]}"
+expect_deny "guard record: a draining coordinator may not post a verdict" "$COORD" \
+  "$(bash_call "$vd_ok o/r#5")" "${RG_DRAIN[@]}"
+expect_deny "guard record: a candidate may not record" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27")" "${RG_CAND[@]}"
+expect_deny "guard record: a retired coordinator may not record" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27")" "${RG_RET[@]}"
+expect_deny "guard pin: a coordinator may not pin its own record target" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator pin rec-fresh M1 o/r#27')" "${RG_FRESH[@]}"
+expect_deny "guard pin: a coordinator may not pin another entry" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator pin rec-cand M1 o/r#27')" "${RG_PIN[@]}"
+expect_deny "guard pin: a draining coordinator may not pin" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator pin rec-drain M1 o/r#27')" "${RG_DRAIN[@]}"
+expect_deny "guard record: an unknown kind is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record merge o/r#5')" "${RG_PIN[@]}"
+expect_deny "guard record: a record without a target is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment')" "${RG_PIN[@]}"
+expect_deny "guard record: a target without a number is refused" "$COORD" \
+  "$(bash_call "$sh_ok o/r")" "${RG_PIN[@]}"
+expect_deny "guard record: issue 0 is refused" "$COORD" \
+  "$(bash_call "$sh_ok o/r#0")" "${RG_PIN[@]}"
+expect_deny "guard record: a target with a trailing character is refused" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27x")" "${RG_PIN[@]}"
+expect_deny "guard record: a dot-dot owner is refused" "$COORD" \
+  "$(bash_call "$sh_ok ../r#27")" "${RG_PIN[@]}"
+expect_deny "guard record: a dot-dot repo is refused" "$COORD" \
+  "$(bash_call "$sh_ok o/..#27")" "${RG_PIN[@]}"
+expect_deny "guard record: a glob in the target is refused" "$COORD" \
+  "$(bash_call "$sh_ok o/*#27")" "${RG_PIN[@]}"
+expect_deny "guard record: an expansion in the target is refused" "$COORD" \
+  "$(bash_call "$sh_ok o/r#\$N")" "${RG_PIN[@]}"
+expect_deny "guard record: a command substitution in the target is refused" "$COORD" \
+  "$(bash_call 'echo "Shift record | x" | playbook-registry.sh record shift-comment "$(echo o/r#27)"')" "${RG_PIN[@]}"
+expect_deny "guard record: an extra option after the target is refused" "$COORD" \
+  "$(bash_call "$sh_ok o/r#27 --body x")" "${RG_PIN[@]}"
+expect_deny "guard record: a body file cannot be written for it" "$COORD" \
+  "$(bash_call "echo 'Shift record | x' > $tmp/body.md")" "${RG_PIN[@]}"
+expect_deny "guard record: a body file cannot be read into it" "$COORD" \
+  "$(bash_call "playbook-registry.sh record shift-comment o/r#27 < $tmp/body.md")" "${RG_PIN[@]}"
+for c in 'gh pr comment 5 --body "Verdict: APPROVE"' 'gh pr review 5 --approve' 'gh pr merge 5 --squash' \
+  'gh pr edit 5 --title x' 'gh pr close 5'; do
+  expect_deny "guard record: the shell keeps refusing $c" "$COORD" "$(bash_call "$c")" "${RG_PIN[@]}"
+done
+expect_allow "guard record: a thread not in the registry is not guarded here" "$COORD" \
+  "$(bash_call "$sh_ok o/r#28")" PLAYBOOK_COORDINATOR_REGISTRY="$recguard" T3CODE_THREAD_ID=stranger
+
+# Doc checks: the coordinator posts through the registry, the operator pins the target, a refused
+# write is a kit gap, and a verdict is read back before any merge or handoff.
+check "record docs: SKILL.md posts the shift record through the registry" \
+  grep -q -F -- 'playbook-registry.sh record shift-comment' "$sk"
+check "record docs: SKILL.md no longer posts the shift record with gh issue comment" \
+  lacks 'gh issue comment <shift-issue>' "$sk"
+check "record docs: SKILL.md posts every verdict through the registry, on every host" \
+  grep -q -F -- 'on every host, whether or not the host has a PR comment capability' "$sk"
+check "record docs: SKILL.md no longer lists the host PR comment capability as posting path (a)" \
+  lacks '[(]a[)] through the host' "$sk"
+check "record docs: asking the owner to disable a guard is never a recovery step" \
+  grep -q -F -- 'Asking the owner to disable or bypass a guard is never a recovery step.' "$sk"
+check "record docs: a write the guard refuses is reported as a kit gap" \
+  grep -q -F -- 'a write the guard refuses is reported as a kit gap' "$sk"
+check "record docs: the shift-record reference says how to write a record" \
+  grep -q -F -- 'playbook-registry.sh record shift-comment' "$sr"
+check "record docs: the final shift record is posted through the registry" \
+  grep -q -F -- 'Post the final shift record with `playbook-registry.sh record shift-comment' "$rt"
+check "record docs: the README host mapping names the registry form" \
+  grep -q -F -- 'playbook-registry.sh record verdict-comment' "$readme"
+check "record docs: the README registry table lists record" \
+  grep -q -F -- '| `record shift-comment\|verdict-comment' "$readme"
+check "pin docs: the README registry table lists coordinator pin, operator only" \
+  grep -q -F -- '| `coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>`' "$readme"
+check "pin docs: the shift-record reference gives the operator's pin command" \
+  grep -q -F -- 'playbook-registry.sh coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>' "$sr"
+check "pin docs: a coordinator never runs coordinator pin, and a refused record is reported" \
+  grep -q -F -- 'A coordinator never runs `coordinator pin`' "$sr"
+check "pin docs: SKILL.md says an unpinned shift waits on the operator and never bypasses the guard" \
+  grep -q -F -- 'The operator pins it once, and the shift waits until it is pinned' "$sk"
+check "pin docs: the startup enrolls the thread with its slice" \
+  grep -q -F -- 'coordinator add "${PLAYBOOK_THREAD_ID:-$T3CODE_THREAD_ID}" <slice>' "$sk"
+check "review docs: a verdict goes only to a PR this coordinator registered with --pr" \
+  grep -q -F -- 'registered with `review snapshot --pr` or `review add --pr`' "$sk"
+check "review docs: the slice label is not a condition of a verdict" \
+  lacks 'carries the label' "$sk"
+check "verify docs: nothing is enqueued, merged or handed off before the readback" \
+  grep -q -F -- 'Nothing is enqueued, merged or handed off until that readback passes' "$sk"
+check "verify docs: the shift-record verdict path names the readback that follows it" \
+  grep -q -F -- 'the readback of section 4, step 4 follows it' "$sr"
+check "end marker docs: the shift-record reference requires the End of shift record line" \
+  grep -q -F -- 'End of shift record' "$sr"
+check "issue 27: the shift record holds the handoff and the review ledger, with no file of either" \
+  grep -q -F -- 'Neither has a file' "$sr"
+check "publish-pr: section 3A reads the verdict comment again before publishing" \
+  grep -q -F -- 'this section reads it again before publishing' "$cd_pub"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

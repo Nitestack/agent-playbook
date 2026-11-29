@@ -131,64 +131,120 @@ session_branch() {
 # ── Locks ──────────────────────────────────────────────────────────────
 #
 # A registry lock is a directory made with mkdir, "<registry>.lock". Its holder writes
-# "<pid> <epoch-seconds>" into <lock>/owner. A waiter breaks a lock whose owner is dead
-# (kill -0 fails) or whose stamp is older than LOCK_STALE_SECONDS, so a crashed writer
-# never blocks the guards for good. A lock with no usable owner is judged by its age.
+# "<pid> <epoch-seconds> <process start>" into <lock>/owner. The start is field 22 of
+# /proc/<pid>/stat (proc_start), so the owner names one process even after a pid is reused.
+#
+# A lock is broken only when its owner is provably gone:
+#   - kill -0 fails for the recorded pid (the process is dead), or
+#   - the pid is alive but its start time differs from the recorded one (the pid was reused).
+# A live owner keeps its lock however old the lock is: the waiter waits, and lock_acquire
+# refuses after its tries. The age rule applies only to a lock with no usable owner, where the
+# writer died before it wrote one, or is about to write it. The writer of a registry change
+# holds the lock across its whole check and write, so a stale break can never land inside it.
 #
 # Limit (documented, not fixed): kill -0 answers only for a pid in this PID namespace. A
-# live owner in another namespace, such as a container, looks dead, so its lock is broken;
-# the age rule is the only backstop there.
+# live owner in another namespace, such as a container, looks dead, so its lock is broken.
+# Without /proc the start time is unknown, and only kill -0 decides.
 #
-# A stale lock is broken by one rename to "<lock>.broken.<pid>.<n>", then removed. The
-# rename is the claim: of several waiters only one wins, and a waiter that loses finds no
-# lock and simply retries the normal acquire. A renamed lock is never moved back. A live
-# writer may re-create the lock between the judgment and the rename; that lock is removed
-# with the stale one. The window is one rename wide. Registry writes stay atomic (a
-# temporary file, then mv), so the registry itself is never left half-written.
+# A stale lock is broken only under a second lock, "<lock>.break", taken with mkdir. The break-lock
+# holder reads the owner of <lock> again and removes <lock> only when that text is exactly the
+# owner the waiter judged, and lock_stale still holds for it. No live lock is ever renamed, so a
+# live replacement stays on its path: a stale judgment cannot vacate it, and no third process can
+# take the path from under its holder. A waiter that finds the break-lock held by a live breaker
+# retries later.
+# A break-lock is never recovered automatically. One whose owner is dead, whose pid was reused, or
+# that has no usable owner and is older than the stale window is abandoned: the waiter refuses at
+# once, prints "abandoned break-lock <path>; operator: verify no live owner, then remove it", and
+# touches neither lock. The operator removes the break-lock by hand. Until then registry writes are
+# refused (fail closed).
+# Limit (documented, not fixed): bash has no compare-and-remove. A breaker killed inside its
+# few-millisecond section leaves an abandoned break-lock, and the registry then refuses every break
+# of that lock until the operator removes it. The registry itself stays atomic (a temporary file,
+# then mv), so it is never left half-written.
 
 LOCK_STALE_SECONDS=30
-LOCK_BREAK_N=0
 
-# lock_stale <lock> <owner-text>: true when the lock may be broken.
+# proc_start <pid>: the start time of a process (field 22 of /proc/<pid>/stat, clock ticks since
+# boot), or nothing when /proc does not give it. It is compared, never printed to a user.
+proc_start() {
+  local stat rest
+  local -a fields=()
+  stat=$(cat -- "/proc/$1/stat" 2>/dev/null) || return 0
+  rest=${stat##*) }
+  read -r -a fields <<<"$rest" || true
+  if [ "${#fields[@]}" -ge 20 ]; then printf '%s' "${fields[19]}"; fi
+  return 0
+}
+
+# lock_stale <lock> <owner-text>: true when the lock may be broken. See the notes above.
 lock_stale() {
-  local lock=$1 owner=$2 pid="" stamp="" now
+  local lock=$1 owner=$2 pid="" stamp="" start="" now cur
   now=$(date +%s)
-  read -r pid stamp _ <<<"$owner" || true
+  read -r pid stamp start _ <<<"$owner" || true
   if [[ $pid =~ ^[0-9]+$ && $stamp =~ ^[0-9]+$ ]]; then
     kill -0 "$pid" 2>/dev/null || return 0
-  else
-    stamp=$(stat -c %Y -- "$lock" 2>/dev/null) || return 1
+    if [[ $start =~ ^[0-9]+$ ]]; then
+      cur=$(proc_start "$pid")
+      if [ -n "$cur" ] && [ "$cur" != "$start" ]; then return 0; fi
+    fi
+    return 1
   fi
+  stamp=$(stat -c %Y -- "$lock" 2>/dev/null) || return 1
   [ $((now - stamp)) -gt "$LOCK_STALE_SECONDS" ]
 }
 
-# lock_break <lock>: rename the lock once to a unique name and remove it. Called only for a
-# lock that lock_stale judged stale. mv -T never moves the lock into an existing directory.
+# lock_break <lock> <judged-owner>: break a stale lock, or do nothing. <judged-owner> is the owner
+# text the caller read before it judged the lock stale. The break runs under "<lock>.break", taken
+# with mkdir: while it is held, nobody else removes <lock>, and <lock> cannot be re-created (mkdir
+# fails while it exists), so the owner text read under the break-lock is the text that stays on the
+# path. It is removed only when that text equals <judged-owner> and lock_stale still holds for it,
+# which a fresh replacement by a live writer never does: its owner text differs, and for a lock with
+# no owner yet its directory is new. When the break-lock is held by a live breaker this call returns
+# 0 at once and the caller retries. When the break-lock is abandoned (lock_stale holds for it) this
+# call removes nothing, prints the "abandoned break-lock" message and returns 2: the operator removes
+# it. Nothing here renames a lock.
+# The single-argument form has no judgment to check: its caller asserts the lock is dead, and the
+# lock is removed under the break-lock without reading its owner. lock_acquire never uses it.
 lock_break() {
-  local lock=$1 moved
-  LOCK_BREAK_N=$((LOCK_BREAK_N + 1))
-  moved="$lock.broken.$$.$LOCK_BREAK_N"
-  if mv -T -- "$lock" "$moved" 2>/dev/null; then
-    rm -rf -- "$moved"
+  local lock=$1 judged=${2-} brk bowner cur
+  brk="$lock.break"
+  if ! mkdir -- "$brk" 2>/dev/null; then
+    bowner=$(cat -- "$brk/owner" 2>/dev/null) || bowner=""
+    if lock_stale "$brk" "$bowner"; then
+      printf 'abandoned break-lock %s; operator: verify no live owner, then remove it\n' "$brk" >&2
+      return 2
+    fi
+    return 0
   fi
+  printf '%s %s %s\n' "$$" "$(date +%s)" "$(proc_start "$$")" >"$brk/owner" || true
+  if [ "$#" -lt 2 ]; then
+    rm -rf -- "$lock"
+  else
+    cur=$(cat -- "$lock/owner" 2>/dev/null) || cur=""
+    if [ "$cur" = "$judged" ] && lock_stale "$lock" "$cur"; then
+      rm -rf -- "$lock"
+    fi
+  fi
+  rm -rf -- "$brk"
   return 0
 }
 
 # lock_acquire <lock> <tries>: take the lock, waiting 0.1 s per try and breaking a stale
 # one. Returns 1 when it is still held after <tries> tries. A live owner's lock is never
-# broken.
+# broken, so a waiter that outlasts its tries is refused instead. An abandoned break-lock is
+# never removed, so the waiter returns 1 at once, with the "abandoned break-lock" message.
 lock_acquire() {
   local lock=$1 max=$2 tries=0 owner
   until mkdir -- "$lock" 2>/dev/null; do
     owner=$(cat -- "$lock/owner" 2>/dev/null) || owner=""
     if lock_stale "$lock" "$owner"; then
-      lock_break "$lock"
+      lock_break "$lock" "$owner" || return 1
     fi
     tries=$((tries + 1))
     if ((tries >= max)); then return 1; fi
     sleep 0.1
   done
-  printf '%s %s\n' "$$" "$(date +%s)" >"$lock/owner" || true
+  printf '%s %s %s\n' "$$" "$(date +%s)" "$(proc_start "$$")" >"$lock/owner" || true
   return 0
 }
 
