@@ -6096,6 +6096,77 @@ check "wait docs: the README says the guard denies t3_thread_wait to a coordinat
 check "wait docs: the README no longer documents t3_thread_wait as the wait tool" \
   lacks 'finishes \| `t3_thread_wait`' "$readme"
 
+# ── UI evidence on the exact head (#38) ──
+# Text pins for the rule, then scenarios on fixture records. The publisher's gate is
+# publish-pr section 3A, check 8; the scenario gate below mirrors that documented rule on fixtures.
+cd_bp=$here/../../docs/universal-blueprint.md
+check "ui38: the policy template defines the UI paths line as globs, one line" \
+  bash -c "grep -q -F -- '- **UI paths.** ' '$cd_pol' && grep -q -F -- '\`UI paths: <glob>, <glob>, ...\`' '$cd_pol'"
+check "ui38: an absent UI paths line means no path is UI" \
+  grep -q -F -- 'When the line is absent, no path counts as UI' "$cd_pol"
+check "ui38: blind-review reads UI paths from the default branch, with the bar's source rule" \
+  bash -c "grep -q -F -- '- **UI paths and evidence.**' '$cd_bb' && grep -q -F -- 'the coordinator reads the \`UI paths:\` line of the policy on the default branch' '$cd_bb'"
+check "ui38: blind-review requires browser-verify on the exact head before a UI APPROVE" \
+  grep -q -F -- 'the coordinator runs `browser-verify` on the exact head before it posts an `APPROVE`' "$cd_bb"
+check "ui38: the reviewer never runs browser-verify and never reads the UI line as an input" \
+  grep -q -F -- 'The reviewer reads the diff and never runs `browser-verify`.' "$cd_bb"
+check "ui38: the record line is UI evidence: <head_oid> (browser-verify: <evidence-dir>)" \
+  grep -q -F -- '`UI evidence: <head_oid> (browser-verify: <evidence-dir>)`' "$cd_bb"
+check "ui38: the UI evidence record line is required on an APPROVE for a UI diff" \
+  grep -q -F -- 'It is required on an `APPROVE` for a UI diff.' "$cd_bb"
+check "ui38: a UI evidence line naming another head is refused by blind-review" \
+  grep -q -F -- 'A `UI evidence:` line naming any other head is refused' "$cd_bb"
+check "ui38: the registry checks only the header lines, so the publisher is the UI gate" \
+  grep -q -F -- 'the publisher (`publish-pr` section 3A, check 8) is the gate for this line' "$cd_bb"
+check "ui38: publish-pr check 8 reads UI paths from the default branch" \
+  bash -c "grep -q -F -- '8. **UI evidence.** Take the \`UI paths:\` line of \`docs/review-policy.md\` on the default branch' '$cd_pub'"
+check "ui38: publish-pr check 8 requires the UI evidence SHA to equal the expected head" \
+  grep -q -F -- 'and its SHA must equal `expected_head_oid`' "$cd_pub"
+check "ui38: publish-pr check 8 refuses with no UI evidence for the head" \
+  grep -q -F -- 'refuses with `no UI evidence for <expected_head_oid>`' "$cd_pub"
+check "ui38: publish-pr check 8 refuses two UI evidence lines as a failed read" \
+  grep -q -F -- 'Two or more such lines is a failed read.' "$cd_pub"
+check "ui38: a carry-forward of a UI diff goes to a fresh full review" \
+  grep -q -F -- 'A carry-forward of a UI diff is refused the same way' "$cd_pub"
+check "ui38: a diff with no UI path needs no UI evidence line" \
+  grep -q -F -- 'A diff with no UI path needs no UI evidence line.' "$cd_pub"
+check "ui38: browser-verify report names the head SHA it ran on" \
+  grep -q -F -- 'the report carries the line `UI evidence: <full head SHA> (browser-verify: <evidence-dir>)`' "$cd_bv"
+check "ui38: uncommitted work never produces a UI evidence line" \
+  grep -q -F -- 'Uncommitted work has no head SHA, so it never produces that line.' "$cd_bv"
+check "ui38: council-review carries the same UI evidence line and SHA, owned by blind-review" \
+  grep -q -F -- 'The summary also carries the `UI evidence:` line of `blind-review` section 5 with the same SHA' "$cd_council"
+check "ui38: the blueprint points its UI rule at publish-pr check 8" \
+  grep -q -F -- '`skills/publish-pr` section 3A, check 8' "$cd_bp"
+check "ui38: no skill claims a UI READY status" \
+  bash -c "! grep -rqF -- 'UI READY' '$here/../../skills' && ! grep -qF -- 'UI READY' '$cd_bp'"
+
+# Scenario gate: publish-pr check 8 on one APPROVE record. ui_gate <ui: 1 when a changed path matches
+# a UI paths glob, 0 otherwise> <record text> <expected_head_oid>. It accepts (0) or refuses (1).
+ui_gate() {
+  local ui=$1 record=$2 head=$3 n=0 line sha=""
+  [ "$ui" = 1 ] || return 0
+  while IFS= read -r line; do
+    case $line in
+      'UI evidence: '*) n=$((n + 1)); sha=$(awk '{print $3}' <<<"$line") ;;
+    esac
+  done <<<"$record"
+  [ "$n" -eq 1 ] && [ "$sha" = "$head" ]
+}
+ui_refused() { ! ui_gate "$@"; }
+ui_head=$(printf 'a%.0s' {1..40})
+ui_other=$(printf 'b%.0s' {1..40})
+ui_base=$(printf 'c%.0s' {1..40})
+ui_record=$(printf 'Verdict: APPROVE\nTuple: 7 %s..%s\nReviewer: p / m / e (route)\nSeverity bar: MED (source: default)\nRead scope: snapshot /snap; .git reads: none' "$ui_base" "$ui_head")
+check "ui38 scenario: a UI APPROVE without UI evidence is refused" ui_refused 1 "$ui_record" "$ui_head"
+check "ui38 scenario: UI evidence on another head is refused" \
+  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev)' "$ui_record" "$ui_other")" "$ui_head"
+check "ui38 scenario: two UI evidence lines are refused as a failed read" \
+  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev/a)\nUI evidence: %s (browser-verify: /ev/b)' "$ui_record" "$ui_head" "$ui_head")" "$ui_head"
+check "ui38 scenario: a UI APPROVE whose UI evidence matches the head is accepted" \
+  ui_gate 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev)' "$ui_record" "$ui_head")" "$ui_head"
+check "ui38 scenario: a non-UI diff needs no UI evidence" ui_gate 0 "$ui_record" "$ui_head"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
