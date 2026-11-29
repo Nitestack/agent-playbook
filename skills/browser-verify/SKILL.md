@@ -11,7 +11,7 @@ Use this whenever a task changes web UI, layout, routing or client-side API beha
 1. **Serve the exact candidate build.** Use a freshly built bundle or the live dev server of the current worktree. Never a stale build or a cached artifact.
 2. **Drive a real browser.** Use the browser tooling the session provides, ideally in a way the user can watch; see `README.md` for host mappings. Do not rely on `curl` or unit tests alone.
 3. **Check every changed route and interaction:**
-   - Capture a screenshot frame of the page at the mobile and desktop widths, and inspect layout, contrast, overflow and responsive behavior. If no screenshot frames come back, a width cannot be set, or the owner wants to look at the UI, read `references/screenshot-fallback.md`.
+   - Capture a screenshot frame of the page at the mobile and desktop widths, and inspect layout, contrast, overflow and responsive behavior. Success is per route and width: a screenshot counts only when `innerWidth` and `innerHeight` match in the same page. If any route and width pair is not verified this way, or the owner wants to look at the UI, read `references/screenshot-fallback.md`.
    - Check keyboard focus and every interactive control: buttons, forms, dialogs and links.
    - Expect zero `console.error` entries, zero uncaught page errors, and zero unexpected HTTP 4xx or 5xx responses on happy paths.
    - Exercise at least one error or empty state where the change makes one reachable.
