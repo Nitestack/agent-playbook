@@ -9,12 +9,13 @@ An orchestrator is a **dispatcher, not a mechanic**. It owns scheduling, triage,
 
 ## 0. Shift Model
 - **1 orchestrator thread = 1 shift = 1 milestone slice.** Never one thread per ticket, never one thread for the whole project.
-- A shift **renews or rotates** when any trigger fires:
-  - `compactions >= 2`, or
+- A shift **renews** when any trigger fires:
+  - `compactions >= 2` (when the host exposes it), or
   - `dispatches_in_shift >= 40`, or
   - `shift_age >= 6h`, or
-  - the milestone slice is complete.
-- Renewal is proactive. Do not wait for the thread to break. Section 5 says how.
+  - the thread's size passes `runs >= 60` or `items >= 600` since the generation started.
+- The heartbeat evaluates these every pass from host facts (`references/rotation.md`), so renewal needs no registry entry. Renewal is automatic and proactive, one per trigger, and it never waits for the thread to break. Section 5 says how.
+- A **complete slice retires** the coordinator instead (section 5, "Shift End").
 
 ## 1. Unified Startup (Mandatory)
 Run this startup in **every** context: Generation 1, each in-place renewal, and each rotated successor. Rebuild ground truth from external authorities, never from memory:
@@ -35,7 +36,7 @@ Run this startup in **every** context: Generation 1, each in-place renewal, and 
    Side chat: <side-chat thread-id, or none>
    Predecessor: <thread-id, or none>
    ```
-   Post a new record, never an edit, whenever the active coordinator or the side chat changes. An in-place renewal changes neither, so it posts none.
+   Post a new record, never an edit, whenever the active coordinator or the side chat changes. An in-place renewal keeps the four fields and posts a record only to write its generation (`references/rotation.md`).
 6. Ensure a **thread-bound 20-minute heartbeat** is scheduled while any open PR or active child exists, after step 5 so its first run finds a record. Its prompt is the heartbeat template shipped with the `bootstrap-repo` skill (`heartbeat.template.md`), filled as `references/heartbeat.md` says. Never rewrite the prompt on a wakeup.
 
 ## 2. Role Boundary
@@ -98,7 +99,7 @@ On every wakeup run this pass once, then end the turn:
    - Approval evidence for the exact tuple, with required CI green on the exact head: **Tier 1 landing defaults to the operator.** Report the PR as ready to land. Hand off to `publish-pr` only when a dedicated exact-head publisher is configured (fire and forget).
 3. **Refill slots.** Count running implementers per host and launch the next ready ticket with `ticket-implement`, following "Launching a child" in section 2.
 4. **Sweep.** Settle every child thread whose terminal result you have read (on T3 Code, `t3_thread_organize`). A thread whose result you have not read stays open. Run `safe-cleanup` only for PRs confirmed merged, and route it to a named executor or the operator with host access. A guarded coordinator does not run cleanup.
-5. **Check rotation.** Run `playbook-registry.sh status` and renew or rotate when it reports `ROTATE_DUE`.
+5. **Check rotation.** Evaluate the triggers in `references/rotation.md` from the host's facts, and run its renewal when one fires. Retire the coordinator when the slice is complete. `playbook-registry.sh status`, when the coordinator is registered, adds `ROTATE_DUE` as one more trigger.
 6. **Stop the turn.** Children and async publish jobs run on their own.
 
 ## 4a. Owner Decisions Side Chat
@@ -112,13 +113,17 @@ One separate chat per shift holds every owner decision, so this thread stays rea
 
 ## 5. Renew This Shift
 
-### Default: In-Place Renewal
-Use this when the host can refresh context in the same thread (a fresh-context send or a context clear).
-1. Run `playbook-registry.sh renew`. It bumps the generation `G -> G+1`, resets `started_at`, preserves `cancel_count`, and prints a compact recovery packet.
-2. Trigger fresh context on the same thread.
-3. Run the section 1 startup.
+### Default: Automatic In-Place Renewal
+Use this when the host can refresh context in the same thread (a fresh-context send to the thread itself, or a context clear). It runs on its own when a trigger fires, from the heartbeat or the wakeup pass.
+1. Record the state in a pending shift record, then send the recovery packet to the same thread with fresh context.
+2. The fresh context commits the new generation in the shift record, then runs the section 1 startup.
+
+`references/rotation.md` has the triggers, the packet and the commit, and it makes each renewal happen once. `playbook-registry.sh renew` is an optional bump of the registry's generation, run at the commit when the thread is registered.
 
 The thread ID, guard registration, PR watches, heartbeat, side chat and live child callbacks all carry over. Healthy workers are not drained.
+
+### Shift End: Retire
+When the slice is complete, the coordinator retires itself. The owner never unregisters it by hand. Follow `references/rotation.md`, "Slice complete: retire". The command is `playbook-registry.sh coordinator retire <thread-id> --confirm-no-children --confirm-no-publishes`. It refuses while any worker or review child is registered, and the two flags say that you checked the host's task listing and the publish records first.
 
 ### Fallback: Fenced New-Thread Rotation
 Use this only when the thread identity must change: the host lacks fresh context, the thread is wedged, or the model must switch.

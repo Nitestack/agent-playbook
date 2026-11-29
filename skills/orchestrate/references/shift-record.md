@@ -26,9 +26,24 @@ The body is valid only when all of these hold:
    - `Active coordinator: <thread-id>`
    - `Side chat: <thread-id, or none>`
    - `Predecessor: <thread-id, or none>`
-3. Every thread id and the shift id is a non-empty token with no spaces.
+3. Up to four renewal lines may follow, in this order, each at most once. A record without them is valid, and it means generation 1 with a zero baseline (see "Renewal fields"):
+   - `Generation: <n>`
+   - `Generation started: <ISO 8601 with offset>`
+   - `Baseline: runs <r>, items <i>`
+   - `Rotation pending: generation <n+1>; triggers <list>; state <one line>`
+4. Every thread id and the shift id is a non-empty token with no spaces.
 
 The **shift id** is the `written` timestamp of the shift's first record, the one Generation 1 posts. Every later record of that shift copies it unchanged, and a new shift gets a new id. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`), so an E1 from an older shift never matches this one.
+
+## Renewal fields
+
+The renewal fields hold the generation state that `rotation.md` needs on every pass. They are the only state a pass reads from the record.
+
+- `Generation` and `Generation started` are set by a commit record, the one that starts a generation. Shift age is measured from `Generation started`, or from the shift id before any renewal.
+- `Baseline` holds the thread's run and item counts at the start of the generation. Size triggers count from it.
+- `Rotation pending` is set by the record that a pass posts before it sends a renewal. The commit record for that generation removes it, so a pending record is the last one of its generation. A pass never posts a second pending record for the same generation.
+
+The fields are written in the order above, and only a newer record changes them, so a successor reads the same state from the record as the predecessor did.
 
 ## Unreadable records
 
