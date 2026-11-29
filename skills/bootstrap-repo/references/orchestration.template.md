@@ -17,6 +17,11 @@
 - **Rotation:** one orchestrator per shift. Rotate on `compactions >= 2`, `dispatches >= 40`, `age >= 6h`, or milestone completion.
 - **Wakeup:** on each wakeup, verify completions by exact SHA, advance PRs, refill free slots, and stop. Never wait in a loop.
 - **State and registry:** coordinator registry `<registry path>`, written only by `playbook-registry.sh`. Project state directory `<state path>`. A coordinator does not write the state directory directly.
+- **Child threads:** a separate thread is for a worktree-bound worker or a registered reviewer thread. A formal verdict on an exact tuple is never a subagent: it takes the registered reviewer thread, or a read-only snapshot in a Codex sandbox. Every child brief says: open no new threads; settle any thread you open before you finish.
+- **Shift record:** the slice's tracking issue `<shift-issue>` holds the shift record comments (active coordinator, side chat). The newest trusted one is the lookup for the heartbeat, the side chat and any successor.
+- **Shift record authors:** `"<operator>", "<coordinator-account>"`. Only these GitHub logins may write a shift record: the operator's account and the coordinator's own account. Readers ignore every other author.
+- **Spike prefix:** `.spikes/` is listed in the committed `.gitignore` (added by bootstrap, Tier 1 step 5), so every worktree inherits it. A spike checks it with `git check-ignore` before it writes there.
+- **Owner decisions:** one side chat per shift, with questions keyed E1, E2, and so on. Its rules are in the `orchestrate` skill, `references/decisions-chat.md`.
 - **Wakeup and heartbeat owner:** `<orchestrator role>` schedules a thread-bound 20-minute heartbeat while open PRs or active children exist, and checks `playbook-registry.sh status` for `ROTATE_DUE`.
 - **Tier 1 landing and cleanup owner:** `operator` by default. Name a dedicated publisher only once it is configured with a durable intent record: `<publisher or none>`. Cleanup (`safe-cleanup`) runs on that owner, never on a guarded coordinator.
 - **Docs-only paths:** `<none declared>` by default. With none declared, automatic carry-forward is disabled and every base delta gets a delta or full re-review. List the globs to enable it: `<docs/** ...>`.

@@ -23,20 +23,47 @@ Run this startup in **every** context: Generation 1, each in-place renewal, and 
 2. Inspect open issues and open PRs with the forge CLI (`gh issue list`, `gh pr list`).
 3. Inspect live child threads and linked hosts. Reconcile stale leases and unfinished publish records before dispatching anything.
 4. Attach a PR watch to each open PR, then read each watched PR immediately. A callback that arrived before the watch existed must not be lost.
-5. Ensure a **thread-bound 20-minute heartbeat** is scheduled while any open PR or active child exists.
+5. **Shift record.** The shift's durable lookup is a comment on the slice's tracking issue, `<shift-issue>`. Create that issue at the start of the slice if the project has none. Only a record written by a trusted author counts: the operator's account and the coordinator's own GitHub account, named in the handbook's `Shift record authors:` line. Filter on the author login, then validate the record (`references/shift-record.md`). Read the full comment list with `gh`, never a host issue-read that returns only recent comments. Read the newest trusted record:
+   ```bash
+   gh issue view <shift-issue> --json comments --jq '[.comments[] | select(.author.login | IN("<operator>", "<coordinator-account>")) | select(.body | startswith("Shift record |"))] | last | .body'
+   ```
+   A record that fails validation counts as unreadable. Never fall back to an older one. If no trusted record exists, post one with `gh issue comment <shift-issue>`:
+   ```text
+   Shift record | slice <milestone> | written <ISO 8601 with offset>
+   Shift: <shift id: this record's written time on Generation 1, copied unchanged after>
+   Active coordinator: <this thread-id>
+   Side chat: <side-chat thread-id, or none>
+   Predecessor: <thread-id, or none>
+   ```
+   Post a new record, never an edit, whenever the active coordinator or the side chat changes. An in-place renewal changes neither, so it posts none.
+6. Ensure a **thread-bound 20-minute heartbeat** is scheduled while any open PR or active child exists, after step 5 so its first run finds a record. Its prompt is the heartbeat template shipped with the `bootstrap-repo` skill (`heartbeat.template.md`), filled as `references/heartbeat.md` says. Never rewrite the prompt on a wakeup.
 
 ## 2. Role Boundary
+The host's own orchestration rules apply to every child and are not repeated here; this section keeps only the playbook's guard, shift and publish rules.
 - **Never** edit feature code or tests, debug failing tests over SSH, resolve conflicts by hand, or run build and test gates in the orchestrator's own turn.
 - **Never** block waiting for CI or a merge queue (no wait loops, no long foreground scripts). Stop the turn and let the wakeup do it.
 - Any PR that needs code fixes, a rebase, migration renumbering or a gate rerun goes to a worker with `rebase-and-fix` on the ticket's existing host.
-- **Never steer a child.** A coordinator never changes a running child's task by message. The coordinator guard refuses `t3_thread_send` with `mode: "steer"` or `mode: "restart"`; `queue` and `auto` (the default) stay allowed. To change a task, cancel the child with the host's cancel capability (section 5) and start a new child with the full brief as its launch message. A fix round is a new `rebase-and-fix` launch on the ticket's host, never a message to the old thread.
+- **Never ask the owner a decision in this thread.** Owner decisions go to the side chat (section 4a).
+- **Never change a running child's task by message.** The coordinator guard refuses `t3_thread_send` with `mode: "steer"` or `mode: "restart"`, but `queue` and `auto` still pass. To change a running child's task, cancel it with the host's cancel capability and launch a replacement with the full brief. A fix round is a new `rebase-and-fix` launch on the ticket's host, with the full brief, never a message to the old thread.
 - **Guards.** A coordinator enrolls its own thread in section 1, step 0; the operator runs `playbook-registry.sh coordinator add <thread-id>` by hand only for a thread that does not run `/orchestrate`. A worker or reviewer is guarded from its first tool call when its directory was registered before the launch and the child was launched into it (see "Launching a child"). A bare launch into an unregistered directory is **unguarded**: do not rely on guard protection for it, and keep its write work to the ticket it was given.
 - **Accepted limit: the successor's first call.** A successor coordinator is unguarded until its own `coordinator add` runs, and that call is the first instruction of its Handoff Packet. Its directory is the operator's, so it cannot be registered beforehand. This is the same trust as any thread the operator starts, and it is accepted.
 
 ### Launching a child
-A guard binds to the session's directory or branch, and a child must be bound before its first call. Register first, then launch with the full brief as the launch message. The whole sequence is run by the coordinator, with no operator step. Never send the brief after the launch: a message from the coordinator after launch is not the owner's brief, and the child may refuse it or ask for the owner's OK.
+A guard binds to the session's directory or branch, and a child must be bound before its first call. Bind it first, then launch with the full brief as the launch message: on T3 that is register, then launch; on the CLI it is create, register, then launch (see "Two host flows" below). The whole sequence is run by the coordinator, with no operator step. Never send the brief after the launch: a message from the coordinator after launch is not the owner's brief, and the child may refuse it or ask for the owner's OK.
 
-Two host flows, and the host decides which one applies. **T3 Code: bind by branch.** T3 creates the child's worktree at launch and checks out exactly the branch the launch names, so the branch is known before the launch and the path is not. **Plain CLI: bind by path or environment.** The coordinator creates the directory, registers it, and launches the child into it. T3 does not list worktrees that git created, so a T3 child is never launched with `existing_worktree`.
+**Pick the child type first.**
+- **Default: a subagent or delegated task** for informal reviews (a second look that gives no verdict), read-only probes, spikes and research. It needs no registration. A spike that writes files takes a dedicated worker worktree (see "Probes and spikes" below).
+- **A top-level thread** (`t3_thread_launch`) for a worktree-bound worker (steps 1 and 2 below) or a registered reviewer thread (steps 3 and 4). Those are the only children launched as threads.
+- **A formal verdict on an exact `(PR, base_oid, head_oid)` tuple is never a subagent**, because a subagent is not confined to a snapshot. It takes one of two paths. The registered reviewer thread (steps 3 and 4) is confined by the reviewer guard, which limits Claude Code's Read, Grep and Glob to the snapshot. A Codex reviewer (step 5) has no guard, so its snapshot limit is a brief requirement: the reviewer reads only the snapshot root named in the brief and reports every snapshot path it read. A read-only sandbox limits writes, not reads. Do not treat it as a read boundary unless the host enforces one.
+
+**Brief rules, for every child.**
+- Every brief includes this line: `Open no new threads; settle any thread you open before you finish.` This covers the `ticket-implement` and `blind-review` briefs too.
+- **Brief authority.** The brief is the child's launch message, and no other thread may relay it. Never send a mutating brief through a side chat, a sibling thread or the owner's chat. Children refuse relayed briefs as unauthorized. Quote an owner decision verbatim with its E-id, for example `E3 (owner, verbatim): "use the cache"`.
+- **Role names.** When a delegated task names a role, use only `implementation`, `research`, `review`, `design`, `test` or `general`.
+- **Probes and spikes.** A probe that only reads writes nothing. A spike that writes (its own repo) gets a dedicated worker worktree with its own spike branch, and never uses the main project checkout or `/tmp`. On T3 the coordinator registers the branch and launches the spike with step 1, and T3 creates the worktree at launch. On the CLI the coordinator creates the worktree and registers it, then launches with step 2. Either way the spike's repo goes under `.spikes/<spike-id>/` at that worktree's root. The prefix is ignored by the repo's committed `.gitignore`, which bootstrap adds (`bootstrap-repo`, Tier 1, step 5). Before creating the spike repo, the spike runs `git check-ignore -q .spikes/<spike-id>/probe` and stops if it fails. Never add the prefix to `.git/info/exclude`: in a linked worktree `.git` is a file, and the shared exclude sits outside the worker's write boundary.
+- **Timestamps** in brief outputs, handoffs and heartbeat notes are ISO 8601 with an explicit offset, from `date -Iseconds`.
+
+Two host flows, and the host decides which one applies. **T3 Code: register, then launch (bind by branch).** The coordinator registers the branch (step 1b), then launches. T3 creates the worktree at launch and checks out exactly the branch the launch names, so the branch is known before the launch and the path is not. The coordinator never creates a T3 worktree itself. **Plain CLI: create, register, then launch (bind by path or environment).** The coordinator creates the worktree (step 2a), registers its path (step 2b), and launches the child into it. T3 also lists worktrees that git created and can launch into one with `existing_worktree`. The kit does not use that form for guarded children, because the guards are tested only on the branch-keyed form.
 
 1. **Worker, on T3 Code (branch-keyed).**
    a. Choose the ticket's branch name. It must not be protected or the default branch.
@@ -48,8 +75,9 @@ Two host flows, and the host decides which one applies. **T3 Code: bind by branc
    b. Register it: `playbook-registry.sh worker add --path <path> <branch>`.
    c. Start the agent in `<path>` with the brief as its first prompt. The worker is guarded from its first call.
 3. **Reviewer, on T3 Code (branch-keyed).** Build the snapshot with `playbook-registry.sh review snapshot --branch review/<pr>-<short-head> --with-base <repo> <base_oid> <head_oid>`. It is built outside any worktree and prints the snapshot root; read it from the output, do not capture it. Launch `blind-review` with `workspaceStrategy: {type: "worktree", branch: "review/<pr>-<short-head>", baseRef: "origin/<default>", startFromOrigin: true}` and the brief as `message`, naming the snapshot root the reviewer may read. The checkout is only a launch directory, and the reviewer guard confines Read, Grep and Glob to the snapshot.
-4. **Reviewer, on the plain CLI.** Build the snapshot with `playbook-registry.sh review snapshot --worktree --with-base <repo> <base_oid> <head_oid>`. It prints the review worktree root, then the snapshot root. Start the agent in the worktree root with the brief. The reviewer is guarded from its first call and confined to the snapshot, so it cannot read the worktree's `.git` or checkout. Codex reviewers follow `blind-review` section 2 instead.
-5. **Teardown.** When a child has finished (terminal state read, not before), unregister it. The child is unguarded from then on, so this is the last step. A worker on T3 runs `playbook-registry.sh worker remove --branch <branch>`; on the CLI, `worker remove --path <worktree>`. A reviewer on T3 runs `playbook-registry.sh review remove --branch review/<pr>-<short-head>` after the verdict, which deletes the snapshot, the T3 worktree and the review branch when it holds no commit beyond `origin/<default>`. On the CLI, `review remove --path <review worktree root>` does the same. A worker's worktree is removed by `safe-cleanup`, which a guarded coordinator does not run.
+4. **Reviewer, on the plain CLI.** Build the snapshot with `playbook-registry.sh review snapshot --worktree --with-base <repo> <base_oid> <head_oid>`. It prints the review worktree root, then the snapshot root. Start the agent in the worktree root with the brief. The reviewer is guarded from its first call and confined to the snapshot, so it cannot read the worktree's `.git` or checkout. Codex reviewers take step 5 instead.
+5. **Codex reviewer, label-only (no registration).** Build the snapshot under a label with `playbook-registry.sh review snapshot codex-pr-<n> "$repo" <base_oid> <head_oid>`, which registers no directory. Start Codex in its read-only sandbox with the snapshot root as its working directory, and follow `blind-review` section 2 for the rest of the launch. The brief names the snapshot as an absolute path, makes it the only read scope, and requires the reviewer to report every snapshot path it read. The working directory and the sandbox do not enforce that scope unless the host does.
+6. **Teardown.** When a child has finished (terminal state read, not before), unregister it. The child is unguarded from then on, so this is the last step. A worker on T3 runs `playbook-registry.sh worker remove --branch <branch>`; on the CLI, `worker remove --path <worktree>`. A reviewer on T3 runs `playbook-registry.sh review remove --branch review/<pr>-<short-head>` after the verdict, which deletes the snapshot, the T3 worktree and the review branch when it holds no commit beyond `origin/<default>`. On the CLI, `review remove --path <review worktree root>` does the same. A Codex label snapshot is removed with `playbook-registry.sh review remove codex-pr-<n>`. A worker's worktree is removed by `safe-cleanup`, which a guarded coordinator does not run.
 
 ## 3. Parallelism Without Pre-Serialization
 - Fill every free worker slot immediately with ready, unblocked tickets, in dependency order. Respect the host caps the project declares; if none are declared, use the caps in section 7.
@@ -59,16 +87,25 @@ Two host flows, and the host decides which one applies. **T3 Code: bind by branc
 
 ## 4. Event-Driven Wakeup Loop
 On every wakeup run this pass once, then end the turn:
-1. **Verify completions.** Read the terminal state of finished children. Never claim "done" or "green" without exact PR, branch and SHA evidence.
+1. **Verify completions.** List live children from the host's task or thread listing, which also shows unregistered subagents. `playbook-registry.sh status` reports only the coordinator, so it cannot find children. Read the terminal state of each finished child. Never claim "done" or "green" without exact PR, branch and SHA evidence.
 2. **Advance PRs.**
-   - Green and complete: build the snapshot (T3: `playbook-registry.sh review snapshot --branch review/<pr>-<short-head> --with-base`; CLI: `review snapshot --worktree --with-base`), then launch a fresh, read-only reviewer on the exact `(pr, base_oid, head_oid)` with `blind-review` (section 2 there), following "Launching a child" step 3 on T3 or step 4 on the CLI. After the verdict, tear it down: `playbook-registry.sh review remove --branch review/<pr>-<short-head>` on T3, or `review remove --path <review worktree root>` on the CLI.
+   - Green and complete: build the snapshot (T3: `playbook-registry.sh review snapshot --branch review/<pr>-<short-head> --with-base`; CLI: `review snapshot --worktree --with-base`; Codex: `review snapshot codex-pr-<n>`), then launch a fresh, read-only reviewer on the exact `(pr, base_oid, head_oid)` with `blind-review`. Use "Launching a child" step 3 on T3, step 4 on the CLI, or step 5 for a Codex reviewer. After the verdict, tear it down with the matching command in "Teardown" (step 6).
    - Rebased by `rebase-and-fix`: route by its classification. `FULL_HEAD_RE_REVIEW` gets a new full review; `DELTA_RE_REVIEW` gets a review of the base delta on the new tuple; `MECHANICAL_CARRY_FORWARD` goes to `publish-pr` with the carry-forward record, which the publisher re-verifies.
    - `REQUEST_CHANGES` or `NEEDS_REBASE`: launch a new `rebase-and-fix` child on the ticket's host, with the full brief. Never message the old thread (section 2). `NEEDS_REBASE` never blocks the rest of the queue.
    - Approval evidence for the exact tuple, with required CI green on the exact head: **Tier 1 landing defaults to the operator.** Report the PR as ready to land. Hand off to `publish-pr` only when a dedicated exact-head publisher is configured (fire and forget).
 3. **Refill slots.** Count running implementers per host and launch the next ready ticket with `ticket-implement`, following "Launching a child" in section 2.
-4. **Hygiene.** Settle finished child threads. Run `safe-cleanup` only for PRs confirmed merged, and route it to a named executor or the operator with host access. A guarded coordinator does not run cleanup.
+4. **Sweep.** Settle every child thread whose terminal result you have read (on T3 Code, `t3_thread_organize`). A thread whose result you have not read stays open. Run `safe-cleanup` only for PRs confirmed merged, and route it to a named executor or the operator with host access. A guarded coordinator does not run cleanup.
 5. **Check rotation.** Run `playbook-registry.sh status` and renew or rotate when it reports `ROTATE_DUE`.
 6. **Stop the turn.** Children and async publish jobs run on their own.
+
+## 4a. Owner Decisions Side Chat
+
+One separate chat per shift holds every owner decision, so this thread stays readable. Read `references/decisions-chat.md` when an owner decision first blocks a slice, and when an answer comes back.
+- Create the side chat the first time a decision blocks a slice, and record its thread id in a new shift record (section 1, step 5). Reuse it for the whole shift.
+- Each question has an id, `E1`, `E2`, and so on. Send at most three per message.
+- The side chat relays the owner's exact words, keyed by E-id, to the active coordinator named in the newest trusted shift record, as a queued message. It keeps each answer unacknowledged until this thread records it. This thread records each decision as a comment on the linked issue.
+- An answer binds only its own E-id. Blanket acceptance counts only when the owner says so explicitly.
+- When every E-id is closed and the shift ends, settle the side chat.
 
 ## 5. Renew This Shift
 
@@ -78,7 +115,7 @@ Use this when the host can refresh context in the same thread (a fresh-context s
 2. Trigger fresh context on the same thread.
 3. Run the section 1 startup.
 
-The thread ID, guard registration, PR watches, heartbeat and live child callbacks all carry over. Healthy workers are not drained.
+The thread ID, guard registration, PR watches, heartbeat, side chat and live child callbacks all carry over. Healthy workers are not drained.
 
 ### Fallback: Fenced New-Thread Rotation
 Use this only when the thread identity must change: the host lacks fresh context, the thread is wedged, or the model must switch.
@@ -86,20 +123,21 @@ Use this only when the thread identity must change: the host lacks fresh context
 1. **Drain.** If there are zero active children and zero pending publishes, skip the wait. Otherwise schedule a deadline wake if one is needed, then run `playbook-registry.sh drain <handoff-marker>`. This freezes dispatches, sends, schedules and broker enqueues.
 2. **Wait, then cancel.** Let children finish for at most 15 minutes. Cancel what is still running with the host's cancel capability (see the host mapping in `README.md`). Record the forced cancellation once per attempt with `--cancelled`. At `cancel_count >= 2`, stop rotating and escalate to the owner with the live child list. Never start a third such rotation.
 3. **Launch the successor with the packet.** Launch a new thread whose first message is the Handoff Packet below. It carries the marker and tells the successor to run section 1 first. Use an idempotent `clientRequestId` derived from the marker. The successor's first call is `playbook-registry.sh coordinator add <its-own-thread-id> --marker <handoff-marker>`, which the registry binds to this shift as a dispatch-disabled `candidate`. The marker is the one in the packet; without it the call does not bind the successor. Do not send the packet afterwards. `bind-candidate` remains for a thread that already exists. A successor is not guarded until that call runs, so the packet's first instruction is the enrollment and nothing may come before it. This window is the accepted limit in section 2.
-4. **Successor takes over.** The successor runs the section 1 startup, including PR watches, reads, heartbeat, and reconciling the predecessor's child task IDs. It then runs `playbook-registry.sh takeover <predecessor-tid> <handoff-marker>`. This single atomic step promotes the successor to `active` and marks the predecessor `retired`. Never use `coordinator remove` for this.
+4. **Successor takes over.** The successor runs the section 1 startup, including PR watches, reads, heartbeat, and reconciling the predecessor's child task IDs. It then runs `playbook-registry.sh takeover <predecessor-tid> <handoff-marker>`. This single atomic step promotes the successor to `active` and marks the predecessor `retired`. Never use `coordinator remove` for this. Right after takeover, the successor runs the four checks in `references/shift-record.md` ("Successor checks after takeover"), in order: it posts a new shift record naming itself as the active coordinator and carrying the side chat id, reads that record back with the trusted-author lookup, confirms a heartbeat is bound to its own thread id (scheduling one if none is), and queues a message to the side chat: `Relay target is now <successor-thread-id>; resolve it from the newest Shift record.` The side chat takes its relay target from the newest trusted record on every relay. An answer it relayed to the predecessor and that the predecessor never recorded stays unacknowledged, and the side chat re-sends it to the successor on its next run (`references/decisions-chat.md`, Acknowledgement).
 5. **Retire.** The retired predecessor unsubscribes its PR watches, deletes its heartbeat, and stops. If anything fails before takeover, the predecessor runs `playbook-registry.sh abort <handoff-marker>`, which retires the bound candidate and resumes the shift.
 
 **Handoff Packet** (12 lines at most):
 ```
 Handoff <handoff-marker> | predecessor <thread-id> | slice <milestone>
 First call: playbook-registry.sh coordinator add <its-own-thread-id> --marker <handoff-marker>
+Shift record: issue <shift-issue> | side chat <thread-id>, or none | written <ISO 8601 with offset>
 Generation G -> G+1 | cancel_count <n>
 Open PRs: #<n> base <oid> head <oid> state <state> next <action>
 Active children: <task-id> <ticket> <host>, or none
 Cancelled children: <task-id> <ticket>, or none
 Pending publishes: <PR, tuple, record state>, or none
-Blockers: <owner decision needed>, or none
-Successor to reconcile: child task IDs, PR watches, heartbeat
+Blockers: open E-ids and the slice each blocks, or none
+Successor to reconcile: child task IDs, PR watches, heartbeat, and the side chat named in the shift record
 ```
 
 ## 6. Universal Rules

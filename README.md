@@ -200,13 +200,23 @@ The skills describe capabilities, not products. This table maps each capability 
 | Capability | T3 Code | Plain CLI |
 |---|---|---|
 | Worker launch with its brief (branch-keyed on T3 Code) | `worker add --branch <branch>`, then `t3_thread_launch` with `workspaceStrategy: {type: "worktree", branch: <branch>, baseRef: "origin/<default>", startFromOrigin: true}` and the brief as `message`. T3 creates the worktree and checks out that branch | `git worktree add -b <branch> <path> origin/<default>`, then `worker add --path <path> <branch>`, then start the agent in `<path>` with the brief as its first prompt (path-keyed; `PLAYBOOK_WORKER_WORKTREE` also works) |
-| Create a worktree before its launch | Not needed on T3 Code: T3 creates the worktree at launch. T3 does not list worktrees that git created, so `existing_worktree` is not used for guarded children | The coordinator runs `git worktree add -b <branch> <path> origin/<default>` (allowed under `PLAYBOOK_WORKTREES_ROOT`) |
+| Create a worktree before its launch | Not needed on T3 Code: T3 creates the worktree at launch, on the branch the launch names. T3 can also adopt a worktree that git created (`workspaceStrategy: {type: "existing_worktree", worktreePath}`; `t3_worktree_list` returns its path), but the kit's guarded flows do not use that form: guards are tested only with the branch-keyed `worktree` form. `delegate_task` cannot target an existing worktree or branch | The coordinator runs `git worktree add -b <branch> <path> origin/<default>` (allowed under `PLAYBOOK_WORKTREES_ROOT`) |
 | Reviewer launch (branch-keyed on T3 Code) | `review snapshot --branch review/<pr>-<short-head> <repo> <base> <head>`, then `t3_thread_launch` with `workspaceStrategy: {type: "worktree", branch: "review/<pr>-<short-head>", baseRef: "origin/<default>", startFromOrigin: true}` and the brief as `message`. The checkout is only a launch directory | `review snapshot --worktree` makes a git worktree that holds the snapshot. Start the agent in its root with the brief as its first prompt |
 | Fresh-context renewal: same thread, empty context | `t3_thread_send` with `freshContext: true` | `/clear` |
 | Cancel a running child | `task_cancel` for a delegated task; `t3_thread_interrupt` with `stop: true` for a top-level thread | Stop the process, or interrupt it with Ctrl+C |
 | PR watch: wake on checks and reviews of an exact head | `watch_pull_request` | Poll `gh pr view` by head SHA; do not run a wait loop inside an agent |
-| Heartbeat schedule: wake the coordinator on a fixed interval | `schedule_task` | A cron entry or systemd timer that resumes the session |
+| Heartbeat schedule: wake the coordinator on a fixed interval, bound to its thread | `schedule_task` | A cron entry or systemd timer that resumes the session |
+| Delete a scheduled task (heartbeat on retire) | `delete_scheduled_task` | Remove the cron entry or timer |
+| Settle a finished thread (side chat at shift end, child threads once read) | `t3_thread_organize` with `action: settle` (auto-settles after 7 days, or when the PR merges or closes) | Exit the session |
+| Task status of a delegated child | `task_status` | Check the process, or its session log |
+| Wait on a thread until it finishes | `t3_thread_wait` | Not needed: end the turn and let the wakeup run (`SKILL.md` section 4) |
+| Run and item counts of a thread (rotation triggers) | `t3_thread_read`, header fields `runCount` and `itemCount` | Not provided; rotate on the other triggers (`compactions`, `dispatches_in_shift`, `shift_age`) |
 | Browser verification: drive the built UI and check it | `preview_open`, `preview_navigate`, `preview_snapshot` and the other `preview_*` tools | A headless browser run by your test tooling |
+
+Two T3 Code limits that the skills depend on:
+
+- **Watches come from the coordinator.** Subagents cannot watch PRs (T3 hides that capability from them), so the coordinator sets every PR watch. A watched thread never auto-settles.
+- **No read-only runtime mode.** T3 `runtimeMode` values are approval-required, auto-accept-edits, auto and full-access, and new threads default to full access. Every launch sets `runtimeMode` explicitly. A review launch uses approval-required, and an approval pause during a review counts as BLOCKED, not as a pass. Read-only enforcement is the reviewer guard and the canary in `blind-review`.
 
 The skills name the capability. Use this table to find the tool on the host you run on.
 
