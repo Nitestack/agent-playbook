@@ -3104,8 +3104,8 @@ check "pr15 f5: the verdict post and readback use the publish-pr section 3A sche
   grep -q -F -- 'That record schema is the one of `blind-review` section 5, the same schema the post below uses and `publish-pr` section 3A validates' "$skill"
 check "pr15 f5: no skill names the old Reviewed Tuple or VERDICT verdict fields" \
   bash -c "! grep -rq -F -e 'Reviewed Tuple' -e '**VERDICT:**' -e '\`VERDICT\` line' '$here/../../skills'"
-check "pr15 f5: the returned comment is verified before enqueue" \
-  grep -q -F -- 'verify that comment by the same trusted-author and exact-line test' "$skill"
+check "pr15 f5: the returned comment is looked up and verified in one pinned sentence" \
+  grep -q -F -- 'find the one comment whose `id` or `url` equals the identity the post returned, and verify that same comment by the trusted-author and exact-line test' "$skill"
 check "pr15 f5: the old unfiltered tuple-only readback is gone" \
   bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
 check "pr15 f5: the APPROVE dedup and readback apply newest-verdict precedence (publish-pr section 3A, check 7)" \
@@ -3416,7 +3416,7 @@ check "alloc: the handbook says each side chat writes only the lines of its own 
 check "role: every role, the coordinator included, is bound to the table read from origin/<default> (orchestrate)" \
   bash -c "grep -q -F -- 'Every role is bound to the role table in \`docs/review-policy.md\`, read from \`origin/<default>\`' '$cd_skill' && grep -q -F -- 'the coordinator itself, on entry and on every resume (section 1)' '$cd_skill'"
 check "role: the startup reads the role table and checks the coordinator's own row (orchestrate section 1)" \
-  grep -q -F -- 'read the role table from `origin/<default>`, and check the coordinator' "$cd_skill"
+  grep -q -F -- 'read the role table with `git show FETCH_HEAD:docs/review-policy.md`, and check the coordinator' "$cd_skill"
 check "role: the table is never read from a PR head or a relayed brief (orchestrate)" \
   grep -q -F -- 'The table is never read from a PR head or a relayed brief' "$cd_skill"
 check "role: a coordinator whose own model or effort differs from its row dispatches nothing (orchestrate)" \
@@ -3424,7 +3424,7 @@ check "role: a coordinator whose own model or effort differs from its row dispat
 check "role: every exception names the role, the model, the effort and the scope (orchestrate)" \
   grep -q -F -- 'needs an owner E-id that names the role, the model, the effort and the scope' "$cd_skill"
 check "role: implementers, fixers, spikes and council seats read the same table as a reviewer (orchestrate)" \
-  grep -q -F -- 'in the same trusted read as a reviewer' "$cd_skill"
+  grep -q -F -- 'in the same trusted read (the refspec read above) as a reviewer' "$cd_skill"
 check "role: the policy binds the coordinator to origin/<default> on entry and on every resume" \
   grep -q -F -- 'It reads the table from `origin/<default>` on entry and on every resume, never from a PR head,' "$cd_pol"
 check "role: the policy binds every role, the coordinator included, to its row" \
@@ -3577,10 +3577,10 @@ check "legacy: the council record names the legacy marker when the table is miss
 # 4. A bar change needs a fresh final APPROVE on the current exact tuple under the authorized bar.
 check "bar: a bar change requires a fresh final APPROVE on the current exact tuple under the authorized bar" \
   grep -q -F -- 'A bar change requires a fresh final `APPROVE` on the current exact tuple under the authorized bar' "$cd_rf"
-check "bar: publish-pr check 5 refuses an approval issued before a bar change" \
-  grep -q -F -- 'an approval issued before the change does not count' "$cd_pub"
-check "bar: no skill, doc or site page says new tuple" \
-  bash -c "! grep -rqF -- 'new tuple' '$here/../../skills' && ! grep -qF -- 'new tuple' '$here/../../docs/universal-blueprint.md' && ! grep -qF -- 'new tuple' '$here/../../site/index.html'"
+check "bar: publish-pr check 5 matches the approval's bar value and source to the bar resolved now" \
+  grep -q -F -- 'Its `Severity bar:` line has the value and source that publish-pr resolves now' "$cd_pub"
+check "bar: no skill, doc or site page says new tuple outside the verbatim content rule" \
+  bash -c "! grep -rhsF -- 'new tuple' '$here/../../skills' '$here/../../docs/universal-blueprint.md' '$here/../../site/index.html' | grep -vF -- 'Carry-forward is allowed only if the' | grep -q ."
 # 5. A trend HOLD is released for exactly one fix pass by a recorded owner E-id; the cap still applies.
 check "release: rebase-and-fix releases a trend HOLD for exactly one fix pass by a recorded owner E-id" \
   grep -q -F -- 'A recorded owner E-id that names this fix pass releases the HOLD for exactly that one pass.' "$cd_rf"
@@ -4074,70 +4074,90 @@ check "seat26: the reviewer does not self-validate its policy line; the publishe
   grep -q -F -- 'The reviewer cannot re-read the policy from its snapshot, so it does not validate this line itself' "$cd_bb"
 check "seat26: the policy template says each seat repeats its own row check" \
   grep -q -F -- 'Each seat repeats its own row check on entry and on every resume' "$cd_pol"
-# 3. Carry-forward after a bar change: never a substitute; a fresh APPROVE on the current tuple is required.
-check "carry26: rebase-and-fix routes a bar change on the PR to a full review" \
-  bash -c "grep -q -F -- 'a **bar change**: a bar change has happened on the PR when' '$cd_rf' && grep -q -F -- 'needs a fresh full review.' '$cd_rf'"
+# 3. Content rule (date-free carry-forward): one rule, stated verbatim in five places, with no commit date or createdAt in it.
+cr_rule='Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple'"'"'s base, the new tuple'"'"'s base and the current default branch, and the source verdict'"'"'s `Severity bar` line names that same bar. Otherwise the new tuple needs a fresh review. If any of these reads fails, refuse carry-forward.'
+# count_in <text> <file> <n>: true when the text occurs at least n times in the file.
+count_in() { [ "$(grep -cF -- "$1" "$2")" -ge "$3" ]; }
+# all_in <text> <file...>: true when every file contains the text.
+all_in() {
+  local text=$1 f
+  shift
+  for f in "$@"; do
+    grep -q -F -- "$text" "$f" || return 1
+  done
+}
+check "carry26: rebase-and-fix routes a failed content rule to a fresh full review" \
+  grep -q -F -- '**the content rule fails** (`publish-pr` section 3A, check 5)' "$cd_rf"
 check "carry26: rebase-and-fix says a carry-forward is never a substitute for the bar-change approval" \
   grep -q -F -- 'A carry-forward is never a substitute for that approval.' "$cd_rf"
-check "carry26: publish-pr item 7 refuses a carry-forward refused by the bar-change rule" \
-  grep -q -F -- 'and is not refused by the bar-change rule of section 3A, check 5.' "$cd_pub"
-check "carry26: publish-pr check 5 requires the bar value and source to equal the bar resolved now" \
-  grep -q -F -- 'Its `Severity bar:` value and source must equal the bar resolved now' "$cd_pub"
-check "carry26: publish-pr check 5 requires the approval to postdate the bar change" \
-  grep -q -F -- 'its comment must be created after the decision comment or the policy commit that changed the bar' "$cd_pub"
-check "carry26: publish-pr check 5 refuses every carry-forward after a bar change" \
-  grep -q -F -- 'every `Verdict: CARRY_FORWARD` is refused, for any tuple' "$cd_pub"
-check "carry26: publish-pr refuses a carry-forward when a bar change has happened on the PR, whatever the source approval's time" \
-  grep -q -F -- 'The carry-forward is refused when a bar change has happened on the PR (check 5), whatever the creation time of the source approval.' "$cd_pub"
-check "carry26: blind-review posts no carry-forward record after a bar change" \
-  grep -q -F -- 'and only when no bar change has happened on the PR (a bar change has happened on the PR when' "$cd_bb"
-check "carry26: orchestrate never routes a bar-changed tuple as MECHANICAL_CARRY_FORWARD" \
-  grep -q -F -- 'After any bar change the outcome is never `MECHANICAL_CARRY_FORWARD`' "$cd_skill"
-check "carry26: the blueprint classifier requires a full review after a bar change" \
-  grep -q -F -- 'or a bar change has happened on the PR (a bar change has happened on the PR when' "$cd_blueprint"
+check "carry26: publish-pr item 7 requires a carry-forward to pass the content rule of check 5" \
+  grep -q -F -- 'and passes the content rule of section 3A, check 5.' "$cd_pub"
+check "carry26: publish-pr check 5 matches the bar value and source resolved now" \
+  grep -q -F -- 'Its `Severity bar:` line has the value and source that publish-pr resolves now' "$cd_pub"
+check "carry26: the content rule reads no commit date, committer date or PR createdAt" \
+  lacks 'committer date|dated after|as an instant|creation time of the source' "$cd_pub" "$cd_rf" "$cd_bb" "$cd_blueprint" "$cd_skill"
+check "carry26: publish-pr's carry-forward validation applies the content rule of check 5" \
+  grep -q -F -- 'The content rule of check 5 decides the carry-forward' "$cd_pub"
+check "carry26: blind-review posts a carry-forward record only when the content rule holds" \
+  grep -q -F -- 'and only when the content rule holds.' "$cd_bb"
+check "carry26: orchestrate never routes a refused carry-forward as MECHANICAL_CARRY_FORWARD" \
+  grep -q -F -- 'When the content rule of `publish-pr` section 3A, check 5 refuses the carry-forward, the outcome is never `MECHANICAL_CARRY_FORWARD`' "$cd_skill"
+check "carry26: the blueprint classifier requires a full review when the content rule refuses" \
+  grep -q -F -- 'or the content rule refuses it, it requires a full review.' "$cd_blueprint"
 # 4. Dedup: the coordinator applies the publisher's bar and timing checks before it reuses an APPROVE.
 check "dedup26: the coordinator reuses an APPROVE only after publish-pr checks 1 to 7 against the bar now" \
-  grep -q -F -- 'must also pass `publish-pr` section 3A checks 1 to 7 against the bar and timing the publisher resolves now' "$cd_skill"
+  grep -q -F -- 'must also pass `publish-pr` section 3A checks 1 to 7 against the bar the publisher resolves now' "$cd_skill"
 check "dedup26: the reused APPROVE must name the bar's value and source (check 5)" \
   grep -q -F -- 'its `Severity bar:` value and source equal that bar (check 5)' "$cd_skill"
 check "dedup26: an APPROVE issued under an older bar is never reused" \
   grep -q -F -- 'An APPROVE issued under an older bar is never reused' "$cd_skill"
-check "dedup26: the replacement is checked by the same bar and timing test after posting" \
-  grep -q -F -- 'by the same bar and timing test' "$cd_skill"
+check "dedup26: the replacement is checked by the same bar test after posting" \
+  grep -q -F -- 'by the same bar test' "$cd_skill"
 check "dedup26: the bar and timing test runs before any reuse, not only the tuple and verdict lines" \
   grep -q -F -- 'Before any reuse it must also pass' "$cd_skill"
 
 # ── Fix round of #30: one bar-change predicate, fresh lane reads, tokenized shift start ──
 # Text-match cases for the five blind-review findings on #30. Each phrase is the exact wording of its rule.
-# 1. One bar-change predicate, stated verbatim in publish-pr check 5, rebase-and-fix section 4, blind-review and the blueprint.
-bc_pred='a bar change has happened on the PR when a bar-change decision comment on the PR by the operator'"'"'s account, or a commit on `origin/<default>` that changes the policy'"'"'s `Severity bar` line, is dated after the PR'"'"'s `createdAt`'
-check "bar30: publish-pr check 5 states the one bar-change predicate verbatim" grep -q -F -- "$bc_pred" "$cd_pub"
-check "bar30: rebase-and-fix section 4 states the same predicate verbatim" grep -q -F -- "$bc_pred" "$cd_rf"
-check "bar30: blind-review states the same predicate verbatim" grep -q -F -- "$bc_pred" "$cd_bb"
-check "bar30: the blueprint states the same predicate verbatim" grep -q -F -- "$bc_pred" "$cd_blueprint"
-check "bar30: the sequence bar change, fresh APPROVE on A, docs-only rebase to B is refused as a carry-forward" \
-  grep -q -F -- 'a bar-change decision on the PR at T1, a fresh `APPROVE` on tuple A at T2 after T1' "$cd_rf"
-check "bar30: the sequence ends in FULL_HEAD_RE_REVIEW although the approval on A is current" \
-  grep -q -F -- 'the carry-forward is refused and the outcome is `FULL_HEAD_RE_REVIEW`, although the approval on A is current.' "$cd_rf"
-check "bar30: publish-pr check 5 names the predicate as the one predicate" \
-  grep -q -F -- 'Bar change (the one predicate' "$cd_pub"
+# 1. The content rule, stated verbatim in publish-pr check 5 and its carry-forward validation, rebase-and-fix section 4, blind-review and the blueprint.
+check "bar30: publish-pr states the content rule verbatim in check 5 and in the carry-forward validation" count_in "$cr_rule" "$cd_pub" 2
+check "bar30: rebase-and-fix section 4 states the content rule verbatim" grep -q -F -- "$cr_rule" "$cd_rf"
+check "bar30: blind-review states the content rule verbatim" grep -q -F -- "$cr_rule" "$cd_bb"
+check "bar30: the blueprint states the content rule verbatim" grep -q -F -- "$cr_rule" "$cd_blueprint"
+check "bar30: publish-pr names the content rule as date-free" \
+  grep -q -F -- 'the **content rule**, which is date-free' "$cd_pub"
+# The sequence, pinned as the classifier's three cases: a bar that changes between the two bases is refused, the same bar at every read is allowed, a failed read is refused.
+check "bar30: sequence, a bar that changes between the source base and the new base is refused" \
+  grep -q -F -- '(a) the line reads `HIGH` at `old_base_oid` and `MED` at `new_base_oid`' "$cd_rf"
+check "bar30: sequence, the same bar at all three reads, naming that bar, is allowed" \
+  grep -q -F -- '(b) the same line at all three reads, and the source verdict names that bar: the carry-forward is allowed' "$cd_rf"
+check "bar30: sequence, a failed read is refused" \
+  grep -q -F -- '(c) the read of `old_base_oid` fails: the carry-forward is refused' "$cd_rf"
+check "bar30: a refused content rule ends in FULL_HEAD_RE_REVIEW although the approval on the source tuple is current" \
+  grep -q -F -- 'the outcome is `FULL_HEAD_RE_REVIEW`, although the approval on the source tuple is current' "$cd_rf"
 # 2. Fresh reads: every read of origin/<default> refreshes it first; a failed refresh is BLOCKED, never an absent table.
-check "fresh30: the council judge refreshes the default branch before its row read" \
-  grep -q -F -- 'the judge first refreshes the default branch with `git fetch origin <default>`' "$cd_council"
+check "fresh30: the council judge refreshes the default branch with the refspec before its row read" \
+  grep -q -F -- 'the judge first refreshes the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_council"
 check "fresh30: a seat refreshes the default branch on entry and on every resume" \
   grep -q -F -- 'It refreshes the default branch the same way' "$cd_council"
 check "fresh30: a failed refresh or read is BLOCKED, never an absent table (council)" \
   grep -q -F -- 'A failed refresh or read is `BLOCKED`, never an absent table.' "$cd_council"
 check "fresh30: a seat with an unreadable table returns BLOCKED and reviews nothing" \
   grep -q -F -- 'returns `BLOCKED <seat>: lane table unreadable` and reviews nothing' "$cd_council"
-check "fresh30: the fixer fetches origin before it reads the table" \
-  grep -q -F -- 'Run `git -C "<worktree>" fetch origin <default>`, then read the `Role lanes` table' "$cd_rf"
+check "fresh30: the fixer refreshes with the refspec and checks FETCH_HEAD before it reads the table" \
+  grep -q -F -- 'Run `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, check that' "$cd_rf"
 check "fresh30: a failed fixer fetch or read is BLOCKED, not an absent table" \
   grep -q -F -- 'A failed fetch or read is not an absent table: it is `BLOCKED`.' "$cd_rf"
-check "fresh30: the coordinator refreshes origin/<default> before its own row read" \
-  grep -q -F -- 'Run `git fetch origin <default>`, read the role table from `origin/<default>`' "$cd_skill"
-check "fresh30: the policy template makes the coordinator refresh the default branch before each read" \
-  grep -q -F -- 'it refreshes the default branch (`git fetch origin <default>`) before each read. A failed refresh or read is `BLOCKED`, never an absent table.' "$cd_pol"
+check "fresh30: the coordinator refreshes the default branch with the refspec before its own row read" \
+  grep -q -F -- 'Refresh the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, check that' "$cd_skill"
+check "fresh30: the policy template makes the coordinator refresh with the refspec before each read" \
+  grep -q -F -- 'it refreshes the default branch before each read with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_pol"
+cd_pr_merge=$here/../../skills/publish-pr/references/pr-merge-path.md
+check "fresh30: every file that reads the default branch names the explicit refspec" \
+  all_in 'fetch origin +refs/heads/<default>:refs/remotes/origin/<default>' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
+check "fresh30: every such read verifies origin/<default> against FETCH_HEAD" \
+  all_in 'rev-parse FETCH_HEAD' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub"
+check "fresh30: no bare fetch of the default branch remains in skills, docs or the README" \
+  bash -c "! grep -rqE --exclude-dir=archive 'fetch origin \"?<default>' '$here/../../skills' '$here/../../docs' '$here/../../README.md'"
 # 3. Authorized lanes: a row, an owner E-id or the confirmed legacy table; a failed read is never absence.
 check "lane30: the orchestrate authorized lane is the row, an owner E-id, or the legacy lanes, defined once" \
   grep -q -F -- 'A role'"'"'s **authorized lane** is its row on that read, or an owner E-id' "$cd_skill"
@@ -4155,17 +4175,41 @@ check "lane30: a seat's authorized lane includes an owner E-id that names the se
   grep -q -F -- 'an owner E-id that names this seat, its role, model, effort and scope' "$cd_council"
 check "lane30: a seat's legacy lanes need a read that succeeded" \
   grep -q -F -- 'on a read that succeeded and found no table, the lanes in effect' "$cd_council"
-# 4. Dedup reads keep structured metadata; createdAt decides the bar change, the id verifies the replacement.
-check "dedup30: the coordinator's reads keep the comment id, author login, createdAt and body" \
-  grep -q -F -- '{id, author: .author.login, createdAt, body}' "$cd_skill"
-check "dedup30: same-body approvals on opposite sides of a bar change are decided by createdAt, not the body" \
-  grep -q -F -- 'Two `APPROVE` comments can carry the same body on opposite sides of a bar change, so the body never decides which one counts: their `createdAt` against the bar change does.' "$cd_skill"
-check "dedup30: the replacement is verified by the id the post returned" \
-  grep -q -F -- 'find the comment with the `id` the post returned' "$cd_skill"
-check "dedup30: a body never stands in for an id" \
-  grep -q -F -- 'the body of a comment never stands in for its id' "$cd_skill"
-check "dedup30: the publisher's comment read keeps the id, author login, createdAt and body" \
-  grep -q -F -- 'keeping each comment'"'"'s `id`, author login, `createdAt` and `body`' "$cd_pub"
+# 4. Dedup reads keep structured metadata; the Severity bar line decides the bar, and the id or URL verifies the replacement.
+check "dedup30: the coordinator's reads keep the comment id, url, author login, createdAt and body" \
+  grep -q -F -- '{id, url, author: .author.login, createdAt, body}' "$cd_skill"
+check "dedup30: same-body approvals with different bar lines are decided by their Severity bar value and source, not the body" \
+  grep -q -F -- 'Two `APPROVE` comments can carry the same body with different `Severity bar:` lines, so the body never decides which one counts: the `Severity bar:` value and source against the bar resolved now do.' "$cd_skill"
+check "dedup30: the split lookup is gone, so lookup and verification stay pinned together (pr15 f5)" \
+  lacks 'find the comment with the `id` the post returned' "$cd_skill"
+check "dedup30: a body never stands in for an id or a URL" \
+  grep -q -F -- 'the body of a comment never stands in for either' "$cd_skill"
+check "dedup30: the publisher's comment read keeps the id, url, author login, createdAt and body" \
+  grep -q -F -- 'keeping each comment'"'"'s `id`, `url`, author login, `createdAt` and `body`' "$cd_pub"
+
+# ── Fix round 2 of #26 (owner decision "Inhaltsregel"): lane records, comment identity ──
+# 6. Lane record handoff: the judge and the coordinator pass each seat or fixer its authorized lane with a trusted locator.
+check "lane31: the judge passes each seat its authorized lane with a trusted record locator" \
+  grep -q -F -- 'The judge passes each seat its authorized lane in the seat brief, with a trusted record locator: the scoped owner E-id and its locator' "$cd_council"
+check "lane31: the seat self-check verifies the record its brief names" \
+  grep -q -F -- 'The seat also verifies the record its brief names' "$cd_council"
+check "lane31: a seat whose record does not verify returns BLOCKED and reviews nothing" \
+  grep -q -F -- 'returns `BLOCKED <seat>: lane record unverified` and reviews nothing' "$cd_council"
+check "lane31: the coordinator's fixer brief carries the scoped E-id and its record locator, or the confirmed legacy lane" \
+  grep -q -F -- 'the scoped owner E-id and its trusted record locator, or `confirmed legacy lane`' "$cd_rf"
+check "lane31: the fixer verifies its record and reports BLOCKED when it does not verify" \
+  grep -q -F -- 'report `BLOCKED fixer: lane record unverified`' "$cd_rf"
+check "lane31: the orchestrate launch rule carries the authorized lane and its record locator into every brief" \
+  grep -q -F -- 'The brief also carries the child'"'"'s authorized lane with its trusted record locator' "$cd_skill"
+# 7. Comment identity: the id or the canonical comment URL is the key, verified by readback; a body never matches.
+check "id31: the readback accepts the id or the canonical comment URL as the identity key" \
+  grep -q -F -- 'Either one is the identity key, and a match is never made by body.' "$cd_skill"
+check "id31: a post that returns neither an id nor a URL is unverified" \
+  grep -q -F -- 'A post that returns neither an `id` nor a URL is unverified' "$cd_skill"
+check "id31: publish-pr identifies a verdict comment by its id or canonical URL, never by its body" \
+  grep -q -F -- 'A verdict comment is identified by its `id` or its canonical `url`, whichever the host returns, and never by its body.' "$cd_pub"
+check "id31: the README host mapping says the post returns the id or the canonical URL, matched on readback" \
+  grep -q -F -- 'The post returns the comment'"'"'s `id` or its canonical comment URL, and the readback matches that identity, never the body.' "$readme"
 # 5. Generation 1 writes Generation started as the record's written time; the shift id only in the legacy repair.
 check "gen30: Generation 1 writes Generation started as the first record's written time" \
   grep -q -F -- '`Generation started` equal to the first record'"'"'s `written` time' "$cd_sr"
