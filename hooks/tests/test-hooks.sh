@@ -1746,19 +1746,29 @@ check "branch teardown: a kept branch is not deleted" git -C "$bkrepo" rev-parse
 check "branch teardown: the kept review's snapshot is deleted" test ! -e "$keep_root"
 check "branch teardown: the kept review's registration is gone" jq -e 'has("branch:review/2-keep") | not' "$bkrev"
 check "branch teardown: the kept branch's stderr names it" grep -q 'review/2-keep' "$tmp/teardown-err"
-# --keep-branch: the registration, the snapshot and the clean worktree go, and the branch stays
-# even with no commit beyond origin/main, which the default teardown would delete with -D.
+# --keep-branch: the registration, the snapshot and the clean worktree go, and the branch stays.
+# origin/main moves to the head first, so review/3-kb has no commit beyond it. The default
+# teardown would then delete it with -D; only --keep-branch can keep it.
+git -C "$bkrepo" update-ref refs/remotes/origin/main "$bkhead"
 git -C "$bkrepo" worktree add -q -b review/3-kb "$bk/wt-kb" "$bkhead"
 kb_root=$(bkreg_run review snapshot --branch review/3-kb "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || kb_root=""
 check "keep-branch: the snapshot is registered" test -n "$kb_root" -a -d "$kb_root/tree"
-bkreg_run review remove --branch review/3-kb --keep-branch >/dev/null 2>"$tmp/keep-err" || true
+check "keep-branch: the teardown succeeds" bkreg_run review remove --branch review/3-kb --keep-branch
+check "keep-branch: the branch is kept, not deleted with -D" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/3-kb
 check "keep-branch: the registration is gone" jq -e 'has("branch:review/3-kb") | not' "$bkrev"
 check "keep-branch: the snapshot is deleted" test ! -e "$kb_root"
 check "keep-branch: the clean worktree is removed" \
   bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-kb'"
-check "keep-branch: the branch is kept, not deleted with -D" git -C "$bkrepo" rev-parse -q --verify refs/heads/review/3-kb
 check "keep-branch: git branch -d, the caller's own rule, deletes it afterwards" \
   git -C "$bkrepo" branch -d review/3-kb
+# The same setup without --keep-branch deletes the branch, so the case above discriminates.
+git -C "$bkrepo" worktree add -q -b review/4-dflt "$bk/wt-dflt" "$bkhead"
+dflt_root=$(bkreg_run review snapshot --branch review/4-dflt "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || dflt_root=""
+check "default teardown: the snapshot is registered" test -n "$dflt_root" -a -d "$dflt_root/tree"
+check "default teardown: the teardown succeeds" bkreg_run review remove --branch review/4-dflt
+check "default teardown: the branch with no commit beyond origin/main is deleted" \
+  bash -c "! git -C '$bkrepo' rev-parse -q --verify refs/heads/review/4-dflt"
 refuses "keep-branch: --keep-branch needs --branch" bkreg_run review remove --path "$tmp" --keep-branch
 refuses "keep-branch: --keep-branch cannot follow a thread id" bkreg_run review remove rv-x --keep-branch
 refuses "keep-branch: a bare --keep-branch is refused" bkreg_run review remove --keep-branch
@@ -2241,6 +2251,15 @@ check "safe-cleanup: the skill documents the keep-branch teardown" \
   grep -q -F -- 'review remove --branch review/<pr>-<short-head> --keep-branch' "$safe_skill"
 check "safe-cleanup: it names no branch -D or --delete --force" \
   bash -c "! grep -E -- 'branch (-D|--delete --force)' '$safe_skill'"
+# Standalone and detached worktrees get the same ancestor, live-state and skip checks as branches.
+check "safe-cleanup: worktrees are checked by their actual HEAD" \
+  grep -q -F -- 'git -C <path> rev-parse HEAD' "$safe_skill"
+check "safe-cleanup: a detached worktree's HEAD must pass the ancestor or merged-PR check" \
+  grep -q -F -- 'For a detached worktree, the HEAD replaces the branch tip' "$safe_skill"
+check "safe-cleanup: a worktree whose HEAD fails a check is skipped and reported" \
+  grep -q -F -- 'A worktree whose HEAD fails a check is skipped and reported' "$safe_skill"
+check "safe-cleanup: worktree removal waits for the worktree checks" \
+  grep -q -F -- 'only after the worktree checks above pass' "$safe_skill"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
