@@ -397,14 +397,16 @@ status() {
   ' "$coordinators"
 }
 
-# renew: a registered active coordinator starts a new generation of its shift.
+# renew: a registered active coordinator starts a new generation of its shift. The shift start
+# (started_at) is kept: a renew is not a new shift, so it never hides an overdue shift from
+# `status`. Only a real rotation (a takeover, or a committed shift record) starts a new shift.
 renew() {
   local tid slice gen cc
   tid=$(require_caller)
   lock_take "$coordinators"
   if ! write_registry "$coordinators" "$JQ_STATE"'
     if has($t) and ((.[$t] | st) == "active") then
-      .[$t] |= (.generation = ((.generation // 1) + 1) | .started_at = $now | .state = "active" | .draining = false)
+      .[$t] |= (.generation = ((.generation // 1) + 1) | .state = "active" | .draining = false)
     else error("renew: \($t) is not a registered active coordinator") end
   ' --arg t "$tid" --arg now "$(now_iso)"; then
     lock_release

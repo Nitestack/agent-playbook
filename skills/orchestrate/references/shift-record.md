@@ -26,11 +26,11 @@ The body is valid only when all of these hold:
    - `Active coordinator: <thread-id>`
    - `Side chat: <thread-id, or none>`
    - `Predecessor: <thread-id, or none>`
-3. Up to four renewal lines may follow, in this order, each at most once. A record without them is valid, and it means generation 1 with a zero baseline (see "Renewal fields"):
+3. Three renewal lines follow, in this order, each exactly once. A record without them is invalid, so it is unreadable (see "Renewal fields"). Then at most one pending line:
    - `Generation: <n>`
    - `Generation started: <ISO 8601 with offset>`
-   - `Baseline: runs <r>, items <i>`
-   - `Rotation pending: generation <n+1> since <ISO 8601 with offset>; triggers <list>; state <one line>`
+   - `Baseline: runs <r|unknown>, items <i|unknown>`
+   - `Rotation pending: generation <n+1> since <ISO 8601 with offset>; triggers <list>; state <one line>` (optional)
 4. One optional final line may follow, at most once. Only the final record of a shift writes it (`rotation.md`, "Slice complete: retire", step 3a):
    - `Shift ended: <ISO 8601 with offset>`
 
@@ -41,13 +41,14 @@ The **shift id** is the `written` timestamp of the shift's first record, the one
 
 ## Renewal fields
 
-The renewal fields hold the generation state that `rotation.md` reads on every pass. Absent fields mean generation 1, started at the shift id, with a zero baseline.
+The renewal fields hold the generation state that `rotation.md` reads on every pass. Every record carries all three. Generation 1 writes them at shift start: `Generation: 1`, `Generation started` equal to the shift id, and `Baseline` from the thread header's counts now (`unknown` for a count the host cannot read).
 
+- **Generation started is fixed within a generation.** It changes only on a commit record (an in-place renewal) or a takeover record (a fenced renewal). Re-registering the coordinator, restarting it, reading the record, a repair, or a side chat update never changes it, and neither does the shift id. A restart that moves the start is a bug, and a reader that finds one reports it.
 - **Every new record copies the renewal fields of the newest trusted record unchanged.** A side chat update, a repair or a pending record therefore never resets the generation.
 - A **pending record** adds `Rotation pending`, with `since` set to the time it is posted. `since` is the start of the retry and fallback clocks (`rotation.md`). Every later copy keeps that `since` unchanged, whatever its own `written` time.
 - A **commit record** sets `Generation`, `Generation started` and `Baseline`, and removes `Rotation pending`.
 - A **final record** copies the renewal fields, removes `Rotation pending` and adds `Shift ended`. It is posted before the retire, and a refused retire is followed by a correcting record without `Shift ended`.
-- A **takeover record** (the successor's first, see below) sets `Generation: 1`, `Generation started` to its own time and `Baseline` from its own header, with no pending line. A new thread starts its own generation count.
+- A **takeover record** (the successor's first, see below) sets `Generation: 1`, `Generation started` to its own time and `Baseline` from its own header, with no pending line. A new thread starts its own generation count. This is the only renewal that moves the start without a commit, and it happens only through a drain and takeover.
 
 The fields keep the order above, so a successor reads the same state from the record as the predecessor did.
 
@@ -67,7 +68,7 @@ Records are never edited. A stale record names a predecessor or a retired thread
 
 Right after `playbook-registry.sh takeover`, the successor runs these checks, in order:
 
-1. **Post the record.** Write a new record with `Shift:` copied unchanged from the predecessor's record, `Active coordinator:` set to its own thread id, `Side chat:` set to the side chat's id (or `none`), `Predecessor:` set to the retired thread id, and the renewal fields initialised as "Renewal fields" says (generation 1, started now, baseline from its own header, no pending). This repairs any stale record.
+1. **Post the record.** Write a new record with `Shift:` copied unchanged from the predecessor's record, `Active coordinator:` set to its own thread id, `Side chat:` set to the side chat's id (or `none`), `Predecessor:` set to the retired thread id, and the renewal fields set as the takeover record in "Renewal fields" says (generation 1, started now, baseline from its own header, no pending). This repairs any stale record.
 2. **Read it back.** Run the lookup. It must validate and name the successor. If the newest trusted record names a different thread, stop and report it in the shift report, because the record is contested.
 3. **Check the heartbeat.** A heartbeat bound to the successor's own thread id must exist. The predecessor's heartbeat stops on its next run, because its record no longer names that thread, and the predecessor deletes it at retirement. If no heartbeat is bound to the successor, schedule one now (`heartbeat.md`).
 4. **Notify the side chat.** Queue `Relay target is now <successor-thread-id>; resolve it from the newest Shift record.` The side chat re-sends any unacknowledged answers when it runs (`decisions-chat.md`, Acknowledgement).

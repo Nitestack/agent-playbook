@@ -598,11 +598,13 @@ as_thread "$ren" L-1 renew >"$tmp/packet" 2>&1
 check "renew: prints a recovery packet for the thread" grep -qE 'thread: +L-1' "$tmp/packet"
 check "renew: the recovery packet is at most 10 lines" test "$(wc -l <"$tmp/packet")" -le 10
 check "renew: bumps the generation" jq -e '.["L-1"].generation == 4' "$ren"
-check "renew: resets started_at" jq -e '.["L-1"].started_at != "2020-01-01T00:00:00Z"' "$ren"
+check "renew: keeps started_at, the shift start" jq -e '.["L-1"].started_at == "2020-01-01T00:00:00Z"' "$ren"
 check "renew: keeps cancel_count and slice" jq -e '.["L-1"].cancel_count == 2 and .["L-1"].slice == "wave-9"' "$ren"
 check "renew: keeps the coordinator active" jq -e '.["L-1"].state == "active" and .["L-1"].draining == false' "$ren"
 as_thread "$ren" L-1 status >"$tmp/status-2"
-check "status: a fresh shift is not due for rotation" grep -qx 'ROTATE_DUE: no' "$tmp/status-2"
+check "status: a renew does not hide an overdue shift" grep -qx 'ROTATE_DUE: age>=6h' "$tmp/status-2"
+check "coordinator add: re-registering an enrolled thread succeeds" as_thread "$ren" L-1 coordinator add L-1
+check "coordinator add: re-registering keeps started_at" jq -e '.["L-1"].started_at == "2020-01-01T00:00:00Z"' "$ren"
 # status_fails <name> <stderr pattern> <registry>: status must exit 1 with that message.
 status_fails() {
   local name=$1 pat=$2 reg=$3 rc=0

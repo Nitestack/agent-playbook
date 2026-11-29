@@ -1,10 +1,12 @@
 # Automatic Rotation
 
-Read this when the heartbeat or the wakeup pass checks rotation (`SKILL.md` section 4, step 5), when a trigger fires, or when a slice completes. Every pass works from the shift record and the thread's own header, so renewal needs no registry.
+Read this when the heartbeat or the wakeup pass checks rotation (`SKILL.md` section 4, step 1), when a trigger fires, or when a slice completes. Every pass works from the shift record and the thread's own header, so renewal needs no registry. Rotation runs first on every wakeup, before any other step.
 
 ## Triggers
 
-Thresholds count from the current generation: `Generation started` (or the shift id before any renewal) and the `Baseline`, both from the newest trusted record (`shift-record.md`).
+Thresholds count from the current generation: `Generation started` and `Baseline`, both from the newest trusted record (`shift-record.md`, which requires both).
+
+**Shift start is fixed.** The shift id never changes. `Generation started` moves only on a commit record (an in-place renewal) or a takeover record (a fenced renewal). Re-registering the coordinator (`coordinator add` on an enrolled thread is a no-op, and the registry keeps `started_at`), `playbook-registry.sh renew`, a restart, a repair or any read in the same generation keeps it. A renew bumps only the registry's generation count. A start that moves without one of these records is a bug: a reader reports it and does not treat the shift as renewed, so the age trigger keeps counting from the recorded start.
 
 | Trigger | Threshold | Fact |
 |---|---|---|
@@ -65,4 +67,4 @@ A slice is complete when no PR for it is open, no child is live, no publish is o
 
 ## Renewals and the registry
 
-`playbook-registry.sh renew` is not part of this protocol, and the shift record is the only renewal authority. The registry's `status` still prints `ROTATE_DUE` from its own start time; no pass uses it.
+`playbook-registry.sh renew` is not part of this protocol, and the shift record is the only renewal authority. `renew` keeps the registry's `started_at`, so `status` keeps reporting `ROTATE_DUE` for an overdue shift after a renew. No pass acts on that line: the triggers above come from the shift record.
