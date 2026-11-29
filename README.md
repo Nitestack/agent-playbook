@@ -218,7 +218,7 @@ The skills describe capabilities, not products. This table maps each capability 
 | Delete a scheduled task (the old task after its recreate is read back at takeover; at a slice-retirement teardown, every listed task bound to the thread except the heartbeat and the `kept_tasks` of the registry entry, then the heartbeat last; a takeover-retirement teardown deletes only the heartbeat) | `delete_scheduled_task` | Remove the cron entry or timer |
 | Settle a finished thread (side chat at shift end, child threads once read) | `t3_thread_organize` with `action: settle` (auto-settles after 7 days, or when the PR merges or closes) | Exit the session |
 | Task status of a delegated child | `task_status` | Check the process, or its session log |
-| Wait on a thread until it finishes | `t3_thread_wait` | Not needed: end the turn and let the wakeup run (`SKILL.md` section 4) |
+| Wait on a thread until it finishes | None for a coordinator: the guard denies `t3_thread_wait`, since a wait loop holds the shift open. End the turn; a child's result arrives as a wakeup or notification (`SKILL.md` section 4) | Not needed: end the turn and let the wakeup run (`SKILL.md` section 4) |
 | Run and item counts of a thread (rotation triggers) | `t3_thread_read`, header fields `runCount` and `itemCount` | Not provided; rotate on the other triggers (`compactions`, `dispatches_in_shift`, `shift_age`) |
 | Browser verification: drive the built UI and check it | `preview_open`, `preview_navigate`, `preview_snapshot` and the other `preview_*` tools | A headless browser run by your test tooling |
 

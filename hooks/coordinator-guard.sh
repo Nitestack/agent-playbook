@@ -15,7 +15,8 @@
 #     `sed -n '<N>p'` / `sed -n '<N>,<M>p'` (sed -i and other scripts are refused), and sort,
 #     uniq, diff and date with only the options listed in their screen functions (exact names,
 #     no abbreviations; sort -o, uniq with two operands and a date operand that sets the clock
-#     are refused). The screened tools (sed grep tr test [ sort uniq diff date) also refuse an
+#     are refused). The screened tools (sed grep tr test [ sort uniq diff date), and every command
+#     whose arguments the guard reads (rg gh git sudo publish-broker, and the registry's record and coordinator remove, retire and enroll forms), also refuse an
 #     argument with an unquoted glob, brace, ~ or $ expansion, a line continuation inside an
 #     argument, or a $"…" locale string: quote it or list the files,
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
@@ -70,6 +71,8 @@
 # and pull_request_respond are denied, and the coordinator posts its records through
 # `playbook-registry.sh record`. It also cannot approve or submit a review, close or reopen an
 # issue, create or update a PR, or delete or archive a project, thread or environment.
+# `t3_thread_wait` is closed too: a wait loop holds the shift open between wakeups, so the coordinator
+# ends its turn and the next wakeup reads the result.
 #
 # Everything else is denied: file edits, cargo/pnpm/npm builds, git push/commit/
 # checkout/rebase/merge, gh pr merge, `gh pr checks --watch`, forge MCP tools
@@ -132,6 +135,7 @@ entry_state() {
 record_allowed() {
   local kind=${W[2]:-} target=${W[3]:-} pin_repo pin_issue pin_slice repo num
   local re='^([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]*)$'
+  expansion_free || return 1
   if [ "${#W[@]}" -ne 4 ]; then
     REASON="record takes exactly: record <kind> <owner>/<repo>#<number>, with the body on stdin"
     return 1
@@ -174,6 +178,7 @@ registry_allowed() {
     active:review:add | active:review:snapshot | active:review:remove) return 0 ;;
     active:worker:add | active:worker:remove | active:coordinator:add) return 0 ;;
     active:coordinator:remove)
+      expansion_free || return 1
       other=${W[3]:-}
       if [ -z "$other" ]; then
         REASON="coordinator remove needs a thread id"
@@ -191,6 +196,7 @@ registry_allowed() {
       ;;
     active:coordinator:retire)
       # A coordinator retires only itself, at the end of its shift. The retired entry is inert.
+      expansion_free || return 1
       if [ "${W[3]:-}" = "$tid" ]; then return 0; fi
       REASON="a coordinator retires only its own thread"
       return 1
@@ -201,6 +207,7 @@ registry_allowed() {
     candidate:takeover:* | candidate:status:* | candidate:show:*) return 0 ;;
     candidate:coordinator:add)
       # A candidate may re-run its own enrollment (a no-op); it may not enroll others.
+      expansion_free || return 1
       if [ "${W[3]:-}" = "$tid" ]; then return 0; fi
       REASON="a candidate may only enroll itself"
       return 1
@@ -509,8 +516,10 @@ gh_allowed() {
 # runs an external helper, so they are allowed as they are, like rg. sed is limited to `sed -n` by
 # sed_allowed.
 #
-# expansion_free runs first for every screened tool: an argument the shell would expand (a glob,
-# a brace list, ~ or $) is a different argv from the words the guard reads, so it is refused.
+# expansion_free runs first in segment_allowed for every command whose arguments the guard reads:
+# an argument the shell would expand (a glob, a brace list, ~ or $) is a different argv from the
+# words the guard reads, so it is refused. A coordinator quotes such an argument (for example
+# `git log 'HEAD~1'`), or names the files it means.
 #
 # expansion_free: no argument of W may carry an unquoted expansion character, a line continuation
 # inside the word, or a $"…" locale string (the bits of WX, see parse_command). W[0] is the command
@@ -704,6 +713,17 @@ segment_allowed() {
     REASON="variable assignment prefixes are not allowed"
     return 1
   fi
+  # expansion_free runs before any argument rule, for every command whose arguments the guard reads
+  # (the screened tools, rg, gh, git, sudo and the publish broker), in the bare and the path form
+  # alike. The registry runs it in the forms whose arguments it reads (record_allowed, and the
+  # coordinator remove, retire and candidate enrollment in registry_allowed). An argument the shell
+  # would expand is a different argv from the words read.
+  case ${cmd##*/} in
+    sed | grep | tr | test | '[' | sort | uniq | diff | date | rg | gh | git | sudo | \
+      publish-broker | publish-broker.sh)
+      expansion_free || return 1
+      ;;
+  esac
   if [[ $cmd == */* ]]; then
     if is_broker "$cmd"; then
       broker_allowed "${W[@]:1}"
@@ -716,9 +736,6 @@ segment_allowed() {
     REASON="commands must be invoked by name, not by path ($cmd)"
     return 1
   fi
-  case $cmd in
-    sed | grep | tr | test | '[' | sort | uniq | diff | date) expansion_free || return 1 ;;
-  esac
   case $cmd in
     publish-broker | publish-broker.sh) broker_allowed "${W[@]:1}" ;;
     playbook-registry | playbook-registry.sh) registry_allowed ;;
@@ -923,6 +940,9 @@ mcp_gate() {
       ;;
     *delete* | *archive*)
       deny "coordinator-guard: $tool would delete or archive a project, thread or environment; that is the owner's call."
+      ;;
+    t3_thread_wait)
+      deny "coordinator-guard: t3_thread_wait is closed for coordinators: a wait loop holds the shift open. End the turn instead; a child's result or a PR check arrives as a wakeup or notification, and the next wakeup reads it (orchestrate section 4)."
       ;;
     *)
       deny "coordinator-guard: $tool is not on the $STATE coordinator's MCP allowlist; a coordinator uses only the tools listed in mcp_listed."

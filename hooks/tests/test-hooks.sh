@@ -746,6 +746,9 @@ rend_env=(PLAYBOOK_COORDINATOR_REGISTRY="$rend" T3CODE_THREAD_ID=T-1)
 cp "$rg" "$rend"
 expect_allow "shift end: the final record is posted while the coordinator is active" "$COORD" \
   "$(bash_call 'gh issue comment 7 -R o/r --body "Shift ended: 2020-01-01T00:00:00+00:00"')" "${rend_env[@]}"
+# The final record through the registry, the path the guard allows for a record (body on stdin).
+expect_allow "shift end: the final record goes through record shift-comment while the coordinator is active" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#7')" "${rend_env[@]}"
 check "shift end: the retire is accepted after the record" \
   retire_as "$rend" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
 check "shift end: the entry is retired" jq -e '.["T-1"].state == "retired"' "$rend"
@@ -774,6 +777,71 @@ check "shift end: the refused coordinator stays active" jq -e '.["T-1"].state ==
 expect_allow "shift end: the active coordinator may post the correcting record" "$COORD" \
   "$(bash_call 'gh issue comment 7 -R o/r --body "Shift record for the slice, without an end"')" \
   PLAYBOOK_COORDINATOR_REGISTRY="$rrefuse" T3CODE_THREAD_ID=T-1
+# The correcting record through the registry, while the coordinator stays active.
+expect_allow "shift end: the correcting record goes through record shift-comment while the coordinator is active" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#7')" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$rrefuse" T3CODE_THREAD_ID=T-1
+
+# Expansion (segment_allowed runs expansion_free first for gh, the registry, the publish broker,
+# sudo, git, rg and the screened tools). A word the shell expands is a different argv from the one
+# the guard reads, so an active coordinator's shell refuses it. Quoted text stays allowed.
+expect_deny "expansion: an issue comment body from an unquoted variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body $X')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body from a double-quoted variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body "$X"')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body from a command substitution is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body "$(printf "Shift record | x")"')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body in backticks is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body "`printf "Shift record | x"`"')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body in double quotes with an ANSI-C look-alike is refused" "$COORD" \
+  "$(bash_call "gh issue comment 7 -R o/r --body \"\$'Shift record | x'\"")" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body with a glob is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body Shift*')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body with a brace list is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body {Shift,x}')" "${rg_t1[@]}"
+expect_deny "expansion: an issue number from a variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment $N -R o/r --body x')" "${rg_t1[@]}"
+expect_deny "expansion: a repository from a variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R $R --body x')" "${rg_t1[@]}"
+expect_deny "a quoted record prefix is still refused by the prefix check" "$COORD" \
+  "$(bash_call "gh issue comment 7 -R o/r --body 'Shift record | x'")" "${rg_t1[@]}"
+expect_deny "expansion: a record target with a glob is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#*')" "${rg_t1[@]}"
+expect_deny "expansion: a record target with a brace list is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#{7,8}')" "${rg_t1[@]}"
+expect_deny "expansion: a record target from a variable is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#$N')" "${rg_t1[@]}"
+expect_deny "expansion: a gh pr view with a variable number is refused" "$COORD" \
+  "$(bash_call 'gh pr view $N')" "${rg_t1[@]}"
+expect_deny "expansion: a gh api path with a brace is refused" "$COORD" \
+  "$(bash_call 'gh api repos/o/r/issues/{7}')" "${rg_t1[@]}"
+expect_deny "expansion: an rg option from a variable is refused" "$COORD" \
+  "$(bash_call 'rg --pre$E x .')" "${rg_t1[@]}"
+expect_deny "expansion: a read-only git option from a variable is refused" "$COORD" \
+  "$(bash_call 'git log --output$X')" "${rg_t1[@]}"
+expect_deny "expansion: a worktree path from a variable is refused" "$COORD" \
+  "$(bash_call 'git -c core.hooksPath=/dev/null worktree add --detach $P 0123456789012345678901234567890123456789')" "${rg_t1[@]}"
+expect_deny "expansion: a publish broker argument from a variable is refused" "$COORD" \
+  "$(bash_call 'publish-broker status $X')" "${rg_t1[@]}"
+expect_deny "expansion: a sudo broker from a variable is refused" "$COORD" \
+  "$(bash_call 'sudo -n -u publisher "$B" status')" "${rg_t1[@]}"
+expect_deny "expansion: a tilde at the start of a git path is refused, since the shell expands it" "$COORD" \
+  "$(bash_call 'git log ~/x')" "${rg_t1[@]}"
+expect_deny "expansion: a coordinator remove with a variable thread is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator remove $X')" "${rg_t1[@]}"
+expect_allow "expansion: a quoted literal dollar in a record body is allowed" "$COORD" \
+  "$(bash_call "gh issue comment 7 -R o/r --body 'Notice | literal \$X'")" "${rg_t1[@]}"
+expect_allow "expansion: a dollar followed by a space in a double-quoted body is allowed" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body "Notice | ok $ 5"')" "${rg_t1[@]}"
+expect_allow "expansion: a read-only git status with the hooks path off is allowed" "$COORD" \
+  "$(bash_call 'git -c core.hooksPath=/dev/null status --short')" "${rg_t1[@]}"
+
+# t3_thread_wait is closed for a coordinator (the wakeup path replaces a wait loop). The deny reason
+# names the wakeup or notification path, so the coordinator knows what to do instead.
+run_guard "$COORD" "$(tool_call mcp__t3-code__t3_thread_wait '{"threadId":"T-2"}')" "${rg_t1[@]}"
+check "wait: t3_thread_wait is refused for a coordinator" test "$RC" -eq 2
+check "wait: the deny reason says to end the turn" bash -c 'jq -r ".hookSpecificOutput.permissionDecisionReason" <<<"$1" | grep -q -F -- "End the turn instead"' _ "$OUT"
+check "wait: the deny reason names the wakeup or notification path" bash -c 'jq -r ".hookSpecificOutput.permissionDecisionReason" <<<"$1" | grep -q -F -- "arrives as a wakeup or notification"' _ "$OUT"
 
 # Full flow: drain -> bind-candidate -> candidate -> takeover -> retired.
 flow=$tmp/flow.json
@@ -5783,6 +5851,24 @@ check "lock fallback: the generic lock message no longer blames a live writer" \
   lacks 'another live writer holds it' "$hooks/playbook-registry.sh"
 check "lock fallback: the generic lock message names both possible causes" \
   grep -q -F -- 'it is held, or its stale lock could not be broken' "$hooks/playbook-registry.sh"
+
+# ── Decision readback across issues, and the wait deny (#33 round 1) ──
+check "readback: the record check also reads the record issue stored for an unacknowledged E-id" \
+  grep -q -F -- 'also, for an E-id that is still unacknowledged, on the record issue stored with that E-id' "$cd_dc"
+check "readback: every record-check read names the repository with -R" \
+  grep -q -F -- 'gh issue view -R <owner>/<repo> <issue> --json comments' "$cd_dc"
+check "readback: the unpinned readback form is gone" \
+  lacks 'gh issue view <shift-issue> --json comments' "$cd_dc"
+check "readback: every new write stays on the pinned shift issue" \
+  grep -q -F -- 'Every new write goes to `<shift-issue>`; a stored record issue is only read.' "$cd_dc"
+check "readback: the coordinator checks the shift issue and the relayed record issue before it posts" \
+  grep -q -F -- 'on `<shift-issue>` and on the record issue the relay names' "$cd_dc"
+check "readback: the re-send carries the stored record issue" \
+  grep -q -F -- 'and its stored record issue, to the active coordinator' "$cd_dc"
+check "wait docs: the README says the guard denies t3_thread_wait to a coordinator" \
+  grep -q -F -- 'the guard denies `t3_thread_wait`' "$readme"
+check "wait docs: the README no longer documents t3_thread_wait as the wait tool" \
+  lacks 'finishes \| `t3_thread_wait`' "$readme"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
