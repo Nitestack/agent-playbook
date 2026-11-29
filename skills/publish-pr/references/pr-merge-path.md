@@ -1,19 +1,19 @@
 # PR Merge Reference
 
-Read this when `publish-pr` section 4 checks the rules, when a publish calls `gh pr merge` (sections 2 and 3 below), or when bootstrap chooses the merge method (section 1). Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6.1, equal to `<expected_base_oid>`), `<landed>` (the `mergeCommit.oid` after the merge).
+Read this when `publish-pr` section 4 checks the rules, when a publish calls `gh pr merge` (sections 2 and 3 below), or when bootstrap chooses the merge method (section 1). Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6.1, equal to `<expected_base_oid>`), `<landed>` (the `mergeCommit.oid` after the merge). `<host>` is the PR's forge host (`publish-pr` section 1), and every `gh` call here runs under that binding: `GH_HOST=<host>` for each `gh pr` call and `--hostname <host>` for each `gh api` call.
 
 ## 1. Rules and qualifying merge methods
 
-**Rule read.** `gh api repos/<owner>/<repo>/rules/branches/<default>` must succeed and return an array of `{type, parameters}` objects. Any other result is a failed read and stops the publish. A `merge_queue` type also stops it.
+**Rule read.** `gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>` must succeed and return an array of `{type, parameters}` objects. Any other result is a failed read and stops the publish. A `merge_queue` type also stops it.
 
 **Qualifying merge methods (bootstrap only).** The method that bootstrap writes into `docs/orchestration.md` must qualify. A method qualifies only when all three hold:
 1. The repository enables it (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`):
    ```bash
-   gh api repos/<owner>/<repo> --jq '{merge: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}'
+   gh api repos/<owner>/<repo> --jq '{merge: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}' --hostname <host>
    ```
 2. Every active `pull_request` rule's `parameters.allowed_merge_methods` includes it. With no `pull_request` rule, this check imposes nothing:
    ```bash
-   gh api repos/<owner>/<repo>/rules/branches/<default> --jq '[.[] | select(.type=="pull_request") | .parameters.allowed_merge_methods]'
+   gh api repos/<owner>/<repo>/rules/branches/<default> --jq '[.[] | select(.type=="pull_request") | .parameters.allowed_merge_methods]' --hostname <host>
    ```
 3. It is not `merge` when a `required_linear_history` rule applies.
 
@@ -31,7 +31,7 @@ Without `--auto`, `gh` merges directly. On a branch with a merge queue, `gh` add
 
 **Base guard, immediately before the call.** The head guard covers only the head. Re-read both values:
 ```bash
-gh api repos/<owner>/<repo>/git/ref/heads/<default> --jq .object.sha   # must equal <expected_base_oid>
+gh api repos/<owner>/<repo>/git/ref/heads/<default> --jq .object.sha --hostname <host>   # must equal <expected_base_oid>
 gh pr view <pr> -R <owner>/<repo> --json baseRefName,baseRefOid,headRefOid,state   # baseRefName = <default>, baseRefOid = <expected_base_oid>, headRefOid = <expected_head_oid>, state = OPEN
 ```
 Any other value stops the publish. If only the base moved, route `NEEDS_REBASE`.

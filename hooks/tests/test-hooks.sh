@@ -5561,6 +5561,36 @@ check "am17 f2 merge commit: step 5 makes no readback for a merge commit" \
 check "am17 f2 merge commit: the reference says a merge commit posts no record and needs no readback" \
   all_in 'A merge commit posts no record and needs no readback' "$cd_pr_merge"
 
+# ── Forge host (#32): every gh call in publish-pr and the safe-cleanup PR read targets the PR's own forge ──
+# A gh api call without --hostname uses gh's default host (github.com), so a GHE publish would read another account.
+# Class check: every line that runs gh api in these files names --hostname <host>.
+check "host32 class: every gh api line in publish-pr and safe-cleanup binds --hostname <host>" \
+  bash -c "! grep -F -- 'gh api ' '$cd_pub' '$cd_pr_merge' '$am_sc' | grep -v -F -- '--hostname <host>' | grep -q ."
+check "host32: publish-pr section 1 derives the host from the PR URL, never from the default gh host" \
+  all_in 'taken from the URL the publish was launched with. Never take it from the default gh host' "$cd_pub"
+check "host32: publish-pr section 1 binds gh pr calls to GH_HOST and gh api calls to --hostname" \
+  all_in 'each `gh pr` call runs with `GH_HOST=<host>` set and names `-R <owner>/<repo>`, and each `gh api` call adds `--hostname <host>`' "$cd_pub"
+check "host32: the publisher login is read on the PR host, and a login from another host does not count" \
+  all_in 'gh api user --jq .login --hostname <host>` must print one login, read on the PR'"'"'s host' "$cd_pub"
+check "host32: the publisher login keeps the trusted-author check after the host-bound read" \
+  all_in 'A login read on any other host does not count.' "$cd_pub"
+check "host32: the rules read in publish-pr section 4 and step 4 targets the PR host" \
+  count_in 'gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>' "$cd_pub" 2
+check "host32: the rules read in pr-merge-path section 1 targets the PR host" \
+  all_in 'gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>` must succeed' "$cd_pr_merge"
+check "host32: the repository settings read in pr-merge-path section 1 targets the PR host" \
+  all_in "rebase: .allow_rebase_merge}' --hostname <host>" "$cd_pr_merge"
+check "host32: the pull_request rule read in pr-merge-path section 1 targets the PR host" \
+  all_in "allowed_merge_methods]' --hostname <host>" "$cd_pr_merge"
+check "host32: the base guard in pr-merge-path section 2 reads the base ref on the PR host" \
+  all_in 'gh api repos/<owner>/<repo>/git/ref/heads/<default> --jq .object.sha --hostname <host>' "$cd_pr_merge"
+check "host32: the dequeue mutation in publish-pr step 4 runs on the PR host" \
+  all_in '-F id=<node-id> --hostname <host>`' "$cd_pub"
+check "host32: pr-merge-path defines <host> and binds every gh call under publish-pr section 1" \
+  all_in 'every `gh` call here runs under that binding: `GH_HOST=<host>` for each `gh pr` call and `--hostname <host>` for each `gh api` call.' "$cd_pr_merge"
+check "host32: safe-cleanup reads the PR with GH_HOST set to the PR URL host" \
+  all_in 'Run that call with `GH_HOST=<host>` set, where `<host>` is the host of the item'"'"'s PR URL' "$am_sc"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
