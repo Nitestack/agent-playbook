@@ -3706,8 +3706,12 @@ check "resume: retire excludes both ids of an unresolved hold" \
   grep -q -F -- 'excluded by both of its ids, its old id and any new id' "$rt"
 check "resume: retire reads the listing before it deletes" \
   before "$rt" "then the host's scheduled-task listing." 'Delete each listed task bound to this thread'
-check "resume: a pending key is verified against the still-listed old task before it is persisted" \
-  awk '/On a `pending` key the replacement is not yet on the line/ { i = index($0, "On a `pending` key"); j = index($0, "Then update the key'"'"'s intent line"); if (i > 0 && j > i) { ok = 1 } } END { exit (ok ? 0 : 1) }' "$sr"
+check "resume: a pending key is verified against the still-listed old task before it is persisted, and only a third same-title task holds it" \
+  awk '/On a `pending` key the replacement is not yet on the line/ { i = index($0, "On a `pending` key"); p = index($0, "The expected old and new pair, the old task bound to the predecessor and the new task bound to the successor, is not a duplicate."); t = index($0, "Only a third task with that title, beyond that pair, is a duplicate, and it holds the key."); j = index($0, "Then update the key'"'"'s intent line"); if (i > 0 && p > i && t > p && j > t) { ok = 1 } } END { exit (ok ? 0 : 1) }' "$sr"
+check "resume: the expected old and new pair of a pending key is not a duplicate" \
+  grep -q -F -- 'The expected old and new pair, the old task bound to the predecessor and the new task bound to the successor, is not a duplicate.' "$sr"
+check "resume: the pending path no longer calls any two same-title tasks a duplicate" \
+  lacks 'Two tasks with that title are a duplicate' "$sr"
 check "resume: a pending key has no id or fingerprint, so the old task is its only check" \
   grep -q -F -- 'A `pending` line has no id or fingerprint yet' "$sr"
 check "resume: retire counts a task the listing no longer shows as deleted" \
