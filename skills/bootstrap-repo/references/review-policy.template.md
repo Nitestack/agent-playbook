@@ -15,3 +15,11 @@ The coordinator reads this file and never edits it. The `blind-review` skill tak
 - **Severity bar.** Lowest blocking severity: `<HIGH|MED|LOW>`, one value. `blind-review` section 4b defines the scale. When this line is absent, `MED` applies (`HIGH` and `MED` block). The owner may change the value by a recorded owner decision before a PR's next review round. The coordinator never edits it or relaxes it mid-PR. The coordinator resolves the effective value from this file on the default branch, and writes it into each brief as `Severity bar: <value> (source: <path@default-branch sha | owner decision id | default>)`.
 - **Round cap.** Fix rounds per PR before escalation: `<5>` by default (`rebase-and-fix` section 2b). The owner may set another number here by a recorded owner decision.
 - **Verdict line.** Each verdict carries `Reviewer: <provider> / <model> / <effort>`, matching the row or the recorded substitute, followed by the launch route in parentheses, and a `Severity bar:` line that copies the brief's value. `publish-pr` compares the part before the parentheses with this row, and checks the `Severity bar:` line against the same resolved value. The coordinator writes both lines into the brief before launch and rejects a verdict that differs from them, and a verdict without them is invalid. The coordinator posts the verdict on the PR before any merge (`blind-review` section 5).
+
+## Publish
+
+Publish path: pr-merge
+Required checks: <check contexts, comma-separated>
+
+- **Publish path** is `pr-merge` or `direct-push`, and the default is `pr-merge`. Write `direct-push` only as an owner decision. `publish-pr` then pushes directly, and only when the effective rules allow it. Any other value, or an unreadable line, means `pr-merge`.
+- **Required checks** lists the project's checks. Every one must be `success` on the exact head before any publish.

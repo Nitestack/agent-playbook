@@ -1,37 +1,18 @@
 # PR Merge Path (Path B)
 
-Read this when `publish-pr` section 2A selects Path B, or when you need the rules that apply to the default branch. Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6B.1, equal to `<expected_base_oid>`), `<landed>` (the `sha` in the merge response).
+Read this when `publish-pr` section 2A asks for the rule read, when a publish calls the merge endpoint (section 2 and 3 below), or when a bootstrap chooses the merge method (section 1). Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6B.1, equal to `<expected_base_oid>`), `<landed>` (the `sha` in the merge response).
 
-## 1. Read the rules and compute the qualifying methods
+## 1. Effective rules and qualifying methods
 
-**Classic protection.** A `200` means classic protection applies, which selects Path B. A `404` counts as absent only when the same credential gets a `200` from `branches/<default>` and `repos/<owner>/<repo>` reports `admin` or `maintain` permission, because a `404` can also mean no access. Any other result is a failed read (`publish-pr` 2A):
-
-```bash
-gh api repos/<owner>/<repo>/branches/<default>/protection
-gh api repos/<owner>/<repo>/branches/<default> --jq .name
-gh api repos/<owner>/<repo> --jq .permissions
-```
-
-**Effective rules.** The response is an array of `{type, parameters}` objects. The read must succeed and be well-formed, or it is a failed read:
+**Path A rule check.** The read must succeed and return an array of `{type, parameters}` objects. Anything else is a failed read, and it selects Path B (`publish-pr` 2A):
 
 ```bash
 gh api repos/<owner>/<repo>/rules/branches/<default>
 ```
 
-Classify each type:
-- Path A allowlist: `deletion`, `non_fast_forward`, `required_linear_history`, `creation`.
-- Path A only when every commit shows `verified: true` on the forge: `required_signatures`. Check with `gh api repos/<owner>/<repo>/commits/<sha> --jq .commit.verification.verified` for each commit in `<expected_base_oid>..<expected_head_oid>`.
-- Path B: `pull_request`, `required_status_checks`, `update`, and any type not listed above.
-- Stop: `merge_queue`.
+Path A allows only `deletion`, `non_fast_forward`, `required_linear_history` and `creation`. Every other type selects Path B. A `merge_queue` type stops the publish.
 
-Record the bypass actors and each ruleset's conditions as well, for the publish record:
-
-```bash
-gh api repos/<owner>/<repo>/rulesets
-gh api repos/<owner>/<repo>/rulesets/<ruleset_id>
-```
-
-**Qualifying merge methods.** A method qualifies only when all three hold:
+**Qualifying merge methods (bootstrap only).** When bootstrap writes the merge method into `docs/orchestration.md`, the method must qualify. A method qualifies only when all three hold:
 1. The repository enables it (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`):
    ```bash
    gh api repos/<owner>/<repo> --jq '{merge: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}'
@@ -42,7 +23,7 @@ gh api repos/<owner>/<repo>/rulesets/<ruleset_id>
    ```
 3. It is not `merge` when a `required_linear_history` rule applies.
 
-The documented method (`docs/orchestration.md`) must be in this set. If the set is empty, or the documented method is not in it, stop and escalate.
+A publish does not repeat this check. The forge refuses a disallowed method with `405`, which is a stop (section 4).
 
 ## 2. Merge with the REST endpoint and a head guard
 
@@ -98,7 +79,7 @@ Tree equality here holds because the base is unchanged. A squash of `H` onto `P 
    ```
    Patch IDs alone are not evidence: an empty output on both sides compares equal. Check step 4 in addition.
 
-**Merge commit.** Use only when `merge` qualifies (no `required_linear_history`). Two parents, in order, and the expected tree:
+**Merge commit.** Two parents, in order, and the expected tree:
 ```bash
 git -C "<worktree>" rev-parse "<landed>^1" # must equal <expected_base_oid>
 git -C "<worktree>" rev-parse "<landed>^2" # must equal <expected_head_oid>
@@ -113,7 +94,7 @@ git -C "<worktree>" rev-parse "<landed>^{tree}" # must equal the tree from: git 
 ## 4. Failure handling
 
 - **`409`:** the PR head moved. Any verdict for the old head is void. Stop, and route the PR to the coordinator for a review of its current head.
-- **`405`, or a rule refused the merge** (a missing check, a missing approval, a method not allowed): stop and escalate. Do not fall back to a direct push or to an admin bypass.
+- **`405`** (a forge-required check or approval is missing, the method is not allowed, or a rule refused the merge): stop and escalate. Do not fall back to a direct push or to an admin bypass.
 - **Queue-related error, or a `merge_queue` rule:** stop and escalate. Do not retry through another endpoint.
 - **Base guard failed before the call:** the target branch moved. Route `NEEDS_REBASE`. Nothing was merged.
 - **Audit failed after the call:** incident (section 3).

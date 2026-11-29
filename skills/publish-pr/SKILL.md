@@ -1,11 +1,11 @@
 ---
 name: publish-pr
-description: Publish one approved, green PR to the protected default branch. Read the classic and effective branch rules first. Land it by an exact-SHA compare-and-swap fast-forward only when every rule is on a fail-closed allowlist, otherwise by the PR merge API with an exact-head guard. Refuse any merge without a verdict record for the exact head, audit the landed content, then clean up. Use when a PR is approved and green and needs to land, or when a publish stops because the default branch moved (the PR then goes to rebase-and-fix).
+description: Publish one approved, green PR to the protected default branch. Land it through the PR merge API with an exact-head guard by default. Use an exact-SHA compare-and-swap push only when the default-branch policy records `Publish path: direct-push` and the effective rules are on the allowlist. Refuse any merge without a verdict record for the exact head, audit the landed content, then clean up. Use when a PR is approved and green and needs to land, or when a publish stops because the default branch moved (the PR then goes to rebase-and-fix).
 ---
 
 # Exact-SHA PR Publish Protocol
 
-Publish a reviewed PR without changing its reviewed content. The publish lands exactly the approved head or stops. It never merges a head that has no verdict record on the PR. Two paths exist: Path A pushes the approved commits by compare-and-swap, and Path B asks the forge to merge the PR under a head guard. Path B may let the forge rebase or squash the approved commits; section 3 sets the only exception.
+Publish a reviewed PR without changing its reviewed content. The publish lands exactly the approved head or stops. It never merges a head that has no verdict record on the PR. Path B is the default: the forge merges the PR under a head guard, and may rebase or squash the approved commits (section 3 sets the only exception). Path A pushes the approved commits by compare-and-swap and changes no SHA. It runs only when section 2A selects it.
 
 ## 1. Exact Inputs Only
 Require all of these as full 40-character lowercase OIDs and names:
@@ -19,19 +19,18 @@ Only the publisher runs this skill and pushes or merges. At Tier 2 that is the o
 
 At Tier 1, landing defaults to **operator-owned**: the operator lands the PR, or a dedicated publish run does. Use a dedicated exact-head publisher only once it is configured **and** writes a durable intent record. A guarded worker never pushes or merges: the worker guard refuses pushes to protected branches.
 
-If the project provides an audited publish script or broker, call it with the validated tuple and read its exit code and log. Never bypass it. Never click the forge's merge buttons by hand. The REST merge in section 6B is the only forge-side merge, and it runs only when section 2A selects it.
+If the project provides an audited publish script or broker, call it with the validated tuple and read its exit code and log. Never bypass it. Never click the forge's merge buttons by hand. The REST merge in section 6B is the only forge-side merge.
 
-## 2A. Choose the Path (Fail Closed)
-Read two things for the default branch, with the commands in `references/pr-merge-path.md`:
-- **Classic protection:** `branches/<default>/protection`. A 200 means classic protection applies. A 404 counts as absent only when the same credential also gets a 200 from `branches/<default>` and the repo reports `admin` or `maintain` permission for it, because a 404 can also mean no access. Any other result is a failed read.
-- **Effective rules:** `rules/branches/<default>`, the rule types that apply. The read must succeed and return an array of `{type, parameters}` objects; otherwise it is a failed read.
+## 2A. Choose the Path
+**Path B (section 6B) is the default for every repo.** Use Path A (section 6A) only when both hold:
+1. **Owner policy.** The default branch's `docs/review-policy.md`, read from `origin/<default>` and never from the PR branch, contains the line `Publish path: direct-push`. This is an owner decision. Any other value, a missing file or an unreadable file selects `pr-merge`.
+2. **Effective rules.** `rules/branches/<default>` succeeds and returns an array of `{type, parameters}` objects, and every `type` is one of `deletion`, `non_fast_forward`, `required_linear_history` or `creation`. The command is in `references/pr-merge-path.md` section 1.
 
-Record in the publish record: the classic result, each rule type, each `pull_request` rule's allowed methods, the required check contexts, and whether a `merge_queue` rule exists.
+Any read failure, malformed response, other rule type or doubt selects Path B. Stop and escalate when a `merge_queue` rule applies: a queue rebases the approved head, and the merge endpoint does not support queues.
 
-- **Path A, direct compare-and-swap push (section 6A)**, only when classic protection is absent **and** every effective rule type is on this allowlist: `deletion`, `non_fast_forward`, `required_linear_history`, `creation`. `required_signatures` is also allowed, but only when every commit in `expected_base_oid..expected_head_oid` shows `verified: true` on the forge (`gh api repos/<owner>/<repo>/commits/<sha> --jq .commit.verification.verified`). Local `git verify-commit` does not satisfy this. A bypass actor does not make a push acceptable.
-- **Path B, PR merge with an exact-head guard (section 6B)**, for everything else: any classic protection, any rule type not on the allowlist, and any unknown rule type. A failed, ambiguous or malformed read is never Path A: stop, or take Path B only if the effective-rules read succeeded and the method check below qualifies.
-- **Stop and escalate** when a `merge_queue` rule applies. A queue rebases the approved head, and the merge endpoint does not support queues.
-- **Merge method (Path B).** The method is the one `docs/orchestration.md` ("Merge method") documents. It must qualify under `references/pr-merge-path.md` section 1: enabled in the repo, allowed by every active `pull_request` rule, and not `merge` when `required_linear_history` applies. If the documented method does not qualify, stop and escalate. Never substitute another method.
+Record the chosen path, the rule types read and the verdict comment ID in the publish record.
+
+**Merge method (Path B).** Use the method that `docs/orchestration.md` ("Merge method") documents, unchanged. The forge refuses a method the repository does not allow, which is a stop (section 6B.4). Never substitute another method.
 
 ## 3. Pre-Publish Invariants (Fail Closed)
 Stop at the first failed check:
@@ -52,7 +51,7 @@ Stop at the first failed check:
    - the old tuple's newest trusted verdict is a final `APPROVE` (section 3A checks 1 to 5, with no later `REQUEST_CHANGES` or `BLOCKED` for that tuple), and the ordered per-commit `git patch-id --verbatim` values of the old and new series are equal and non-empty.
 
    If any check fails, the PR needs a full review. Reviews and records for other tuples do not count. The approval must also be visible on the PR as a verdict record that passes section 3A.
-8. **Authoritative CI.** The required checks are the union of the checks the project declares (read from `origin/<default>`: the repo policy, `AGENTS.md`, or the CI config they name) and the forge-required contexts from section 2A. Every one must be `success` on the exact `expected_head_oid`. An empty union while the project declares CI: stop.
+8. **Project checks.** The `Required checks:` line in the default branch's `docs/review-policy.md` lists the project's checks. Every one must be `success` on the exact `expected_head_oid`. An empty list while the project declares CI: stop. On Path B the forge enforces its own required checks: the merge endpoint refuses with `405` when one is not met, which is a stop. Do not try to enumerate them. On Path A no forge check runs, so the listed checks are the only gate and must all be green.
 
 **Forge rewrite exception (the only one).** Path A never changes a SHA: it pushes every commit unchanged, and ancestry proves the landing. Path B's forge merge may rebase or squash the approved commits, so the landed SHAs differ. That rewrite is allowed only through Path B, and only when the post-merge audit in `references/pr-merge-path.md` section 3 passes. No other step rebases an approved head.
 
@@ -92,12 +91,12 @@ Use the path that section 2A selected.
 2. Confirm on the forge and in git. The PR must be `MERGED`, and `git merge-base --is-ancestor <expected_head_oid> origin/<default>` must succeed. A push keeps SHAs, so ancestry is the right check. Re-poll up to three times, three seconds apart, for forge lag. Never mark the publish done from a local ref alone.
 
 **6B. REST merge with an exact-head guard (Path B).**
-1. Reconcile any unfinished record first (section 7). Then record `INTENT` with the method, the verdict comment ID, the rules from section 2A, and the pre-merge base tip (which must equal `expected_base_oid`).
+1. Reconcile any unfinished record first (section 7). Then record `INTENT` with the method, the verdict comment ID, the rule types from section 2A (or the failed read), and the pre-merge base tip (which must equal `expected_base_oid`).
 2. Re-run section 3 items 2 to 8 and section 3A against live state. Do not re-run item 1, the reconcile step, because it would now see this record's own `INTENT`.
 3. **Re-read the base immediately before the merge.** The PR's `baseRefName` must equal `<default>`. The live target tip (`gh api repos/<owner>/<repo>/git/ref/heads/<default> --jq .object.sha`) and the PR's `baseRefOid` (`gh pr view <pr> --json baseRefName,baseRefOid,headRefOid,state`) must both equal `expected_base_oid`. The head must equal `expected_head_oid`, and the state must be `OPEN`. Any other value: stop. If only the base moved, route `NEEDS_REBASE`.
 4. Merge with the REST endpoint, guarded by the head:
    `gh api -X PUT repos/<owner>/<repo>/pulls/<pr>/merge -f sha=<expected_head_oid> -f merge_method=<method>`
-   The `sha` field makes the forge refuse with `409` if the head moved; the verdict is then void. `405` means the merge cannot be performed: stop and escalate. Any queue-related error: stop. Do not use `gh pr merge`, whose queue and auto behaviour depend on flags, and never use an admin bypass.
+   The `sha` field makes the forge refuse with `409` if the head moved; the verdict is then void. `405` means the merge cannot be performed, whether a forge-required check or approval is missing, the method is not allowed, or a queue applies: stop and escalate. Do not use `gh pr merge`, whose queue and auto behaviour depend on flags, and never use an admin bypass.
 5. Audit the landing with `references/pr-merge-path.md` section 3. The `200` response's `sha` is the landed merge commit. Record the landed SHAs in the publish record. Re-poll for forge lag as in 6A.
 
 **What Path B guarantees.** Path B guards the PR head exactly: the `sha` field refuses any other head, atomically. It **cannot atomically guard the target branch tip or name.** The forge checks the head, not the base or target name, so a push to the base between steps 3 and 4 is not refused. Step 3 narrows that window and does not close it. The audit in step 5 detects a landing on a moved base or on a branch other than `<default>`. Any detected mismatch is an incident report to the owner, never a silent pass. Never revert or retry blind.
