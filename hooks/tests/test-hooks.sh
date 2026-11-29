@@ -705,6 +705,42 @@ expect_deny "retire guard: a retired coordinator may not retire again" "$COORD" 
   "$(bash_call 'playbook-registry.sh coordinator retire T-1 --confirm-no-children --confirm-no-publishes')" \
   PLAYBOOK_COORDINATOR_REGISTRY="$rg_ret" T3CODE_THREAD_ID=T-1
 
+# Shift end (rotation.md, step 3): the final record is posted while the coordinator is still
+# active, retire is the terminal step, and a retired coordinator then runs teardown and reads only.
+rend=$tmp/retire-end.json
+rend_env=(PLAYBOOK_COORDINATOR_REGISTRY="$rend" T3CODE_THREAD_ID=T-1)
+cp "$rg" "$rend"
+expect_allow "shift end: the final record is posted while the coordinator is active" "$COORD" \
+  "$(bash_call 'gh issue comment 7 --body "Shift ended: 2020-01-01T00:00:00+00:00"')" "${rend_env[@]}"
+check "shift end: the retire is accepted after the record" \
+  retire_as "$rend" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "shift end: the entry is retired" jq -e '.["T-1"].state == "retired"' "$rend"
+expect_allow "shift end: the retired coordinator may unwatch a PR" "$COORD" \
+  "$(tool_call mcp__t3-code__unwatch_pull_request '{"number":7}')" "${rend_env[@]}"
+expect_allow "shift end: the retired coordinator may delete its heartbeat" "$COORD" \
+  "$(tool_call mcp__t3-code__delete_scheduled_task '{"id":"hb-1"}')" "${rend_env[@]}"
+expect_allow "shift end: the retired coordinator may read its status" "$COORD" \
+  "$(bash_call 'playbook-registry.sh status T-1')" "${rend_env[@]}"
+expect_deny "shift end: a retired coordinator may not post the record after retire" "$COORD" \
+  "$(bash_call 'gh issue comment 7 --body x')" "${rend_env[@]}"
+expect_deny "shift end: a retired coordinator runs no ordinary shell" "$COORD" \
+  "$(bash_call 'gh pr merge 7')" "${rend_env[@]}"
+expect_deny "shift end: a retired coordinator may not dispatch work" "$COORD" \
+  "$(tool_call mcp__t3-code__delegate_task '{"message":"x"}')" "${rend_env[@]}"
+
+# Shift end, refused: a registered worker blocks the retire, so the coordinator stays active and
+# the pass posts a correcting record without Shift ended (rotation.md, step 3).
+rwk=$tmp/retire-end-workers.json
+echo '{"branch:feat/live":{"branch":"feat/live"}}' >"$rwk"
+rrefuse=$tmp/retire-end-refused.json
+cp "$rg" "$rrefuse"
+refuses "shift end: a retire is refused while a worker is registered" \
+  retire_as "$rrefuse" "$rwk" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "shift end: the refused coordinator stays active" jq -e '.["T-1"].state == "active"' "$rrefuse"
+expect_allow "shift end: the active coordinator may post the correcting record" "$COORD" \
+  "$(bash_call 'gh issue comment 7 --body "Shift record for the slice, without an end"')" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$rrefuse" T3CODE_THREAD_ID=T-1
+
 # Full flow: drain -> bind-candidate -> candidate -> takeover -> retired.
 flow=$tmp/flow.json
 flow_p=(PLAYBOOK_COORDINATOR_REGISTRY="$flow" T3CODE_THREAD_ID=P)

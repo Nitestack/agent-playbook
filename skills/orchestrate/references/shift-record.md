@@ -31,10 +31,10 @@ The body is valid only when all of these hold:
    - `Generation started: <ISO 8601 with offset>`
    - `Baseline: runs <r>, items <i>`
    - `Rotation pending: generation <n+1> since <ISO 8601 with offset>; triggers <list>; state <one line>`
-4. One optional final line may follow, at most once. Only the final record of a shift writes it (`rotation.md`, "Slice complete: retire", step 4):
+4. One optional final line may follow, at most once. Only the final record of a shift writes it (`rotation.md`, "Slice complete: retire", step 3a):
    - `Shift ended: <ISO 8601 with offset>`
 
-   A record with this line means the shift is over: readers run teardown only. It is invalid if it also has a `Rotation pending` line.
+   A record with this line means the shift is ending: readers run "Slice complete: retire" from step 2, and tear down only once the registry shows `retired`. A refused retire is followed by a record without this line. It is invalid if it also has a `Rotation pending` line.
 5. Every thread id and the shift id is a non-empty token with no spaces.
 
 The **shift id** is the `written` timestamp of the shift's first record, the one Generation 1 posts. Every later record of that shift copies it unchanged, and a new shift gets a new id. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`), so an E1 from an older shift never matches this one.
@@ -46,7 +46,7 @@ The renewal fields hold the generation state that `rotation.md` reads on every p
 - **Every new record copies the renewal fields of the newest trusted record unchanged.** A side chat update, a repair or a pending record therefore never resets the generation.
 - A **pending record** adds `Rotation pending`, with `since` set to the time it is posted. `since` is the start of the retry and fallback clocks (`rotation.md`). Every later copy keeps that `since` unchanged, whatever its own `written` time.
 - A **commit record** sets `Generation`, `Generation started` and `Baseline`, and removes `Rotation pending`.
-- A **final record** copies the renewal fields, removes `Rotation pending` and adds `Shift ended`. No record of that shift follows it.
+- A **final record** copies the renewal fields, removes `Rotation pending` and adds `Shift ended`. It is posted before the retire, and a refused retire is followed by a correcting record without `Shift ended`.
 - A **takeover record** (the successor's first, see below) sets `Generation: 1`, `Generation started` to its own time and `Baseline` from its own header, with no pending line. A new thread starts its own generation count.
 
 The fields keep the order above, so a successor reads the same state from the record as the predecessor did.

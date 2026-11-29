@@ -89,6 +89,7 @@ Two host flows, and the host decides which one applies. **T3 Code: register, the
 
 ## 4. Event-Driven Wakeup Loop
 On every wakeup run this pass once, then end the turn:
+0. **Shift end, first.** If the newest trusted shift record has `Shift ended`, or `playbook-registry.sh status` reports `state: retired`, run only "Slice complete: retire" from its step 2 (`references/rotation.md`), and stop. Nothing else runs, so no PR advance, child callback or refill happens during teardown.
 1. **Verify completions.** List live children from the host's task or thread listing, which also shows unregistered subagents. `playbook-registry.sh status` reports only the coordinator, so it cannot find children. Read the terminal state of each finished child. Never claim "done" or "green" without exact PR, branch and SHA evidence.
 2. **Advance PRs.**
    - Green and complete: build the snapshot (T3: `playbook-registry.sh review snapshot --branch review/<pr>-<short-head> --with-base`; CLI: `review snapshot --worktree --with-base`; Codex: `review snapshot codex-pr-<n>`), then launch a fresh, read-only reviewer on the exact `(pr, base_oid, head_oid)` with `blind-review`. Use "Launching a child" step 3 on T3, step 4 on the CLI, or step 5 for a Codex reviewer. After the verdict, tear it down with the matching command in "Teardown" (step 6).
@@ -121,7 +122,7 @@ Use this when the host can refresh context in the same thread (a fresh-context s
 The thread ID, guard registration, PR watches, heartbeat, side chat and live child callbacks all carry over. Healthy workers are not drained.
 
 ### Shift End: Retire
-When the slice is complete, the coordinator retires itself. The owner never unregisters it by hand. Follow `references/rotation.md`, "Slice complete: retire". A successful retire is terminal: the pass then runs teardown only. The command is `playbook-registry.sh coordinator retire <thread-id> --confirm-no-children --confirm-no-publishes`. It refuses while any worker or review child is registered, and the two flags say that you checked the host's task listing and the publish records first.
+When the slice is complete, the coordinator retires itself. The owner never unregisters it by hand. Follow `references/rotation.md`, "Slice complete: retire". The final shift record is posted first, while the coordinator is still active, because the guard refuses writes once it is retired. The command is `playbook-registry.sh coordinator retire <thread-id> --confirm-no-children --confirm-no-publishes`. It refuses while any worker or review child is registered, and the two flags say that you checked the host's live-task count and the publish records first. A successful retire is terminal: the pass then runs teardown only.
 
 ### Fallback: Fenced New-Thread Rotation
 Use this only when the thread identity must change: the host lacks fresh context, the thread is wedged, or the model must switch.
