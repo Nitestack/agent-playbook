@@ -81,7 +81,7 @@ git -C "<worktree>" rev-parse "<landed>^2"          # must equal <expected_head_
 git -C "<worktree>" rev-parse "<landed>^{tree}"     # must equal the tree from: git merge-tree --write-tree <expected_base_oid> <expected_head_oid>
 ```
 
-**Recording.** Write the landed SHA, the method, the pre-merge tip and each check's result into the publish record.
+**Recording.** Write the landed SHA, the method, the pre-merge tip and each check's result into the publish record. For a squash or rebase, a passing audit is also posted to the PR as the merge audit record that `safe-cleanup` reads (`publish-pr` section 6, step 5). A failed audit posts nothing. A failed post or readback of a passing audit leaves the publish record open: retry the comment and its readback, never the merge.
 
 **Incident.** Any failed check after the merge means the content may differ from the approval, or the merge landed on a moved base. Stop and report to the owner with the PR, `P`, `H`, `M`, the failing check and its output. Do not revert, retry or push a fix on your own.
 
