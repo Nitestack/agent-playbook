@@ -89,7 +89,11 @@
 # `review snapshot --branch <b>` key the entry "branch:<b>"; the guards match the
 # branch of the session directory (see guard-lib.sh). Register before the launch,
 # and remove the entry after the child has finished (`worker remove --branch`,
-# `review remove --branch`). The first match also pins the session thread id (a key
+# `review remove --branch`). `worker remove --branch` also removes the worktree that holds the
+# branch, but only when it is still on the branch, has nothing uncommitted or untracked, and every
+# commit of the branch is on a remote-tracking ref (worker_removable). Otherwise it exits 1 and
+# changes nothing: the worktree, the entry and its path key all stay. The branch itself is kept, so
+# a fix round can relaunch a worker on it. The first match also pins the session thread id (a key
 # with "pinned_to"), by branch or by path. The first match of a branch key records the worktree of
 # the session as a path key in the same registry (sticky binding), so a detached HEAD
 # in that worktree, during a rebase, stays guarded. Removing the branch removes that
@@ -751,12 +755,96 @@ JQ_KEY_DROP='
   with_entries(select((.key == $k or (((.value | type) == "object") and (.value.pinned_to == $k))) | not))
 '
 
-# worker remove --branch <branch>: unregister the branch and the path key its first match
-# recorded. Run it after the worker has finished, because the worker is unguarded from
-# this moment on.
+# worker_removable <common-dir> <worktree> <branch>: 0 when the worktree is still on <branch>, has
+# nothing uncommitted or untracked, and every commit of the branch is reachable from a remote-tracking
+# ref (pushed). Otherwise it names the reason on stderr and returns 1.
+worker_removable() {
+  local common=$1 wt=$2 name=$3 head="" status="" ahead=""
+  head=$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null) || head=""
+  if [ "$head" != "refs/heads/$name" ]; then
+    echo "playbook-registry: $wt is not on $name (detached or switched); kept" >&2
+    return 1
+  fi
+  status=$(git -C "$wt" status --porcelain 2>/dev/null) \
+    || { echo "playbook-registry: cannot read the status of $wt; kept" >&2; return 1; }
+  if [ -n "$status" ]; then
+    echo "playbook-registry: $wt has uncommitted or untracked changes; kept" >&2
+    return 1
+  fi
+  ahead=$(git --git-dir="$common" rev-list --count "refs/heads/$name" --not --remotes 2>/dev/null) || ahead=""
+  case $ahead in
+    0) return 0 ;;
+    '') echo "playbook-registry: cannot count the commits of $name that are not pushed; kept" >&2 ;;
+    *) echo "playbook-registry: $name has $ahead commit(s) that are not pushed; kept" >&2 ;;
+  esac
+  return 1
+}
+
+# worker remove --branch <branch>: the teardown of a branch-keyed worker. The worktree that holds the
+# branch is removed first, and only when worker_removable accepts it; git's own refusal (a locked
+# worktree) also stops it. Any refusal exits 1 before the registration is touched, so the entry, its
+# path key and the worktree all stay, and the worktree stays guarded. The branch itself is kept, so a
+# fix round can relaunch a worker on it. Run it after the worker has finished, because the worker is
+# unguarded once its entry is removed.
 worker_remove_branch() {
-  [ -n "$1" ] || die "the branch must not be empty"
-  update "$workers" "$JQ_BRANCH_DROP" --arg k "branch:$1" --arg b "$1"
+  local name=$1 doc="{}" member="" bound="" p common="" wt="" key="branch:$1"
+  [ -n "$name" ] || die "the branch must not be empty"
+  lock_take "$workers"
+  if [ -e "$workers" ]; then
+    doc=$(cat -- "$workers" 2>/dev/null) || { lock_release; die "cannot read $workers; nothing is removed"; }
+  fi
+  member=$(registry_membership "$doc" "$key")
+  if [ "$member" = invalid ]; then
+    lock_release
+    die "cannot read or parse $workers; nothing is removed"
+  fi
+  # The paths this branch's guard bound (sticky path keys). Any of them names the repository.
+  bound=$(printf '%s' "$doc" | jq -r --arg b "$name" \
+    '[to_entries[] | select((.value | type) == "object" and .value.branch_bound == true and .value.branch == $b) | .key] | .[]')
+  while IFS= read -r p; do
+    [ -n "$p" ] && [ -d "$p" ] || continue
+    common=$(git -C "$p" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+    [ -z "$common" ] || break
+  done <<<"$bound"
+  if [ -z "$common" ]; then
+    common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+  fi
+  if [ -n "$common" ]; then
+    # Every existing worktree that the branch's guard bound must pass the checks, and a detached one
+    # too: git lists a detached worktree without its branch, so the listing below cannot find it.
+    while IFS= read -r p; do
+      [ -n "$p" ] && [ -d "$p" ] || continue
+      pc=$(git -C "$p" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || pc=""
+      [ "$pc" = "$common" ] || continue
+      if ! worker_removable "$common" "$p" "$name"; then
+        lock_release
+        die "the worktree $p of branch $name is kept, so the registration is kept too"
+      fi
+    done <<<"$bound"
+    wt=$(branch_worktree "$common" "$name") || { lock_release; die "cannot list the worktrees of $common; nothing is removed"; }
+    if [ -n "$wt" ] && [ ! -d "$wt" ]; then
+      # Its directory is gone, so only git's record of it blocks the branch: prune that record.
+      git --git-dir="$common" worktree prune >&2 || { lock_release; die "cannot prune the worktree record of $wt; nothing is removed"; }
+      wt=""
+    fi
+    if [ -n "$wt" ]; then
+      if ! worker_removable "$common" "$wt" "$name"; then
+        lock_release
+        die "the worktree $wt of branch $name is kept, so the registration is kept too"
+      fi
+      if ! drop_branch_worktree "$common" "$name"; then
+        lock_release
+        die "git refused to remove the worktree $wt of branch $name; it and the registration are kept"
+      fi
+    fi
+  else
+    echo "playbook-registry: no repository or bound worktree for $name here; no worktree is removed" >&2
+  fi
+  if ! write_registry "$workers" "$JQ_BRANCH_DROP" --arg k "$key" --arg b "$name"; then
+    lock_release
+    die "could not update $workers"
+  fi
+  lock_release
 }
 
 # ── Review snapshots ───────────────────────────────────────────────────
@@ -1186,16 +1274,23 @@ register_branch_review() {
   return "$status"
 }
 
-# drop_branch_worktree <common-dir> <branch>: remove the worktree that holds the review branch (T3
-# Code made it) without --force, so git refuses a dirty or locked one. A branch that no worktree
-# holds, or that only the main worktree holds, has nothing to remove. Returns git's status, or 1
-# when the worktrees cannot be listed.
-drop_branch_worktree() {
-  local common=$1 name=$2 listing main wt
+# branch_worktree <common-dir> <branch>: prints the linked worktree that has <branch> checked out. It
+# prints nothing when no linked worktree holds it, or when only the main worktree does (the main
+# worktree is never removed). Returns 1 when the worktrees cannot be listed.
+branch_worktree() {
+  local common=$1 name=$2 listing main
   listing=$(git --git-dir="$common" worktree list --porcelain) || return 1
   main=$(sed -n '1s/^worktree //p' <<<"$listing")
-  wt=$(awk -v r="branch refs/heads/$name" '/^worktree /{p=substr($0, 10)} $0 == r {print p; exit}' <<<"$listing")
-  if [ -z "$wt" ] || [ "$wt" = "$main" ]; then
+  awk -v r="branch refs/heads/$name" -v m="$main" '/^worktree /{p=substr($0, 10)} $0 == r && p != m {print p; exit}' <<<"$listing"
+}
+
+# drop_branch_worktree <common-dir> <branch>: remove the worktree that holds the branch (T3 Code made
+# it) without --force, so git refuses a dirty or locked one. A branch that no linked worktree holds has
+# nothing to remove. Returns git's status, or 1 when the worktrees cannot be listed.
+drop_branch_worktree() {
+  local common=$1 name=$2 wt
+  wt=$(branch_worktree "$common" "$name") || return 1
+  if [ -z "$wt" ]; then
     return 0
   fi
   git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove "$wt" >&2

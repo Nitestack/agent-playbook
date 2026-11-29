@@ -2086,7 +2086,7 @@ refuses "keep-branch: a bare --keep-branch is refused" bkreg_run review remove -
 refuses "keep-branch: a stray argument after --keep-branch is refused" \
   bkreg_run review remove --branch review/3-x --keep-branch extra
 check "branch teardown: worker remove --branch unregisters" bkreg_run worker remove --branch feature/b1
-GUARD_DIR=$bk/wt-a expect_allow "branch teardown: an unregistered branch is no longer guarded" "$WORKER" \
+GUARD_DIR=$bk/plain expect_allow "branch teardown: an unregistered branch is no longer guarded" "$WORKER" \
   "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
 
 # ── Sticky path binding: the first branch match records the worktree as a path key ──
@@ -2221,7 +2221,7 @@ check "remove: the path key of the bound worktree is removed with it" \
   jq -e --arg p "$(realpath "$sk/wt-s1")" 'has($p) | not' "$skreg"
 check "remove: the path key of another branch is kept" \
   jq -e --arg p "$(realpath "$sk/wt-rb")" 'has($p)' "$skreg"
-GUARD_DIR=$sk/wt-s1 expect_allow "remove: the removed worktree is no longer guarded" "$WORKER" \
+GUARD_DIR=$sk expect_allow "remove: the removed worktree is no longer guarded" "$WORKER" \
   "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${SKW[@]}"
 
 # A registry that cannot be written denies the first call and leaves no trace.
@@ -2277,6 +2277,9 @@ echo base >"$r1repo/a.txt"
 git -C "$r1repo" add -A
 git -C "$r1repo" commit -qm base
 r1base=$(git -C "$r1repo" rev-parse HEAD)
+# The base commit is on origin/main, so the branches below have nothing unpushed (worker remove --branch
+# refuses a worktree with an unpushed commit).
+git -C "$r1repo" update-ref refs/remotes/origin/main "$r1base"
 git -C "$r1repo" worktree add -q -b feature/r1 "$r1/wt-r1" "$r1base"
 git -C "$r1repo" worktree add -q -b feature/r2 "$r1/wt-r2" "$r1base"
 
@@ -2345,6 +2348,9 @@ GUARD_DIR=$out expect_allow "f2: after removal the thread is unbound" "$WORKER" 
 check "f2: worker remove --path drops the pin of its path key" \
   r1reg worker "$r1w3" worker remove --path "$r1/wt-r2"
 check "f2: the path-form pin is gone with its key" jq -e 'keys == []' "$r1w3"
+# The teardown above removed wt-r1, because it was clean and pushed. The groups below need that directory,
+# so it is re-created on the same branch, as a fix round's launch does.
+git -C "$r1repo" worktree add -q "$r1/wt-r1" feature/r1
 
 # A sticky key of a removed worktree never blocks the new one (companion: green on 6db2a6b too).
 r1w4=$r1/w-f9.json
@@ -2357,6 +2363,8 @@ check "f9: worker remove --branch clears the old worktree's keys" \
 check "f9: the old worktree's keys are all gone" jq -e 'keys == []' "$r1w4"
 check "f9: then worker add --branch is not blocked by any leftover key" \
   r1reg worker "$r1w4" worker add --branch feature/r1
+# The teardown above removed wt-r1 again. The relaunch creates it on the same branch.
+git -C "$r1repo" worktree add -q "$r1/wt-r1" feature/r1
 GUARD_DIR=$r1/wt-r1 expect_allow "f9: the relaunched thread binds the same worktree" "$WORKER" \
   "$(tool_call Edit "{\"file_path\":\"$r1/wt-r1/a.txt\"}")" PLAYBOOK_WORKER_REGISTRY="$r1w4" T3CODE_THREAD_ID=new-t
 
@@ -2891,6 +2899,9 @@ check "f1: a coordinator outside the worktree may still remove that worktree's e
   r2reg "$tmp" "" "$r2coords" "$r2w1" -- worker remove --path "$r2wt2"
 check "f1: a coordinator on another branch may still remove a branch entry" \
   r2reg "$r1repo" "" "$r2coords" "$r2w1" -- worker remove --branch feature/r2
+# That teardown removed wt-r2, because it was clean and pushed. The f3 groups below run in it, so it is
+# re-created on the same branch.
+git -C "$r1repo" worktree add -q "$r1/wt-r2" feature/r2
 
 # ── Finding 3: a coordinator is never bound as a worker, and never pinned ──
 # A coordinator standing in a registered worker worktree (by path, or by branch) is not that
@@ -3352,6 +3363,8 @@ mkdir -p "$rl"
 echo '{}' >"$rlreg"
 git init -q -b main "$rlrepo"
 git -C "$rlrepo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+# The base commit is on origin/main, so feature/rl has nothing unpushed (worker remove --branch needs that).
+git -C "$rlrepo" update-ref refs/remotes/origin/main HEAD
 
 # rl_run <args...>: playbook-registry.sh with the relaunch registries.
 rl_run() {
@@ -3380,6 +3393,121 @@ git -C "$rlrepo" worktree add -q -f "$rl/wt-c" feature/rl
 GUARD_DIR=$rl/wt-c expect_deny_with "f7: a second worktree while the branch is still bound is refused, and the reason names the way out" \
   "use a new branch name" "$WORKER" "$(tool_call Edit "{\"file_path\":\"$rl/wt-c/a.rs\"}")" \
   PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl3
+
+# ── Worker teardown: worker remove --branch removes a clean, pushed worktree and refuses the rest ──
+# T3 Code made the worktree on the branch. The teardown removes it only when it is still on the
+# branch, has nothing uncommitted or untracked, and every commit of the branch is pushed. A refusal
+# exits 1 and changes nothing: the worktree, the registration and the bound path key all stay, so the
+# worktree stays guarded. A relaunch on the same branch runs after a successful teardown.
+wd=$tmp/wtdown
+wdrepo=$wd/repo
+wdreg=$wd/workers.json
+wdrev=$wd/reviews.json
+wdcoords=$wd/coordinators.json
+mkdir -p "$wd/worktrees"
+git init -q --bare "$wd/origin.git"
+git init -q -b main "$wdrepo"
+git -C "$wdrepo" config user.name fixture
+git -C "$wdrepo" config user.email fixture@example.invalid
+git -C "$wdrepo" config commit.gpgsign false
+git -C "$wdrepo" config core.hooksPath ''
+echo base >"$wdrepo/a.txt"
+git -C "$wdrepo" add -A
+git -C "$wdrepo" commit -qm base
+git -C "$wdrepo" remote add origin "$wd/origin.git"
+git -C "$wdrepo" push -q origin main
+echo '{}' >"$wdreg"
+
+# wd_run <args...>: playbook-registry.sh run from the fixture repository, with its own registries.
+wd_run() {
+  (cd "$wdrepo" && env -i PATH="$PATH" HOME="$home" PLAYBOOK_WORKER_REGISTRY="$wdreg" \
+    PLAYBOOK_REVIEW_REGISTRY="$wdrev" PLAYBOOK_COORDINATOR_REGISTRY="$wdcoords" \
+    PLAYBOOK_WORKTREES_ROOT="$wd/worktrees" bash "$hooks/playbook-registry.sh" "$@")
+}
+
+# wd_branch <branch> <worktree> <pushed: 1|0>: a worktree on a new branch with one committed file,
+# pushed to origin or not.
+wd_branch() {
+  git -C "$wdrepo" worktree add -q -b "$1" "$2" main || return 1
+  echo "$1" >"$2/$(basename "$1").txt"
+  git -C "$2" add -A && git -C "$2" commit -qm "$1" || return 1
+  if [ "$3" = 1 ]; then git -C "$2" push -q origin "$1" || return 1; fi
+}
+
+# wd_refused <name> <needle> <args...>: the teardown must exit 1 and say <needle> on stderr.
+wd_refused() {
+  local name=$1 needle=$2 rc=0
+  shift 2
+  wd_run "$@" >/dev/null 2>"$tmp/wd-err" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -q -F -- "$needle" "$tmp/wd-err"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $name -- exit $rc: $(cat "$tmp/wd-err")"
+  fi
+}
+
+# A clean, pushed worktree: its bound path key goes with it, the worktree is removed, and the branch
+# can be relaunched.
+wd_branch feature/clean "$wd/wt-clean" 1
+check "wtdown: worker add --branch registers feature/clean" wd_run worker add --branch feature/clean
+GUARD_DIR=$wd/wt-clean expect_allow "wtdown: the session binds its worktree and records the path key" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$wd/wt-clean/x.rs\"}")" PLAYBOOK_WORKER_REGISTRY="$wdreg"
+check "wtdown: the bound path key is recorded" jq -e --arg p "$(realpath "$wd/wt-clean")" 'has($p)' "$wdreg"
+check "wtdown: worker remove --branch removes the clean, pushed worktree" wd_run worker remove --branch feature/clean
+check "wtdown: the worktree directory is gone" test ! -e "$wd/wt-clean"
+check "wtdown: git no longer lists the worktree" bash -c "! git -C '$wdrepo' worktree list | grep -q 'wt-clean'"
+check "wtdown: the registry keeps no key of the branch or its path" jq -e 'keys == []' "$wdreg"
+check "wtdown: the branch itself is kept" git -C "$wdrepo" rev-parse -q --verify refs/heads/feature/clean
+check "wtdown: worker add --branch registers the branch again for the fix round" wd_run worker add --branch feature/clean
+check "wtdown: a plain git relaunch on the same branch succeeds" git -C "$wdrepo" worktree add -q "$wd/wt-relaunch" feature/clean
+GUARD_DIR=$wd/wt-relaunch expect_allow "wtdown: the relaunched worktree binds to the branch" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$wd/wt-relaunch/x.rs\"}")" PLAYBOOK_WORKER_REGISTRY="$wdreg"
+
+# A modified tracked file, or an untracked one, is refused and kept; once clean, the same command succeeds.
+wd_branch feature/dirty "$wd/wt-dirty" 1
+check "wtdown: worker add --branch registers feature/dirty" wd_run worker add --branch feature/dirty
+echo changed >>"$wd/wt-dirty/dirty.txt"
+before=$(cksum <"$wdreg")
+wd_refused "wtdown: a modified file is refused" "uncommitted or untracked" worker remove --branch feature/dirty
+check "wtdown: the dirty worktree is kept, with its change" grep -q changed "$wd/wt-dirty/dirty.txt"
+check "wtdown: the refused teardown leaves the registry byte-identical" reg_same "$wdreg" "$before"
+git -C "$wd/wt-dirty" checkout -q -- dirty.txt
+echo new >"$wd/wt-dirty/untracked.txt"
+wd_refused "wtdown: an untracked file is refused" "uncommitted or untracked" worker remove --branch feature/dirty
+check "wtdown: the untracked file is kept" test -e "$wd/wt-dirty/untracked.txt"
+rm -f -- "$wd/wt-dirty/untracked.txt"
+check "wtdown: once clean, the same teardown succeeds" wd_run worker remove --branch feature/dirty
+check "wtdown: the clean worktree is removed" test ! -e "$wd/wt-dirty"
+
+# A commit that is not pushed is refused and kept; once pushed, the same teardown succeeds.
+wd_branch feature/unpushed "$wd/wt-unpushed" 0
+check "wtdown: worker add --branch registers feature/unpushed" wd_run worker add --branch feature/unpushed
+wd_refused "wtdown: an unpushed commit is refused" "not pushed" worker remove --branch feature/unpushed
+check "wtdown: the unpushed worktree is kept" test -d "$wd/wt-unpushed"
+check "wtdown: the registration of the unpushed branch is kept" jq -e 'has("branch:feature/unpushed")' "$wdreg"
+check "wtdown: the commit is pushed" git -C "$wd/wt-unpushed" push -q origin feature/unpushed
+check "wtdown: once pushed, the same teardown succeeds" wd_run worker remove --branch feature/unpushed
+check "wtdown: the pushed worktree is removed" test ! -e "$wd/wt-unpushed"
+
+# A worktree that is no longer on its branch (a detached HEAD, as in a rebase) is refused and kept. The
+# guard binds the worktree on its first call, before the rebase, as a real worker does.
+wd_branch feature/detached "$wd/wt-detached" 1
+check "wtdown: worker add --branch registers feature/detached" wd_run worker add --branch feature/detached
+GUARD_DIR=$wd/wt-detached expect_allow "wtdown: the session binds its worktree before the detach" "$WORKER" \
+  "$(tool_call Edit "{\"file_path\":\"$wd/wt-detached/x.rs\"}")" PLAYBOOK_WORKER_REGISTRY="$wdreg"
+git -C "$wd/wt-detached" checkout -q --detach
+wd_refused "wtdown: a detached worktree is refused" "not on feature/detached" worker remove --branch feature/detached
+check "wtdown: the detached worktree is kept" test -d "$wd/wt-detached"
+
+# A worktree whose directory was deleted by hand: git still lists it, so the teardown prunes that
+# record, and the relaunch on the branch then succeeds.
+wd_branch feature/gone "$wd/wt-gone" 1
+check "wtdown: worker add --branch registers feature/gone" wd_run worker add --branch feature/gone
+rm -rf -- "$wd/wt-gone"
+check "wtdown: a worktree whose directory is gone does not block the teardown" wd_run worker remove --branch feature/gone
+check "wtdown: its registration is removed" jq -e 'has("branch:feature/gone") | not' "$wdreg"
+check "wtdown: a plain git relaunch on that branch succeeds after the prune" git -C "$wdrepo" worktree add -q "$wd/wt-gone2" feature/gone
 
 # ── Unquoted expansion in the screened text tools ──────────────────────
 # The shell expands an unquoted glob, brace, ~ or $ before the program runs, so the argv can
