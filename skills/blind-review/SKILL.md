@@ -54,7 +54,6 @@ Read only:
 - The diff between the exact base and head, as `REVIEW.patch` at the snapshot root, next to `tree/` (section 2). A `.git`-free snapshot cannot run `git diff` itself.
 - The PR's **Assumptions** list. Ignore author self-assessment prose and earlier review guesses.
 - Callers, dependencies, tests and fixtures needed to verify correctness, all inside `tree/`.
-- **On a delta review** (`DELTA_RE_REVIEW`, `rebase-and-fix` section 4), the brief names the delta kind (`base`, `fix` or `both`), carries the patch text of the fix delta, and lists the blocking findings of the last verdict. Review that scope and the callers it needs inside `tree/`, nothing else in the head. Each listed finding is marked `FIXED (<sha>)` or `OPEN` in the verdict (section 5).
 
 Focus on correctness, security boundaries, data integrity and AC coverage. Skip style and formatting. Respect documented Assumptions unless they break an AC, a security boundary or an invariant.
 

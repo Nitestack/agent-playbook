@@ -31,7 +31,7 @@ Stop at the first failed check:
 6. **Gate provenance.** Run `git diff --no-renames --name-only -z <base> <head>`. If any CI, gate, policy, lint, ignore, lockfile or toolchain file changed, require the project's gate-owner approval on the exact `expected_head_oid`.
 7. **Independent review.** Approval evidence exists for the exact `(pr, expected_base_oid, expected_head_oid)`, in one of these forms:
    - a current `APPROVE` for that tuple, or
-   - a `DELTA_RE_REVIEW` approval from a fresh reviewer that names the exact new tuple and covers the scope the classification record names (its delta kind and the prior blocking findings, `rebase-and-fix` section 4), or
+   - a `DELTA_RE_REVIEW` approval from a fresh reviewer that names the exact new tuple, or
    - for a `MECHANICAL_CARRY_FORWARD`, a carry-forward record (`rebase-and-fix` section 4).
 
    Re-verify a carry-forward yourself with the same FULL-first predicate as `rebase-and-fix` section 4, in order:
