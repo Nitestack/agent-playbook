@@ -9,12 +9,11 @@ An orchestrator is a **dispatcher, not a mechanic**. It owns scheduling, triage,
 
 ## 0. Shift Model
 - **1 orchestrator thread = 1 shift = 1 milestone slice.** Never one thread per ticket, never one thread for the whole project.
-- A shift **renews or rotates** when any trigger fires:
-  - `compactions >= 2`, or
-  - `dispatches_in_shift >= 40`, or
+- A shift **renews** when any trigger fires:
   - `shift_age >= 6h`, or
-  - the milestone slice is complete.
-- Renewal is proactive. Do not wait for the thread to break. Section 5 says how.
+  - the thread's size passes `runs >= 60` or `items >= 600` since the generation's baseline.
+- The heartbeat runs the rotation pass every time (`references/rotation.md`) from host facts, so renewal needs no registry entry. Renewal is automatic and proactive, one per trigger, and it never waits for the thread to break. Section 5 says how.
+- A **complete slice retires** the coordinator instead (section 5, "Shift End").
 
 ## 1. Unified Startup (Mandatory)
 Run this startup in **every** context: Generation 1, each in-place renewal, and each rotated successor. Rebuild ground truth from external authorities, never from memory:
@@ -35,7 +34,7 @@ Run this startup in **every** context: Generation 1, each in-place renewal, and 
    Side chat: <side-chat thread-id, or none>
    Predecessor: <thread-id, or none>
    ```
-   Post a new record, never an edit, whenever the active coordinator or the side chat changes. An in-place renewal changes neither, so it posts none.
+   Post a new record, never an edit, whenever the active coordinator or the side chat changes. An in-place renewal keeps the four fields and posts a record only to write its generation (`references/rotation.md`).
 6. Ensure a **thread-bound 20-minute heartbeat** is scheduled while any open PR or active child exists, after step 5 so its first run finds a record. Its prompt is the heartbeat template shipped with the `bootstrap-repo` skill (`heartbeat.template.md`), filled as `references/heartbeat.md` says. Never rewrite the prompt on a wakeup.
 
 ## 2. Role Boundary
@@ -90,7 +89,7 @@ Two host flows, and the host decides which one applies. **T3 Code: register, the
 
 ## 4. Event-Driven Wakeup Loop
 On every wakeup run this pass once, then end the turn:
-1. **Verify completions.** List live children from the host's task or thread listing, which also shows unregistered subagents. `playbook-registry.sh status` reports only the coordinator, so it cannot find children. Read the terminal state of each finished child. Never claim "done" or "green" without exact PR, branch and SHA evidence.
+1. **Shift end, first.** If the newest trusted shift record has `Shift ended`, or `playbook-registry.sh status` reports `state: retired`, run only "Slice complete: retire" (`references/rotation.md`, which goes straight to teardown when the registry already reports `retired`) and stop the turn. Nothing else runs, so no PR advance, child callback or refill happens during a shift end. Otherwise, **verify completions.** List live children from the host's task or thread listing, which also shows unregistered subagents. `playbook-registry.sh status` reports only the coordinator, so it cannot find children. Read the terminal state of each finished child. Never claim "done" or "green" without exact PR, branch and SHA evidence.
 2. **Advance PRs.**
    - Green and complete: build the snapshot (T3: `playbook-registry.sh review snapshot --branch review/<pr>-<short-head> --with-base`; CLI: `review snapshot --worktree --with-base`; Codex: `review snapshot codex-pr-<n>`), then launch a fresh, read-only reviewer on the exact `(pr, base_oid, head_oid)` with `blind-review`. Use "Launching a child" step 3 on T3, step 4 on the CLI, or step 5 for a Codex reviewer. After the verdict, tear it down with the matching command in "Teardown" (step 6).
    - Rebased by `rebase-and-fix`: route by its classification. `FULL_HEAD_RE_REVIEW` gets a new full review; `DELTA_RE_REVIEW` gets a review of the base delta on the new tuple; `MECHANICAL_CARRY_FORWARD` goes to `publish-pr` with the carry-forward record, which the publisher re-verifies.
@@ -98,7 +97,7 @@ On every wakeup run this pass once, then end the turn:
    - Approval evidence for the exact tuple, with required CI green on the exact head: **Tier 1 landing defaults to the operator.** Report the PR as ready to land. Hand off to `publish-pr` only when a dedicated exact-head publisher is configured (fire and forget).
 3. **Refill slots.** Count running implementers per host and launch the next ready ticket with `ticket-implement`, following "Launching a child" in section 2.
 4. **Sweep.** Settle every child thread whose terminal result you have read (on T3 Code, `t3_thread_organize`). A thread whose result you have not read stays open. Run `safe-cleanup` only for PRs confirmed merged, and route it to a named executor or the operator with host access. A guarded coordinator does not run cleanup.
-5. **Check rotation.** Run `playbook-registry.sh status` and renew or rotate when it reports `ROTATE_DUE`.
+5. **Check rotation.** Run the pass in `references/rotation.md`: resume a pending renewal first, then evaluate the triggers and renew when one fires. Retire the coordinator when the slice is complete.
 6. **Stop the turn.** Children and async publish jobs run on their own.
 
 ## 4a. Owner Decisions Side Chat
@@ -112,13 +111,17 @@ One separate chat per shift holds every owner decision, so this thread stays rea
 
 ## 5. Renew This Shift
 
-### Default: In-Place Renewal
-Use this when the host can refresh context in the same thread (a fresh-context send or a context clear).
-1. Run `playbook-registry.sh renew`. It bumps the generation `G -> G+1`, resets `started_at`, preserves `cancel_count`, and prints a compact recovery packet.
-2. Trigger fresh context on the same thread.
-3. Run the section 1 startup.
+### Default: Automatic In-Place Renewal
+Use this when the host can refresh context in the same thread (a fresh-context send to the thread itself, or a context clear). It runs on its own when a trigger fires, from the heartbeat or the wakeup pass.
+1. Record the state in a pending shift record, then send the recovery packet to the same thread with fresh context.
+2. The fresh context commits the new generation in the shift record, then runs the section 1 startup.
+
+`references/rotation.md` has the pass, the packet and the commit, and it makes each renewal happen once. The shift record is the only renewal authority, so the protocol never calls `playbook-registry.sh renew`.
 
 The thread ID, guard registration, PR watches, heartbeat, side chat and live child callbacks all carry over. Healthy workers are not drained.
+
+### Shift End: Retire
+When the slice is complete, the coordinator retires itself. The owner never unregisters it by hand. Follow `references/rotation.md`, "Slice complete: retire". The final shift record is posted first, while the coordinator is still active, because the guard refuses writes once it is retired. The command is `playbook-registry.sh coordinator retire <thread-id> --confirm-no-children --confirm-no-publishes`. It refuses while any worker or review child is registered, and the two flags say that you checked the host's live-task count and the publish records first. A successful retire is terminal: the pass then runs teardown only.
 
 ### Fallback: Fenced New-Thread Rotation
 Use this only when the thread identity must change: the host lacks fresh context, the thread is wedged, or the model must switch.
@@ -126,7 +129,7 @@ Use this only when the thread identity must change: the host lacks fresh context
 1. **Drain.** If there are zero active children and zero pending publishes, skip the wait. Otherwise schedule a deadline wake if one is needed, then run `playbook-registry.sh drain <handoff-marker>`. This freezes dispatches, sends, schedules and broker enqueues.
 2. **Wait, then cancel.** Let children finish for at most 15 minutes. Cancel what is still running with the host's cancel capability (see the host mapping in `README.md`). Record the forced cancellation once per attempt with `--cancelled`. At `cancel_count >= 2`, stop rotating and escalate to the owner with the live child list. Never start a third such rotation.
 3. **Launch the successor with the packet.** Launch a new thread whose first message is the Handoff Packet below. It carries the marker and tells the successor to run section 1 first. Use an idempotent `clientRequestId` derived from the marker. The successor's first call is `playbook-registry.sh coordinator add <its-own-thread-id> --marker <handoff-marker>`, which the registry binds to this shift as a dispatch-disabled `candidate`. The marker is the one in the packet; without it the call does not bind the successor. Do not send the packet afterwards. `bind-candidate` remains for a thread that already exists. A successor is not guarded until that call runs, so the packet's first instruction is the enrollment and nothing may come before it. This window is the accepted limit in section 2.
-4. **Successor takes over.** The successor runs the section 1 startup, including PR watches, reads, heartbeat, and reconciling the predecessor's child task IDs. It then runs `playbook-registry.sh takeover <predecessor-tid> <handoff-marker>`. This single atomic step promotes the successor to `active` and marks the predecessor `retired`. Never use `coordinator remove` for this. Right after takeover, the successor runs the four checks in `references/shift-record.md` ("Successor checks after takeover"), in order: it posts a new shift record naming itself as the active coordinator and carrying the side chat id, reads that record back with the trusted-author lookup, confirms a heartbeat is bound to its own thread id (scheduling one if none is), and queues a message to the side chat: `Relay target is now <successor-thread-id>; resolve it from the newest Shift record.` The side chat takes its relay target from the newest trusted record on every relay. An answer it relayed to the predecessor and that the predecessor never recorded stays unacknowledged, and the side chat re-sends it to the successor on its next run (`references/decisions-chat.md`, Acknowledgement).
+4. **Successor takes over.** The successor runs the section 1 startup, including PR watches, reads, heartbeat, and reconciling the predecessor's child task IDs. It then runs `playbook-registry.sh takeover <predecessor-tid> <handoff-marker>`. This single atomic step promotes the successor to `active` and marks the predecessor `retired`. Never use `coordinator remove` for this. Right after takeover, the successor runs the four checks in `references/shift-record.md` ("Successor checks after takeover"), in order: it posts a new shift record naming itself as the active coordinator, with the side chat id and its renewal fields initialised, reads that record back with the trusted-author lookup, confirms a heartbeat is bound to its own thread id (scheduling one if none is), and queues a message to the side chat: `Relay target is now <successor-thread-id>; resolve it from the newest Shift record.` The side chat takes its relay target from the newest trusted record on every relay. An answer it relayed to the predecessor and that the predecessor never recorded stays unacknowledged, and the side chat re-sends it to the successor on its next run (`references/decisions-chat.md`, Acknowledgement).
 5. **Retire.** The retired predecessor unsubscribes its PR watches, deletes its heartbeat, and stops. If anything fails before takeover, the predecessor runs `playbook-registry.sh abort <handoff-marker>`, which retires the bound candidate and resumes the shift.
 
 **Handoff Packet** (12 lines at most):

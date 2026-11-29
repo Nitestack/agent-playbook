@@ -1,0 +1,68 @@
+# Automatic Rotation
+
+Read this when the heartbeat or the wakeup pass checks rotation (`SKILL.md` section 4, step 5), when a trigger fires, or when a slice completes. Every pass works from the shift record and the thread's own header, so renewal needs no registry.
+
+## Triggers
+
+Thresholds count from the current generation: `Generation started` (or the shift id before any renewal) and the `Baseline`, both from the newest trusted record (`shift-record.md`).
+
+| Trigger | Threshold | Fact |
+|---|---|---|
+| Shift age | `>= 6h` | Now minus `Generation started` |
+| Thread runs | `>= 60` since baseline | `runCount` in the thread header, minus baseline runs |
+| Thread items | `>= 600` since baseline | `itemCount` in the thread header, minus baseline items |
+
+A fact the host cannot read is `unknown` and fires nothing. Shift age always reads.
+
+## Each pass
+
+1. Read the newest trusted record. If it is unreadable, stop (`shift-record.md`). If it has `Shift ended`, the shift is ending: run "Slice complete: retire" from its step 1, and stop. That step goes straight to teardown when the registry already reports `retired`.
+2. **Resume a pending renewal first, whether or not a trigger fires.** If it has `Rotation pending` for generation `g+1`, measure from its `since` time:
+   - pending for 60 minutes or more: report `renewal stuck` and use the fenced rotation (`SKILL.md` section 5). Stop.
+   - pending for 20 minutes or more: send the packet again, built from current reads. Do not change `since`.
+   - otherwise: stop. The packet is still in flight.
+3. Without a pending record, evaluate the triggers. If one fires, post the pending record, then send the packet.
+
+**Pending record.** Copy every renewal field of the newest record unchanged, and add `Rotation pending: generation <g+1> since <ISO 8601 with offset>; triggers <list>; state <one line>`. `since` is the time this pending record is posted. It starts the 20-minute and 60-minute clocks, and every later copy keeps it unchanged, whatever its own `written` time. No pass posts a second pending record for the same generation.
+
+**Packet.** Its message is this, and nothing else:
+```
+Renewal <shift-id> | slice <milestone> | generation <g> -> <g+1> | thread <thread-id>
+Open PRs: #<n> base <oid> head <oid> state <state> next <action>, or none
+Active children: <task-id> <ticket> <host>, or none
+Open E-ids: <ids and the slices they block>, or none
+Side chat: <thread-id>, or none
+Run section 1 startup now, starting with the commit below.
+```
+
+**Commit, in the fresh context.** Read the newest trusted record. Commit only when all of these match exactly: its `Shift` is the packet's shift id, its `Active coordinator` is this thread, and its `Rotation pending` names generation `g+1`. Otherwise the packet is stale or misdirected: ignore it and stop.
+
+On a match, post the commit record: `Shift`, `Active coordinator`, `Side chat` and `Predecessor` unchanged; `Generation: <g+1>`; `Generation started: <ISO 8601 now>`; `Baseline` from the current header counts (an unreadable count keeps its previous value); no `Rotation pending`. Then run the rest of section 1 startup.
+
+A repeated or late packet finds no matching pending record and is ignored. The thread id, guard, PR watches, heartbeat and side chat carry over, and healthy children are not drained.
+
+## Slice complete: retire
+
+A slice is complete when no PR for it is open, no child is live, no publish is open, no E-id is open and the tracking issue has no open item for it. Nothing is deleted until the registry accepts the retire.
+
+1. **Registry state.** Run `playbook-registry.sh status` and read its exit code and stderr. This comes first, so a retired shift never depends on a host count:
+   - exit 0 and `state: retired`: the retire already happened. Go to step 4, and run no check in step 2.
+   - exit 0 with any other state: the thread is registered. Go to step 2. A draining or candidate entry is refused at step 3b.
+   - exit 1 and `no coordinator registry at <path>`: the registry file is absent, so the thread is confirmed unregistered. Go to step 2.
+   - exit 1 and `thread <id> is not registered`: the registry is readable and has no entry, so the thread is confirmed unregistered. Go to step 2.
+   - Anything else, including `cannot read or parse the coordinator registry` and a failure to read the thread id: **unknown**. Stop and report `registry unknown` with the stderr line. Keep the heartbeat and PR watches. Never treat unknown as unregistered.
+2. **No live work, checked on every attempt.** Confirm there is no live child or delegated task and no open publish. Use the thread header's `pendingBackgroundTasks`, which must be `0`. A host that does not report it cannot confirm that no child is live, so the check fails. A live child or task fails it too. On failure the retire is deferred. If the newest trusted record has `Shift ended`, first post the correcting record of step 3b, so the record no longer says the shift is ending. Keep the heartbeat and PR watches, and stop. The next wake retries from step 1.
+3. **Final record, then retire.** Both run while the thread is still active, because the guard refuses shell writes once it is retired. The record goes first.
+   a. Post the final shift record with `gh issue comment`: copy the four fields and every renewal field unchanged, remove any `Rotation pending` line, and add `Shift ended: <ISO 8601 with offset>`. A repeated final record is harmless. Readers take this record through step 1 and run step 2 again before they retry, so it ends nothing by itself.
+   b. Run `playbook-registry.sh coordinator retire <thread-id> --confirm-no-children --confirm-no-publishes`. Skip it on an unregistered thread.
+   - Succeeded (it prints `retired: <thread-id>`): the retire is terminal. Go to step 4 and do nothing else in this pass.
+   - Refused (a registered worker or review entry, a draining or candidate entry, or an unreadable registry): the shift is not over, so correct the record. Post a new record with the same fields and renewal fields but no `Shift ended` line (`shift-record.md`, "Repair"). Keep the heartbeat and PR watches, report the reason it printed, and do not force it. The next wake runs normal work and retries from step 1.
+4. **Teardown only.** This runs after a successful retire (step 3b), on a `retired` state (step 1), or on an unregistered thread after its record (step 3a). It is the whole pass: no side-chat sends, no PR advance, no dispatch, no normal steps, and no record post, because the guard refuses those once the thread is retired. Make no registry call. In this order:
+   a. Post the final delta report.
+   b. Unwatch each PR watch.
+   c. Delete the heartbeat, last.
+   The heartbeat stays until the last step, so a teardown that was interrupted resumes on the next run, and step 1 finds `retired` again.
+
+## Renewals and the registry
+
+`playbook-registry.sh renew` is not part of this protocol, and the shift record is the only renewal authority. The registry's `status` still prints `ROTATE_DUE` from its own start time; no pass uses it.

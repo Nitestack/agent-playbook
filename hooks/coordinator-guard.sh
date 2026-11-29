@@ -34,7 +34,8 @@
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
 #     remove (thread, --path or --branch form), worker add|remove (thread, --path or
 #     --branch form),
-#     coordinator add, and coordinator remove of any other entry that is not retired,
+#     coordinator add, coordinator retire of its own thread, and coordinator remove of any
+#     other entry that is not retired,
 #   - send a child a message with `t3_thread_send` in mode queue or auto; mode steer or
 #     restart is refused (a child's task changes by cancel and a new launch).
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
@@ -125,6 +126,12 @@ registry_allowed() {
         return 1
       fi
       return 0
+      ;;
+    active:coordinator:retire)
+      # A coordinator retires only itself, at the end of its shift. The retired entry is inert.
+      if [ "${W[3]:-}" = "$tid" ]; then return 0; fi
+      REASON="a coordinator retires only its own thread"
+      return 1
       ;;
     draining:drain:* | draining:bind-candidate:* | draining:abort:* | draining:status:* | draining:show:* | draining:review:remove)
       return 0

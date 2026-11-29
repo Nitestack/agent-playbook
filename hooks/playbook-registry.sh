@@ -4,6 +4,7 @@
 # Usage:
 #   playbook-registry.sh coordinator add <thread-id> [slice] [--marker <handoff-marker>]
 #   playbook-registry.sh coordinator remove <thread-id>
+#   playbook-registry.sh coordinator retire <own-thread-id> --confirm-no-children --confirm-no-publishes
 #   playbook-registry.sh status [thread-id]
 #   playbook-registry.sh renew
 #   playbook-registry.sh drain <handoff-marker> [--cancelled]
@@ -33,6 +34,7 @@
 #   draining   --bind-candidate <tid>--> tid is a candidate (explicit, for an existing thread)
 #   candidate  --takeover <pred> <marker>--> candidate becomes active, pred retired (one step)
 #   draining   --abort <marker>--> active again, the bound candidate is retired
+#   active     --retire (own thread, no live child, no open publish)--> retired
 # A retired entry is never deleted by these commands; the guards keep it inert.
 # `coordinator remove <candidate>` clears the predecessor's candidate pointer too.
 # Several unsliced active coordinators are allowed (see coordinator_add).
@@ -301,11 +303,71 @@ coordinator_remove() {
   ' --arg t "$1"
 }
 
-# status [thread-id]: the lifecycle state of a coordinator, read only.
+# coordinator retire <own-thread-id> --confirm-no-children --confirm-no-publishes: the active
+# coordinator ends its shift. It replaces a hand unregistration at shift end, and it refuses
+# unless all of these hold:
+#   - the id is the caller's own thread and its entry is active. A draining or candidate
+#     entry needs `abort` or `takeover` first. A retired entry is a no-op;
+#   - no worker or review entry is registered. Those registries hold every child a guard
+#     binds, so a live child of any shift on this host blocks the retire (host-local);
+#   - --confirm-no-children: the caller read the host's task listing and it shows no live
+#     child thread or delegated task. Subagents are never registered, so this flag records
+#     that check and the registry cannot make it itself;
+#   - --confirm-no-publishes: no publish is open. The registry does not track publishes.
+# A retired entry stays in the file, as `takeover` leaves a predecessor. The guard then
+# keeps the thread inert (teardown and reads only).
+coordinator_retire() {
+  local want=$1 flag confirm_children=0 confirm_publishes=0 f keys tid
+  local live=()
+  shift
+  for flag in "$@"; do
+    case $flag in
+      --confirm-no-children) confirm_children=1 ;;
+      --confirm-no-publishes) confirm_publishes=1 ;;
+      *) usage ;;
+    esac
+  done
+  tid=$(require_caller)
+  [ -n "$want" ] || die "coordinator retire needs the thread id"
+  [ "$want" = "$tid" ] || die "coordinator retire: a coordinator retires only its own thread ($tid), not $want"
+  [ "$confirm_children" = 1 ] && [ "$confirm_publishes" = 1 ] \
+    || die "coordinator retire needs --confirm-no-children and --confirm-no-publishes, after the host task listing and the publish records show nothing open"
+  for f in "$workers" "$reviews"; do
+    [ -e "$f" ] || continue
+    jq -e 'type == "object"' "$f" >/dev/null 2>&1 || die "cannot read $f; retire refuses until it is readable"
+    keys=$(jq -r 'keys | join(", ")' "$f") || die "cannot read $f"
+    [ -z "$keys" ] || live+=("$keys")
+  done
+  [ ${#live[@]} -eq 0 ] || die "coordinator retire refused: registered children are live: ${live[*]}"
+  lock_take "$coordinators"
+  if ! write_registry "$coordinators" "$JQ_STATE"'
+    if has($t) | not then error("coordinator retire: \($t) is not registered")
+    elif (.[$t] | st) == "retired" then .
+    elif (.[$t] | st) != "active" then
+      error("coordinator retire: \($t) is \(.[$t] | st); only an active coordinator retires (run abort, or let the candidate take over, first)")
+    else .[$t] += {state: "retired", draining: true, retired_at: $now}
+    end
+  ' --arg t "$tid" --arg now "$(now_iso)"; then
+    lock_release
+    die "could not retire $tid"
+  fi
+  lock_release
+  printf 'retired: %s\n' "$tid"
+}
+
+# status [thread-id]: the lifecycle state of a coordinator, read only. Success prints the
+# state (exit 0). A failure exits 1 and prints one of these on stderr; callers tell them
+# apart by the text:
+#   no coordinator registry at <path>                 the file is absent: confirmed unregistered
+#   thread <id> is not registered                     the file is valid and has no entry: confirmed unregistered
+#   cannot read or parse the coordinator registry ... unknown: stop and report, never unregistered
+# Any other failure (for example, no caller thread id) is unknown as well.
 status() {
   local tid=${1:-}
   [ -n "$tid" ] || tid=$(require_caller)
-  [ -r "$coordinators" ] || die "no coordinator registry at $coordinators"
+  [ -e "$coordinators" ] || die "no coordinator registry at $coordinators"
+  jq -e 'type == "object"' "$coordinators" >/dev/null 2>&1 \
+    || die "cannot read or parse the coordinator registry at $coordinators"
   jq -e --arg t "$tid" 'has($t)' "$coordinators" >/dev/null 2>&1 \
     || die "thread $tid is not registered"
   jq -r --arg t "$tid" --arg now "$(now_iso)" "$JQ_STATE"'
@@ -1109,6 +1171,10 @@ case $1 in
       remove)
         need $# 3 3
         coordinator_remove "$3"
+        ;;
+      retire)
+        need $# 3 5
+        coordinator_retire "$3" "${@:4}"
         ;;
       *) usage ;;
     esac

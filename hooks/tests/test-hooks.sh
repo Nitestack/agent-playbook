@@ -603,6 +603,33 @@ check "renew: keeps cancel_count and slice" jq -e '.["L-1"].cancel_count == 2 an
 check "renew: keeps the coordinator active" jq -e '.["L-1"].state == "active" and .["L-1"].draining == false' "$ren"
 as_thread "$ren" L-1 status >"$tmp/status-2"
 check "status: a fresh shift is not due for rotation" grep -qx 'ROTATE_DUE: no' "$tmp/status-2"
+# status_fails <name> <stderr pattern> <registry>: status must exit 1 with that message.
+status_fails() {
+  local name=$1 pat=$2 reg=$3 rc=0
+  as_thread "$reg" T-9 status >/dev/null 2>"$tmp/status-err" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -q -- "$pat" "$tmp/status-err"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $name -- exit $rc: $(cat "$tmp/status-err")"
+  fi
+}
+# A confirmed absent registry, an unusable one and a valid one without the thread are
+# three different answers. Only the first and third mean "unregistered".
+status_fails "status: an absent registry is reported as absent" "no coordinator registry at" "$tmp/absent-registry.json"
+printf '{"T-9": ' >"$tmp/broken-registry.json"
+status_fails "status: a registry that does not parse is reported as unreadable" \
+  "cannot read or parse the coordinator registry" "$tmp/broken-registry.json"
+mkdir "$tmp/dir-registry.json"
+status_fails "status: a registry that is a directory is reported as unreadable" \
+  "cannot read or parse the coordinator registry" "$tmp/dir-registry.json"
+status_fails "status: a valid registry without the thread says not registered" \
+  "thread T-9 is not registered" "$ren"
+printf '{"T-9": {"state": "retired", "draining": true, "retired_at": "2020-01-01T00:00:00Z"}}\n' \
+  >"$tmp/retired-registry.json"
+as_thread "$tmp/retired-registry.json" T-9 status >"$tmp/status-retired" 2>&1
+check "status: a retired thread exits 0" as_thread "$tmp/retired-registry.json" T-9 status
+check "status: a retired thread prints its state" grep -qx 'state: retired' "$tmp/status-retired"
 as_thread "$ren" L-1 drain M-ESC --cancelled >"$tmp/drain-esc" 2>&1
 check "drain: prints the drain deadline" grep -q '^drain_deadline: ' "$tmp/drain-esc"
 check "drain: escalates an owner whose shifts keep getting cancelled" grep -q '^ESCALATE_OWNER' "$tmp/drain-esc"
@@ -612,6 +639,107 @@ refuses "renew: refused while draining" as_thread "$ren" L-1 renew
 as_thread "$ren" L-1 abort M-ESC >/dev/null 2>&1
 check "abort: the escalated owner resumes as active" jq -e '.["L-1"].state == "active" and (.["L-1"] | has("handoff_marker") | not)' "$ren"
 check "lock: no lock directory is left behind" test ! -e "$ren.lock"
+
+# Retire: the active coordinator ends its shift itself. It is refused unless the id is its
+# own thread, both confirmation flags are given, and no worker or review entry is registered.
+# retire_as <coordinator-registry> <worker-registry> <review-registry> <thread-id> <args...>
+retire_as() {
+  local coord=$1 wk=$2 rv=$3 thread=$4
+  shift 4
+  env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$coord" \
+    PLAYBOOK_WORKER_REGISTRY="$wk" PLAYBOOK_REVIEW_REGISTRY="$rv" T3CODE_THREAD_ID="$thread" \
+    bash "$hooks/playbook-registry.sh" "$@"
+}
+rt=$tmp/retire-coord.json
+rw=$tmp/retire-workers.json
+rr=$tmp/retire-reviews.json
+cat >"$rt" <<'JSON'
+{
+  "T-1": { "state": "active", "draining": false, "generation": 2,
+           "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-r" },
+  "T-2": { "state": "active", "draining": false, "generation": 1,
+           "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-x" }
+}
+JSON
+echo '{}' >"$rw"
+echo '{}' >"$rr"
+refuses "retire: refused without the confirmation flags" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1
+refuses "retire: refused with only one of the two flags" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children
+refuses "retire: refused for another coordinator's thread" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-2 --confirm-no-children --confirm-no-publishes
+refuses "retire: refused for an unknown option" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --force
+echo '{"branch:feat/live":{"branch":"feat/live"}}' >"$rw"
+refuses "retire: refused while a worker child is registered" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '{}' >"$rw"
+echo '{"review/9-abc1234":{"snapshot_root":"/nowhere"}}' >"$rr"
+refuses "retire: refused while a reviewer child is registered" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '{}' >"$rr"
+check "retire: an active coordinator with no registered children retires" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "retire: the entry is retired and timestamped" \
+  jq -e '.["T-1"].state == "retired" and (.["T-1"] | has("retired_at"))' "$rt"
+check "retire: keeps the other coordinator active" jq -e '.["T-2"].state == "active"' "$rt"
+check "retire: a second retire is a no-op" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "retire: no lock directory is left behind" test ! -e "$rt.lock"
+
+# Guard: a coordinator may retire only its own thread. A retired one runs nothing but reads.
+rg=$tmp/retire-guard.json
+cp "$rt" "$rg"
+jq '.["T-1"] = {state: "active", draining: false, generation: 2, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}
+    | .["T-2"] = {state: "active", draining: false, generation: 1, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}' \
+  "$rg" >"$tmp/retire-guard.tmp" && mv "$tmp/retire-guard.tmp" "$rg"
+rg_t1=(PLAYBOOK_COORDINATOR_REGISTRY="$rg" T3CODE_THREAD_ID=T-1)
+rg_ret=$tmp/retire-guard-retired.json
+jq '.["T-1"].state = "retired"' "$rg" >"$rg_ret"
+expect_allow "retire guard: an active coordinator may retire its own thread" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator retire T-1 --confirm-no-children --confirm-no-publishes')" "${rg_t1[@]}"
+expect_deny "retire guard: an active coordinator may not retire another thread" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator retire T-2 --confirm-no-children --confirm-no-publishes')" "${rg_t1[@]}"
+expect_deny "retire guard: a retired coordinator may not retire again" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator retire T-1 --confirm-no-children --confirm-no-publishes')" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$rg_ret" T3CODE_THREAD_ID=T-1
+
+# Shift end (rotation.md, step 3): the final record is posted while the coordinator is still
+# active, retire is the terminal step, and a retired coordinator then runs teardown and reads only.
+rend=$tmp/retire-end.json
+rend_env=(PLAYBOOK_COORDINATOR_REGISTRY="$rend" T3CODE_THREAD_ID=T-1)
+cp "$rg" "$rend"
+expect_allow "shift end: the final record is posted while the coordinator is active" "$COORD" \
+  "$(bash_call 'gh issue comment 7 --body "Shift ended: 2020-01-01T00:00:00+00:00"')" "${rend_env[@]}"
+check "shift end: the retire is accepted after the record" \
+  retire_as "$rend" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "shift end: the entry is retired" jq -e '.["T-1"].state == "retired"' "$rend"
+expect_allow "shift end: the retired coordinator may unwatch a PR" "$COORD" \
+  "$(tool_call mcp__t3-code__unwatch_pull_request '{"number":7}')" "${rend_env[@]}"
+expect_allow "shift end: the retired coordinator may delete its heartbeat" "$COORD" \
+  "$(tool_call mcp__t3-code__delete_scheduled_task '{"id":"hb-1"}')" "${rend_env[@]}"
+expect_allow "shift end: the retired coordinator may read its status" "$COORD" \
+  "$(bash_call 'playbook-registry.sh status T-1')" "${rend_env[@]}"
+expect_deny "shift end: a retired coordinator may not post the record after retire" "$COORD" \
+  "$(bash_call 'gh issue comment 7 --body x')" "${rend_env[@]}"
+expect_deny "shift end: a retired coordinator runs no ordinary shell" "$COORD" \
+  "$(bash_call 'gh pr merge 7')" "${rend_env[@]}"
+expect_deny "shift end: a retired coordinator may not dispatch work" "$COORD" \
+  "$(tool_call mcp__t3-code__delegate_task '{"message":"x"}')" "${rend_env[@]}"
+
+# Shift end, refused: a registered worker blocks the retire, so the coordinator stays active and
+# the pass posts a correcting record without Shift ended (rotation.md, step 3).
+rwk=$tmp/retire-end-workers.json
+echo '{"branch:feat/live":{"branch":"feat/live"}}' >"$rwk"
+rrefuse=$tmp/retire-end-refused.json
+cp "$rg" "$rrefuse"
+refuses "shift end: a retire is refused while a worker is registered" \
+  retire_as "$rrefuse" "$rwk" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "shift end: the refused coordinator stays active" jq -e '.["T-1"].state == "active"' "$rrefuse"
+expect_allow "shift end: the active coordinator may post the correcting record" "$COORD" \
+  "$(bash_call 'gh issue comment 7 --body "Shift record for the slice, without an end"')" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$rrefuse" T3CODE_THREAD_ID=T-1
 
 # Full flow: drain -> bind-candidate -> candidate -> takeover -> retired.
 flow=$tmp/flow.json
