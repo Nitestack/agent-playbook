@@ -2190,6 +2190,39 @@ check "conv: a standalone NEEDS_REBASE is excluded from the round count" \
 check "conv: the orchestrate skill checks the round cap before launching a fix child" \
   awk '/REQUEST_CHANGES` or `NEEDS_REBASE`/ { i = index($0, "check the round cap **before** launching"); j = index($0, "A standalone `NEEDS_REBASE`"); if (i > 0 && j > i) { ok = 1 } exit } END { exit (ok ? 0 : 1) }' "$skill"
 
+# Round 2 of convergence: the delta scope of a re-review, and the severity bar the brief carries.
+rev=$here/../../skills/bootstrap-repo/references/REVIEW.template.md
+pub=$here/../../skills/publish-pr/SKILL.md
+bp=$here/../../docs/universal-blueprint.md
+check "conv r2: the classification record names the delta kind (base, fix or both)" \
+  grep -q -F -- 'as one of `base`, `fix` or `both`' "$rf"
+check "conv r2: a fix delta is reviewed with the blocking findings of the last verdict" \
+  grep -q -F -- 'in every case also every blocking finding of the last verdict' "$rf"
+check "conv r2: the doc-lane override applies only when the prose fix is the sole trigger" \
+  grep -q -F -- 'where check 1 matched on the content change and on nothing else' "$rf"
+check "conv r2: a hand-resolved conflict, a gate-defining path or base overlap is never overridden" \
+  grep -q -F -- 'A hand-resolved conflict, a gate-defining path or `B ∩ P ≠ ∅` is not overridden' "$rf"
+check "conv r2: the orchestrate DELTA routing is scoped by the record's delta kind" \
+  grep -q -F -- "scoped by the record's delta kind" "$skill"
+check "conv r2: the orchestrate DELTA routing never reviews an empty scope" \
+  grep -q -F -- 'so a doc-lane fix round is never reviewed with an empty scope' "$skill"
+check "conv r2: publish-pr requires a delta approval to cover the recorded scope" \
+  grep -q -F -- 'covers the scope the classification record names' "$pub"
+check "conv r2: the blueprint classifier names the delta kind and the fix-delta scope" \
+  grep -q -F -- 'Each `DELTA_RE_REVIEW` record names its delta kind' "$bp"
+check "conv r2: the brief carries the Severity bar line with its source" \
+  grep -q -F -- 'Severity bar: <HIGH|MED|LOW> (source: <policy path@default-branch sha | owner decision id | default>)' "$bb"
+check "conv r2: the severity bar is never read from the PR's own policy copy" \
+  grep -q -F -- "never from the PR's own copy" "$bb"
+check "conv r2: a reviewer applies the brief's bar and states it in the verdict" \
+  grep -q -F -- '- **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief' "$bb"
+check "conv r2: a verdict without the Severity bar line is invalid (blind-review)" \
+  grep -q -F -- 'without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid' "$bb"
+check "conv r2: the REVIEW template carries the Severity bar line and its invalidity rule" \
+  bash -c "grep -q -F -- '- **Severity bar:**' '$rev' && grep -q -F -- 'without the \`Reviewer:\`, \`Severity bar:\` and \`Read scope:\` lines is invalid' '$rev'"
+check "conv r2: the blind-review delta input names the delta kind and the prior findings" \
+  grep -q -F -- 'On a delta review' "$bb"
+
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
 # passes after the fix. Fixtures are fresh per group; the round 1 worktrees are reused.

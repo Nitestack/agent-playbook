@@ -10,6 +10,9 @@ A reviewer checks one exact tuple and reports defects only. It works from a fres
 ## 1. Reviewer Policy and Independence
 - **Reviewer policy.** The reviewer's provider, model and effort come from the project's reviewer policy, `docs/review-policy.md` (template: `review-policy.template.md` in the `bootstrap-repo` skill). The row that matches the diff sets them. The coordinator reads that file from the default branch, never from the snapshot (a PR can change it), never edits it, and never picks a reviewer of its own.
 - **Reviewer line.** Before launch, the coordinator resolves the `Reviewer:` line (the row on the default branch, or the owner's recorded substitute) and writes it into the brief. The reviewer copies that line verbatim and never looks it up. A verdict whose line differs from the brief is rejected, and the gate stays closed.
+- **Severity bar line.** Before launch, the coordinator resolves the effective bar from two sources only: the `Severity bar` line of the policy on the default branch (`docs/review-policy.md`, read from the default branch and never from the PR's own copy, which the PR may change), and any owner decision that changes the bar and is recorded on the PR before this round. A recorded owner decision overrides the policy line. It writes this line into the brief:
+  `Severity bar: <HIGH|MED|LOW> (source: <policy path@default-branch sha | owner decision id | default>)`
+  The source is the policy path with the default-branch sha when the policy line sets the value, the owner decision id when a decision sets it, and `default` when neither does (`MED`). The reviewer applies the brief's value, never looks the bar up, and copies the line into its verdict. A verdict whose `Severity bar:` line differs from the brief is rejected, and the gate stays closed.
 - **Unavailable reviewer.** If the listed reviewer cannot run (quota, outage, refused launch), the gate stays closed: no enqueue, no publish. Report `BLOCKED` to the owner. A substitute needs the owner's explicit approval, recorded on the PR before launch. Without that record, the tuple is not reviewed.
 - **Independence.** A reviewer is independent when it starts with no author transcript, it has no write tools, and it reads only the snapshot. Do not require a second vendor or model family. Cross-family review is opt-in through the policy, and a project with one subscription must still get full review.
 
@@ -51,6 +54,7 @@ Read only:
 - The diff between the exact base and head, as `REVIEW.patch` at the snapshot root, next to `tree/` (section 2). A `.git`-free snapshot cannot run `git diff` itself.
 - The PR's **Assumptions** list. Ignore author self-assessment prose and earlier review guesses.
 - Callers, dependencies, tests and fixtures needed to verify correctness, all inside `tree/`.
+- **On a delta review** (`DELTA_RE_REVIEW`, `rebase-and-fix` section 4), the brief names the delta kind (`base`, `fix` or `both`), carries the patch text of the fix delta, and lists the blocking findings of the last verdict. Review that scope and the callers it needs inside `tree/`, nothing else in the head. Each listed finding is marked `FIXED (<sha>)` or `OPEN` in the verdict (section 5).
 
 Focus on correctness, security boundaries, data integrity and AC coverage. Skip style and formatting. Respect documented Assumptions unless they break an AC, a security boundary or an invariant.
 
@@ -60,17 +64,18 @@ When the diff touches filesystem writes, an idempotence claim, a behaviour sente
 A verdict that requests probes is **provisional**. Keep the snapshot. Once the probe child has finished, a read-only reviewer (the same one, or a fresh one on the same tuple) reads the attached results and issues the **final** verdict. Only the final verdict counts for handoff, and the snapshot is removed after it. A probe that cannot run stays `unmeasured` with a one-line reason, and the final verdict says so.
 
 ## 4b. Severity and Verdict Bar
-Every finding carries exactly one severity. A finding is **blocking** when its severity is at or above the blocking threshold. The threshold is the lowest blocking severity (`HIGH`, `MED` or `LOW`) on the "Severity bar" line of the repo's reviewer policy (`docs/review-policy.md`). That line is authoritative. When the policy sets none, the default is `MED`: `HIGH` and `MED` block.
+Every finding carries exactly one severity. A finding is **blocking** when its severity is at or above the blocking threshold. The threshold is the lowest blocking severity (`HIGH`, `MED` or `LOW`) in the brief's `Severity bar:` line (section 1), which the coordinator resolved from the default-branch policy or a recorded owner decision. When neither sets one, the default is `MED`: `HIGH` and `MED` block.
 - `HIGH`: breaks an acceptance criterion, a security boundary, data integrity or an invariant.
 - `MED`: a wrong or missing behaviour a user or caller would hit. A regression of existing behaviour is at least `MED`, even when the change looks cosmetic.
 - `LOW`: a real defect with limited impact and no regression.
 - `NIT`: wording, naming or presentation with no behavioural effect. `NIT` never blocks, whatever the threshold.
 - **Verdict.** `REQUEST_CHANGES` needs at least one blocking finding with `file:line`. Otherwise the verdict is `APPROVE`, and every non-blocking finding is listed as non-blocking. A finding without `file:line` cannot block: locate it or drop it.
-- **Fixed bar.** The reviewer applies the bar as the policy and the owner set it. The reviewer does not lower a severity to close a round, and the coordinator never changes the bar during a PR's review rounds. A change to the bar is an owner decision (`rebase-and-fix` section 2b).
+- **Fixed bar.** The reviewer applies the brief's bar, which is the policy and owner value (section 1). The reviewer does not lower a severity to close a round, and the coordinator never changes the bar during a PR's review rounds. A change to the bar is an owner decision (`rebase-and-fix` section 2b).
 
 ## 5. Output Format
 - **Reviewed Tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
 - **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief (section 1).
+- **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief (section 1).
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
@@ -78,4 +83,4 @@ Every finding carries exactly one severity. A finding is **blocking** when its s
 - **Findings (defects only, numbered):** `[HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix` (section 4b).
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
 
-A verdict without both the `Reviewer:` and the `Read scope:` line is invalid. A verdict counts only for the tuple it names. A new head needs new approval evidence: a new review of that head, or the evidence the `rebase-and-fix` classification defines.
+A verdict without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid. A verdict counts only for the tuple it names. A new head needs new approval evidence: a new review of that head, or the evidence the `rebase-and-fix` classification defines.
