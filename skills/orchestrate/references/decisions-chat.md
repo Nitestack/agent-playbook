@@ -9,6 +9,7 @@ Owner decisions live in **one separate chat per shift**. The main orchestrator t
 ## When
 
 - Create the side chat the first time an owner decision blocks a slice. Create it with the host's thread-launch capability, with no workspace write. Its launch message names the shift-record issue, `<shift-issue>`, the slice and the trusted authors, so its lookup works from its first run. Record its thread id in a new shift record comment on that issue (`SKILL.md` section 1, step 5). Never write it into a heartbeat prompt.
+- Create it as a normal persistent thread with the host's thread-launch capability (`t3_thread_launch` on T3 Code), never as an ephemeral side panel or `/side`, which the host deletes when unused.
 - Reuse it for the whole shift. Do not open a second one for a second decision.
 - It is not enrolled as a coordinator, does not run the startup, and never dispatches, merges or edits.
 

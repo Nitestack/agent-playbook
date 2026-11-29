@@ -205,8 +205,18 @@ The skills describe capabilities, not products. This table maps each capability 
 | Fresh-context renewal: same thread, empty context | `t3_thread_send` with `freshContext: true` | `/clear` |
 | Cancel a running child | `task_cancel` for a delegated task; `t3_thread_interrupt` with `stop: true` for a top-level thread | Stop the process, or interrupt it with Ctrl+C |
 | PR watch: wake on checks and reviews of an exact head | `watch_pull_request` | Poll `gh pr view` by head SHA; do not run a wait loop inside an agent |
-| Heartbeat schedule: wake the coordinator on a fixed interval | `schedule_task` | A cron entry or systemd timer that resumes the session |
+| Heartbeat schedule: wake the coordinator on a fixed interval, bound to its thread | `schedule_task` | A cron entry or systemd timer that resumes the session |
+| Delete a scheduled task (heartbeat on retire) | `delete_scheduled_task` | Remove the cron entry or timer |
+| Settle a finished thread (side chat at shift end, child threads once read) | `t3_thread_organize` with `action: settle` (auto-settles after 7 days, or when the PR merges or closes) | Exit the session |
+| Task status of a delegated child | `task_status` | Check the process, or its session log |
+| Wait on a thread until it finishes | `t3_thread_wait` | Not needed: end the turn and let the wakeup run (`SKILL.md` section 4) |
+| Run and item counts of a thread (rotation triggers) | `t3_thread_read`, header fields `runCount` and `itemCount` | Not provided; rotate on the other triggers (`compactions`, `dispatches_in_shift`, `shift_age`) |
 | Browser verification: drive the built UI and check it | `preview_open`, `preview_navigate`, `preview_snapshot` and the other `preview_*` tools | A headless browser run by your test tooling |
+
+Two T3 Code limits that the skills depend on:
+
+- **Watches come from the coordinator.** Subagents cannot watch PRs (T3 hides that capability from them), so the coordinator sets every PR watch. A watched thread never auto-settles.
+- **No read-only runtime mode.** T3 `runtimeMode` values are approval-required, auto-accept-edits, auto and full-access, and new threads default to full access. Every launch sets `runtimeMode` explicitly. A review launch uses approval-required, and an approval pause during a review counts as BLOCKED, not as a pass. Read-only enforcement is the reviewer guard and the canary in `blind-review`.
 
 The skills name the capability. Use this table to find the tool on the host you run on.
 

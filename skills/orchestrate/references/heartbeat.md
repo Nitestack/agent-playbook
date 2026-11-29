@@ -4,11 +4,9 @@ Read this when you schedule the heartbeat (`SKILL.md` section 1, step 6), or whe
 
 ## Scheduling
 
-- Schedule one thread-bound heartbeat, 20 minutes apart, while any open PR or active child exists.
-- Schedule it only after the shift record exists (`SKILL.md` section 1, step 5), so its first run finds one.
-- The prompt holds no state. Each run reads the shift record for the active coordinator and the side chat. A side chat created after scheduling is therefore found with no change to the prompt, and a rotation needs no edit to the prompt either.
-- A new shift writes a new heartbeat. An in-place renewal keeps the existing one.
-- A successor checks its heartbeat right after takeover. If none is bound to its own thread id, it schedules one then (`shift-record.md`, "Successor checks after takeover"). A retired predecessor deletes its own.
+- Schedule one 20-minute heartbeat bound to the coordinator thread, with the host's scheduled-task capability (`schedule_task` in the README host mapping), after the shift record exists (`SKILL.md` section 1, step 5). Delete it on retire (`delete_scheduled_task`).
+- The prompt holds no state: each run reads the shift record, so neither a later side chat nor a rotation edits the prompt.
+- A new shift writes a new heartbeat; an in-place renewal keeps it. A successor checks its own heartbeat after takeover (`shift-record.md`, "Successor checks after takeover").
 
 ## Placeholders
 

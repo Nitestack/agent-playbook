@@ -14,6 +14,8 @@ gh issue view <shift-issue> --json comments --jq '[.comments[] | select(.author.
 
 Replace the two logins with the handbook's list. `--jq` is `gh`'s own filter, so no pipe is needed. The lookup reads only `<shift-issue>`, so a record on any other issue is never read.
 
+The lookup must see the full comment list. Do not use a host issue-read tool for it: `read_issue` returns only recent comments, so an older trusted record could be missed. If you use the REST route instead, page through every comment (`gh api repos/<owner>/<repo>/issues/<shift-issue>/comments --paginate`) and filter on `.user.login`, which REST uses in place of `.author.login`.
+
 ## Validation
 
 The body is valid only when all of these hold:
