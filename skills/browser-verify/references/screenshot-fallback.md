@@ -6,13 +6,23 @@ Read this file when the browser tool returns no screenshot frames, when a requir
 
 Try these in order. Move to the next step only when the previous one has actually failed, and name the step that produced each piece of evidence.
 
-a. **Host browser preview or screenshot capability.** Use the browser or preview tool the session provides to snapshot or screenshot each route. If it returns a frame, use it.
+a. **Host browser preview or screenshot capability.** Use the browser or preview tool the session provides to capture a screenshot frame of each route at each width. If it returns a frame, use it. A DOM snapshot is not a visual frame.
 
-b. **Headless browser over the DevTools protocol.** Drive headless Chromium, or any CDP client, against the exact candidate build:
-   - One-shot: `chromium --headless --user-data-dir=<temp-dir> --window-size=1440,900 --screenshot=<evidence-dir>/<name>.png <url>`
-   - Scripted: connect a CDP client, call `Emulation.setDeviceMetricsOverride` with the width and height, navigate, then call `Page.captureScreenshot`.
-   - Write PNGs to `.browser-evidence/` at the worktree root. Confirm git ignores it with `git check-ignore -q .browser-evidence/`. If it is not ignored, add the entry to the repo's ignore file as its own commit, or report that it is not ignored. Never commit the PNGs.
-   - Use a throwaway profile directory, never the user's browser profile.
+b. **Scripted DevTools-protocol session.** Drive headless Chromium with any CDP client or browser automation library, against the exact candidate build. This is the verified route when (a) returns no frame.
+   - Launch Chromium with a throwaway profile (`--user-data-dir=<temp-dir>`) and a remote debugging port. Never use the user's browser profile.
+   - Choose the evidence directory first (see "Evidence directory" below) and write every PNG there.
+   - For each route, then for each width in section 2, in one page session:
+     1. Call `Emulation.setDeviceMetricsOverride` with the width, the height and `deviceScaleFactor: 1`.
+     2. Navigate to the route and wait until it has rendered: the load event, plus a selector or text the change affects. A blank or loading shell is not rendered.
+     3. Evaluate `({ w: window.innerWidth, h: window.innerHeight })` in that same page and record it. If it does not match the requested size, the width is missing.
+     4. Call `Page.captureScreenshot` and write the PNG to the evidence directory.
+   - During the same session, collect `console.error` entries, uncaught exceptions and HTTP 4xx or 5xx responses, and record them in the evidence block.
+   - One-shot diagnostic only: `chromium --headless --user-data-dir=<temp-dir> --window-size=1440,900 --screenshot=<path>.png <url>`. It exits after capture, so it cannot read `window.innerWidth`, and the PNG size is not proof of the CSS viewport. It shows only that the route renders. **It is not sufficient for viewport evidence.**
+
+   **Evidence directory.** Before the first capture, run `git check-ignore -q .browser-evidence/` from the worktree root:
+   - Exit 0 (ignored): run `mkdir -p .browser-evidence` and write the PNGs there. The directory stays untracked, so the candidate SHA does not change.
+   - Exit 1 (not ignored): do not create anything in the worktree. Run `mktemp -d`, write the PNGs there, and report that path in the evidence block.
+   - Never commit evidence, and never add an ignore rule just to hold it.
 
 c. **Only when (a) and (b) both fail:** write this exact evidence line, with the reason filled in:
 
@@ -31,11 +41,11 @@ Every UI change needs these two widths:
 
 Set the viewport **per route**, because a resize does not survive a navigation in every tool:
 
-- Preview tools: resize the viewport, then navigate, then snapshot. Repeat for each width.
-- Headless Chromium: `--window-size=<W>,<H>` for one-shot captures.
-- CDP: `Emulation.setDeviceMetricsOverride` before navigating.
+- Preview tools: resize the viewport, then navigate, then capture. Repeat for each width.
+- CDP: `Emulation.setDeviceMetricsOverride` before navigating (section 1b).
+- Headless Chromium one-shot: `--window-size` sets the browser window, not a verified CSS viewport. Diagnostic only.
 
-After setting a width, read `window.innerWidth` with the evaluate tool and record it. A width that did not apply is not verified.
+After setting a width, evaluate `window.innerWidth` and `window.innerHeight` in the same page the screenshot comes from, and record them. A width that did not apply is not verified.
 
 If a required width cannot be set by any route, report it as missing. Do not skip it quietly:
 
@@ -51,7 +61,9 @@ Use this when the owner wants to look at a running UI themselves.
    - the URL, for example `http://127.0.0.1:<port>/<route>`
    - the commit SHA the service serves
    - the stop command, for example `systemctl --user stop <unit-name>`
-4. Stop the service and remove any unit you created when the owner is done or when the task ends. Say in the thread that it is stopped.
+4. Keep the owner preview running after the task ends, because the owner asked for it. List it as **still running** in the handoff, with its URL and stop command. Stop it, remove any unit you created, and say in the thread that it is stopped only when the owner says they are done or runs the stop command.
+
+Verification servers are different: stop every server you started only for these checks when the task ends.
 
 ## 4. Evidence Block
 
@@ -61,7 +73,7 @@ Put one block in the report for every UI change. Fill every line. Write `none` w
 browser-verify evidence
 - candidate: <full commit SHA, or base SHA + hash of the uncommitted diff>
 - routes: <route as used, one per line, e.g. /settings>
-- viewports: 390x844 (mobile), 1440x900 (desktop)   | or: missing: <width> — <reason>
+- viewports: 390x844 (mobile), 1440x900 (desktop), read as innerWidth x innerHeight   | or: missing: <width> — <reason>
 - screenshots: <evidence-dir>/<file>.png, <evidence-dir>/<file>.png
 - console errors: none | <count>, first: <message>
 - network errors: none | <status> <method> <url>
