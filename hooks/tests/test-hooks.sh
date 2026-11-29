@@ -5197,6 +5197,418 @@ check "issue 27: the shift record holds the handoff and the review ledger, with 
 check "publish-pr: section 3A reads the verdict comment again before publishing" \
   grep -q -F -- 'this section reads it again before publishing' "$cd_pub"
 
+# ── Audited merge (#17): safe-cleanup accepts an audited squash or rebase, and nothing else ──
+# Doc pins: the record format, its trusted-author rule and its checks are stated in the skill that
+# reads them, and publish-pr writes the same record after its post-merge audit passes.
+am_sc=$here/../../skills/safe-cleanup/SKILL.md
+check "am17: the record's first line is exactly Merge audit: PASS, and publish-pr writes that line" \
+  bash -c "grep -qx -F -- 'Merge audit: PASS' '$am_sc' && grep -q -F -- 'Merge audit: PASS' '$cd_pub'"
+for line in 'PR: #<pr>' 'Method: <squash|rebase>' 'Head: <H>' 'Base: <P>' 'Landed: <M>' 'Tree: <T>'; do
+  check "am17: the record format carries this line: $line" grep -qx -F -- "$line" "$am_sc"
+done
+check "am17: the record section is named Audited-merge record in safe-cleanup" \
+  grep -qx -F -- '## Audited-merge record' "$am_sc"
+check "am17: publish-pr points to that section by its name" \
+  all_in '"Audited-merge record" section' "$cd_pub"
+check "am17: the record is a PR comment, never a file" \
+  all_in 'As a comment on the PR. Never as a file.' "$am_sc"
+check "am17: the trusted-author rule is the one of publish-pr section 3A, check 1" \
+  all_in 'Only a comment whose author passes the trusted-author rule of `publish-pr` section 3A, check 1' "$am_sc"
+check "am17: safe-cleanup reads the PR state, head, landing, base and comments in one call" \
+  all_in 'gh pr view <pr> -R <owner>/<repo> --json state,headRefOid,mergeCommit,baseRefName,comments' "$am_sc"
+check "am17: publish-pr posts the record as a PR comment with the record on stdin" \
+  all_in 'gh pr comment <pr> -R <owner>/<repo> --body-file -' "$cd_pub"
+check "am17: publish-pr reads the comments back before it counts the record" \
+  all_in 'gh pr view <pr> -R <owner>/<repo> --json comments' "$cd_pub"
+check "am17: publish-pr posts the record only after the audit passes" \
+  all_in 'Post the record only after the audit passes, never for a failed audit.' "$cd_pub"
+check "am17: publish-pr section 7 posts a missing record before it closes PUBLISHED" \
+  all_in 'if the PR has no trusted record for this `Landed`' "$cd_pub"
+check "am17: the reference says a failed audit posts nothing" \
+  all_in 'A failed audit posts nothing.' "$cd_pr_merge"
+check "am17: the recomputed tree check runs from git, not from the record's text" \
+  all_in 'git rev-parse <Landed>^{tree}' "$am_sc"
+check "am17: the deletion is a compare-and-delete on the verified head" \
+  all_in 'git update-ref --no-deref -d refs/heads/<branch> <Head>' "$am_sc"
+check "am17: the merged-PR criterion alone deletes nothing for a non-ancestor tip" \
+  all_in 'It deletes nothing by itself when the tip is not an ancestor of the default branch.' "$am_sc"
+check "am17: the audited-merge criterion is the only deletion path for a non-ancestor tip" \
+  all_in 'It is the only criterion that deletes a branch whose tip is not an ancestor of the default branch.' "$am_sc"
+check "am17: the record's Head is bound to the expected tip from rule 2" \
+  all_in 'expected tip from rule 2, the lease' "$am_sc"
+check "am17: the audit-record checks run before any worktree is removed or branch deleted" \
+  all_in 'Remove it with `git worktree remove <path>` before the next step.' "$am_sc"
+check "am17: no skill names git branch -D, and the audited path never uses it" \
+  lacks 'branch -D' "$am_sc" "$cd_pub" "$cd_pr_merge"
+check "am17: publish-pr cleanup names the audited-merge criterion for a squash or rebase merge" \
+  all_in 'the audited-merge criterion for a squash or rebase merge' "$cd_pub"
+
+# Fixture: a real repository, run with the commands the record's checks name. The default branch
+# lands a squash of pr (two files) and a rebase of rbpr (two commits onto that squash).
+am_repo=$tmp/audited
+git init -q -b main "$am_repo"
+am_c() {
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid git -C "$am_repo" "$@"
+}
+am_is_ancestor() { git -C "$am_repo" merge-base --is-ancestor "$@"; }
+am_not() { ! "$@"; }
+am_branch_is() { [ "$(git -C "$am_repo" rev-parse --verify -q "refs/heads/$1" 2>/dev/null)" = "$2" ]; }
+am_tree_eq() { [ "$(git -C "$am_repo" rev-parse "$1^{tree}")" = "$(git -C "$am_repo" rev-parse "$2^{tree}")" ]; }
+am_squash_parent() { [ "$(git -C "$am_repo" rev-list --parents -n 1 "$am_squash")" = "$am_squash $am_base" ]; }
+# Every landed commit has one parent: rev-list --parents prints only lines of exactly two OIDs.
+am_one_parent_each() {
+  [ "$(git -C "$am_repo" rev-list --parents "$am_squash..$am_rb_landed" | grep -cvE '^[0-9a-f]+ [0-9a-f]+$')" = 0 ]
+}
+echo base >"$am_repo/base.txt" && am_c add base.txt && am_c commit -q -m base
+am_base=$(am_c rev-parse HEAD)
+am_c checkout -q -b pr
+echo one >"$am_repo/one.txt" && am_c add one.txt && am_c commit -q -m one
+echo two >"$am_repo/two.txt" && am_c add two.txt && am_c commit -q -m two
+am_head=$(am_c rev-parse HEAD)
+am_c checkout -q main
+echo one >"$am_repo/one.txt" && echo two >"$am_repo/two.txt" && am_c add one.txt two.txt && am_c commit -q -m "squash of pr"
+am_squash=$(am_c rev-parse HEAD)
+am_c update-ref refs/remotes/origin/main "$am_squash"
+# A landed commit with other content, detached so no branch is left behind.
+am_c checkout -q --detach "$am_base"
+echo other >"$am_repo/other.txt" && am_c add other.txt && am_c commit -q -m other
+am_other=$(am_c rev-parse HEAD)
+am_c checkout -q main
+# Squash: the ancestor rule refuses it, git branch -d refuses it, and the record's checks pass.
+check "am17 fixture: the ancestor rule refuses the squashed head" \
+  am_not am_is_ancestor "$am_head" origin/main
+check "am17 fixture: git branch -d refuses the squashed branch, which is why the audited path exists" \
+  am_not git -C "$am_repo" branch -d pr
+check "am17 fixture: check 5, the landed squash is on the default branch" \
+  am_is_ancestor "$am_squash" origin/main
+check "am17 fixture: check 6, the squash has one parent, the recorded base" am_squash_parent
+check "am17 fixture: check 7, the landed tree equals the head tree" \
+  am_tree_eq "$am_squash" "$am_head"
+check "am17 fixture: check 7 refuses a landed commit whose tree differs" \
+  am_not am_tree_eq "$am_other" "$am_head"
+check "am17 fixture: check 9 refuses a compare-and-delete against a value that is not the head" \
+  am_not am_c update-ref -d refs/heads/pr "$am_squash"
+check "am17 fixture: the refused delete keeps the branch at the head" \
+  am_branch_is pr "$am_head"
+check "am17 fixture: check 9 deletes the squashed branch by compare-and-delete on the head" \
+  am_c update-ref -d refs/heads/pr "$am_head"
+check "am17 fixture: the squashed branch is gone" \
+  am_not git -C "$am_repo" rev-parse --verify -q refs/heads/pr
+# Rebase: the approved series P..H is landed as P..M, one parent per commit, the same length and tree.
+am_c checkout -q -b rbpr "$am_squash"
+echo three >"$am_repo/three.txt" && am_c add three.txt && am_c commit -q -m three
+echo four >"$am_repo/four.txt" && am_c add four.txt && am_c commit -q -m four
+am_rb_head=$(am_c rev-parse HEAD)
+am_c checkout -q main
+# A rebase merge writes new commit objects: the committer date differs, so the SHAs differ too.
+GIT_COMMITTER_DATE='2000-01-01T00:00:00Z' GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid \
+  git -C "$am_repo" cherry-pick "$am_squash..$am_rb_head" >/dev/null
+am_rb_landed=$(am_c rev-parse HEAD)
+am_c update-ref refs/remotes/origin/main "$am_rb_landed"
+check "am17 fixture: check 6, every rebased commit has exactly one parent" am_one_parent_each
+check "am17 fixture: check 6, the landed series is as long as the approved one" \
+  bash -c "[ \"\$(git -C '$am_repo' rev-list --count '$am_squash..$am_rb_head')\" = \"\$(git -C '$am_repo' rev-list --count '$am_squash..$am_rb_landed')\" ]"
+check "am17 fixture: check 7, the rebased tip tree equals the head tree" \
+  am_tree_eq "$am_rb_landed" "$am_rb_head"
+check "am17 fixture: check 5, the rebased tip is on the default branch" \
+  am_is_ancestor "$am_rb_landed" origin/main
+check "am17 fixture: the ancestor rule refuses the rebased head" \
+  am_not am_is_ancestor "$am_rb_head" origin/main
+check "am17 fixture: check 9 deletes the rebased branch by compare-and-delete on the head" \
+  am_c update-ref -d refs/heads/rbpr "$am_rb_head"
+
+# ── Audited merge, fix round 1 (#17): the landing, the branch and a recoverable record ──
+# Finding 3: the record is judged against the forge's own landing and default branch, read in the
+# same call. The predicate is the one the skill writes; the fixtures run that exact text.
+am_pr_filter='.state == "MERGED" and .headRefOid == $head and .mergeCommit.oid == $landed and .baseRefName == $base'
+check "am17 f1: safe-cleanup writes the forge predicate with its jq -e invocation" \
+  all_in "$am_pr_filter" "$am_sc"
+check "am17 f1: the predicate is passed the head, landed and default branch from the record" \
+  all_in "jq -e --arg head '<Head>' --arg landed '<Landed>' --arg base '<default>'" "$am_sc"
+# am_judge <state> <headRefOid> <mergeCommit.oid or empty> <baseRefName>: the record's Head and Landed
+# are fixed to the squash fixture; only the forge read varies.
+am_judge() {
+  jq -n --arg s "$1" --arg h "$2" --arg m "$3" --arg b "$4" \
+    '{state: $s, headRefOid: $h, mergeCommit: (if $m == "" then null else {oid: $m} end), baseRefName: $b, comments: []}' \
+    >"$tmp/am-pr.json" &&
+    jq -e --arg head "$am_head" --arg landed "$am_squash" --arg base main "$am_pr_filter" "$tmp/am-pr.json" >/dev/null
+}
+check "am17 f1 fixture: a forge read whose landing and default branch match the record passes" \
+  am_judge MERGED "$am_head" "$am_squash" main
+check "am17 f1 fixture: a record whose Landed differs from the forge's mergeCommit is refused" \
+  am_not am_judge MERGED "$am_head" "$am_other" main
+check "am17 f1 fixture: a PR merged into a non-default branch is refused" \
+  am_not am_judge MERGED "$am_head" "$am_squash" release
+check "am17 f1 fixture: a head that moved after the approval is refused" \
+  am_not am_judge MERGED "$am_base" "$am_squash" main
+check "am17 f1 fixture: an open PR with no mergeCommit is refused" \
+  am_not am_judge OPEN "$am_head" "" main
+
+# Finding 4: quiet predicates pass on exit status alone; the blanket rule that refused silence is gone.
+am_silent_pass() {
+  local out
+  out=$(git -C "$am_repo" merge-base --is-ancestor "$1" "$2") && [ -z "$out" ]
+}
+check "am17 f1 fixture: a quiet ancestry predicate passes on exit status 0 with no output" \
+  am_silent_pass "$am_squash" origin/main
+check "am17 f1 fixture: the same predicate refuses a non-ancestor by its exit status" \
+  am_not am_silent_pass "$am_head" origin/main
+check "am17 f1 pin: the blanket rule that refused silent success is gone" \
+  bash -c "! grep -q -F -- 'Any command in these checks that fails or prints nothing' '$am_sc'"
+check "am17 f1 pin: quiet predicates pass on exit status 0 alone, evidence commands must print it" \
+  all_in 'passes on exit status 0 alone and prints nothing when it passes' "$am_sc"
+check "am17 f1 pin: an evidence command passes only when it prints the evidence" \
+  all_in 'passes only when it succeeds and prints that evidence' "$am_sc"
+check "am17 f1 pin: a rebase requires a non-empty series, so an empty range cannot match by accident" \
+  all_in 'which must be greater than zero' "$am_sc"
+
+# Findings 1 and 2: a holder is selected by its branch, never by SHA, and the ref is put back when a
+# checkout lands between check 8 and the delete. Fixture worktrees: the holder (inventoried), a
+# follow-up worktree on its own branch at Head, and a detached worktree at Head.
+am_c branch race "$am_head"
+am_c branch race2 "$am_head"
+am_c branch follow-up "$am_head"
+am_holder=$tmp/am-holder
+am_follow=$tmp/am-follow
+am_detached=$tmp/am-detached
+git -C "$am_repo" worktree add -q --detach "$am_holder" "$am_base"
+git -C "$am_repo" worktree add -q "$am_follow" follow-up
+git -C "$am_repo" worktree add -q --detach "$am_detached" "$am_head"
+git -C "$am_holder" checkout -q race
+# am_holders <repo> <branch>: the worktree paths whose porcelain entry holds refs/heads/<branch>.
+am_holders() {
+  git -C "$1" worktree list --porcelain | awk -v b="branch refs/heads/$2" '/^worktree /{p=substr($0,10)} $0==b{print p}'
+}
+am_holder_is() { [ "$(am_holders "$am_repo" "$1")" = "$2" ]; }
+am_head_ref_is() { [ "$(git -C "$1" symbolic-ref -q HEAD)" = "refs/heads/$2" ]; }
+am_ref_absent() { ! git -C "$am_repo" rev-parse --verify -q "refs/heads/$1" >/dev/null; }
+check "am17 f1 selection: the holder of race is found by its branch, and the same-SHA worktrees are not listed" \
+  am_holder_is race "$am_holder"
+check "am17 f1 selection: a follow-up worktree at the same SHA is the holder of its own branch only" \
+  am_holder_is follow-up "$am_follow"
+check "am17 f1 selection: the procedure names worktrees by the porcelain branch line, never by SHA" \
+  all_in 'Select the holders by branch only' "$am_sc"
+check "am17 f1 selection: every holder path must appear in the item's inventory" \
+  all_in "Each holder's path must appear in this item's inventory (rule 1)" "$am_sc"
+check "am17 f1 selection: a worktree at Head on another branch or detached is left alone" \
+  all_in 'A worktree at `Head` on another branch, or detached at `Head`, is not this item'"'"'s and is left alone.' "$am_sc"
+
+# am_remove_holder: check 8 removes the clean, inventoried holder without --force.
+am_remove_holder() { git -C "$am_repo" worktree remove "$am_holder" && am_holder_is race ""; }
+check "am17 f1 check 8: the inventoried holder is removed without --force, and none holds race" \
+  am_remove_holder
+
+# am_delete_audited <branch> <head> <between>: the symbolic-name refusal and steps 9.1 to 9.3 of
+# safe-cleanup, with the function <between> run after check 8 and before the delete. Exit 0: deleted.
+# Exit 3: a holder appeared, so the ref was put back and the item is kept. Exit 2: the restore was
+# refused. Exit 1: the ref was not at Head. Exit 4: the name is symbolic, so it is kept untouched.
+am_delete_audited() {
+  local b=$1 h=$2 between=$3 listing
+  if git -C "$am_repo" symbolic-ref -q "refs/heads/$b" >/dev/null; then return 4; fi
+  [ "$(git -C "$am_repo" rev-parse --verify -q "refs/heads/$b")" = "$h" ] || return 1
+  "$between"
+  git -C "$am_repo" update-ref --no-deref -d "refs/heads/$b" "$h" || return 1
+  if listing=$(git -C "$am_repo" worktree list --porcelain) && ! grep -qx -F -- "branch refs/heads/$b" <<<"$listing"; then
+    return 0
+  fi
+  git -C "$am_repo" update-ref --no-deref "refs/heads/$b" "$h" "" || return 2
+  return 3
+}
+am_nothing() { :; }
+# The interleaving: another session checks out race in an existing worktree that holds Head.
+am_checkout_race() { git -C "$am_detached" checkout -q race; }
+am_status_is() {
+  local want=$1 got=0
+  shift
+  "$@" || got=$?
+  [ "$got" = "$want" ]
+}
+check "am17 f1 interleave: a checkout between check 8 and the delete is caught, and the item is kept (exit 3)" \
+  am_status_is 3 am_delete_audited race "$am_head" am_checkout_race
+check "am17 f1 interleave: the branch is back at Head after the create-only restore" \
+  am_branch_is race "$am_head"
+check "am17 f1 interleave: the worktree that checked the branch out is still on it" \
+  am_head_ref_is "$am_detached" race
+check "am17 f1 control: with no holder the compare-and-delete deletes and the listing is clean (exit 0)" \
+  am_status_is 0 am_delete_audited race2 "$am_head" am_nothing
+check "am17 f1 control: the deleted branch is gone" am_ref_absent race2
+check "am17 f1 window: git refuses a checkout of a branch deleted before it starts, so only one in flight can slip past" \
+  am_not git -C "$am_follow" checkout -q race2
+check "am17 f1 pin: the sequence names the compare-and-delete, the porcelain listing and the create-only restore" \
+  all_in 'git update-ref --no-deref refs/heads/<branch> <Head> ""' "$am_sc"
+check "am17 f1 pin: the listing is the porcelain form, read for a branch line" \
+  all_in 'git worktree list --porcelain' "$am_sc"
+check "am17 f1 pin: the skill says git does not refuse a delete of a checked-out ref, and states the residual window" \
+  bash -c "grep -q -F -- 'Git does not refuse this deletion when a worktree has the branch checked out' '$am_sc' && grep -q -F -- 'plain git has no lock that a checkout honours' '$am_sc'"
+check "am17 f1 pin: an item that is kept after a restore is reported with its Head" \
+  all_in 'A restore is reported as a kept item with its `Head`.' "$am_sc"
+
+# Mechanism fixture: git's own refusal on the ancestor path, and the bypass the listing replaces.
+am_c branch held "$am_base"
+git -C "$am_repo" worktree add -q "$tmp/am-held" held
+check "am17 f1 mechanism: git branch -d refuses a merged branch that a worktree has checked out" \
+  am_not git -C "$am_repo" branch -d held
+check "am17 f1 mechanism: git update-ref -d accepts that same checked-out branch, so the listing must catch it" \
+  am_c update-ref -d refs/heads/held "$am_base"
+check "am17 f1 mechanism: the skill explains why branch -d cannot serve the audited path" \
+  all_in 'Why not `git branch -d`' "$am_sc"
+
+# Findings 1 and 2 leave the unrelated worktrees alone.
+check "am17 f1: the follow-up worktree at the same SHA is untouched by the audited path" \
+  am_head_ref_is "$am_follow" follow-up
+check "am17 f1: its directory is still there" test -d "$am_follow"
+
+# Finding 5: publish-pr keeps the record open until a trusted readback matches, and retries the comment.
+check "am17 f1 publish: the record closes PUBLISHED only once the audit has passed and a readback matches" \
+  all_in 'Close the record `PUBLISHED` only once the audit has passed and, for a squash or rebase merge, step 5 has read back a trusted record that matches every field.' "$cd_pub"
+check "am17 f1 publish: a failed post or readback leaves the record open, and the merge is never retried" \
+  all_in 'A failed post or readback leaves the publish record open: retry the post and the readback under section 7, and never retry the merge.' "$cd_pub"
+check "am17 f1 publish: section 7 closes PUBLISHED only after a readback matches every field of 6.5" \
+  all_in 'Close `PUBLISHED` only after a readback matches' "$cd_pub"
+check "am17 f1 publish: section 7 reads the comments first, before any post" \
+  all_in 'read the comments first, then post the merge audit record of 6.5' "$cd_pub"
+check "am17 f1 publish: section 7 retries the comment, never the merge" \
+  all_in 'Retry the comment as needed, never the merge.' "$cd_pub"
+check "am17 f1 publish: the old step 6 that closed PUBLISHED before the readback is gone" \
+  bash -c "! grep -q -F -- 'Close the record \`PUBLISHED\`. Then' '$cd_pub'"
+check "am17 f1 publish: the old rule that a failed readback only goes in the record is gone" \
+  bash -c "! grep -q -F -- 'A failed post or readback goes in the publish record.' '$cd_pub'"
+check "am17 f1 reference: a failed post or readback of a passing audit leaves the publish record open" \
+  all_in 'A failed post or readback of a passing audit leaves the publish record open: retry the comment and its readback, never the merge.' "$cd_pr_merge"
+
+# ── Fix round 2 (#17): maintenance window, no-deref ref ops, trusted publisher ──
+# Item 1: the audited deletion runs only inside an operator-confirmed maintenance window. A checkout
+# that resolves the branch before the delete and writes its HEAD after the relist is excluded by that
+# window, not by the listing. The fixtures below cover the refusal paths; the window is a doc pin.
+check "am17 f2 window: the audited deletion is confined to a maintenance window" \
+  all_in 'Maintenance window (required for checks 8 and 9).' "$am_sc"
+check "am17 f2 window: the operator confirms that no agent session, worktree checkout or ref writer is active" \
+  all_in 'no agent session, worktree checkout or ref writer is active' "$am_sc"
+check "am17 f2 window: without that explicit confirmation the item is KEEP" \
+  all_in 'Without that explicit confirmation the item is KEEP.' "$am_sc"
+check "am17 f2 window: the confirmation is asked in the rule 1 confirmation step" \
+  all_in 'maintenance-window confirmation' "$am_sc"
+check "am17 f2 window: an agent cannot supply the confirmation, and an earlier one does not carry over" \
+  all_in 'An agent cannot supply that confirmation, and a confirmation from an earlier run does not carry over.' "$am_sc"
+check "am17 f2 window: the report quotes the operator's confirmation" \
+  all_in 'The report quotes the operator'"'"'s confirmation in the operator'"'"'s own words.' "$am_sc"
+check "am17 f2 window: a checkout that publishes HEAD after the relist is excluded by the window, not the listing" \
+  all_in 'The maintenance window excludes that writer, because the operator'"'"'s confirmation says no checkout is active.' "$am_sc"
+check "am17 f2 window: the relist is kept as a second line of defence" \
+  all_in 'the delete and the relist are a second line of defence' "$am_sc"
+check "am17 f2 window: the residual wording is gone from safe-cleanup" \
+  bash -c "! grep -q -i -F -- 'residual' '$am_sc' && ! grep -q -F -- 'One window remains' '$am_sc'"
+# Item 2: a symbolic branch name is kept and never deleted; deletions and restores use --no-deref.
+check "am17 f2 symbolic: rule 2 keeps a symbolic branch name and reports it, whatever its target" \
+  all_in 'Exit 0 means the name is a symbolic ref to another branch: keep the item and report it, whatever its target.' "$am_sc"
+check "am17 f2 symbolic: check 9 tests the name with git symbolic-ref -q before any delete" \
+  all_in 'git symbolic-ref -q refs/heads/<branch>` must exit 1' "$am_sc"
+check "am17 f2 no-deref: the deletion is git update-ref --no-deref -d with the verified head" \
+  all_in 'git update-ref --no-deref -d refs/heads/<branch> <Head>' "$am_sc"
+check "am17 f2 no-deref: the restore is git update-ref --no-deref, create-only" \
+  all_in 'git update-ref --no-deref refs/heads/<branch> <Head> ""' "$am_sc"
+check "am17 f2 no-deref: no safe-cleanup command uses the dereferencing update-ref form" \
+  bash -c "! grep -q -F -- 'git update-ref -d refs/heads/' '$am_sc' && ! grep -q -F -- 'git update-ref refs/heads/' '$am_sc'"
+# Fixture: a symbolic name whose target, foreign2, sits at Head. A dereferencing delete would remove
+# foreign2; the audited path refuses the name before any delete (exit 4) and foreign2 stays put.
+am_c branch foreign2 "$am_head"
+git -C "$am_repo" symbolic-ref refs/heads/symtopic refs/heads/foreign2
+am_symbolic_is() { [ "$(git -C "$am_repo" symbolic-ref -q "refs/heads/$1")" = "refs/heads/$2" ]; }
+check "am17 f2 symbolic fixture: symtopic is a symbolic ref to foreign2, which sits at Head" \
+  am_symbolic_is symtopic foreign2
+check "am17 f2 symbolic fixture: the audited path refuses the symbolic name (exit 4) before any delete" \
+  am_status_is 4 am_delete_audited symtopic "$am_head" am_nothing
+check "am17 f2 symbolic fixture: the target branch is untouched at Head" \
+  am_branch_is foreign2 "$am_head"
+check "am17 f2 symbolic fixture: the symbolic name survives the refusal" \
+  am_symbolic_is symtopic foreign2
+# Mechanism: the dereferencing form reaches the target of a symbolic name; the --no-deref form does not.
+am_c branch foreign3 "$am_head"
+git -C "$am_repo" symbolic-ref refs/heads/symtopic3 refs/heads/foreign3
+check "am17 f2 mechanism: git update-ref -d without --no-deref deletes the target of a symbolic name" \
+  bash -c "git -C '$am_repo' update-ref -d refs/heads/symtopic3 '$am_head' && ! git -C '$am_repo' rev-parse --verify -q refs/heads/foreign3 >/dev/null"
+am_c branch foreign4 "$am_head"
+git -C "$am_repo" symbolic-ref refs/heads/symtopic4 refs/heads/foreign4
+check "am17 f2 mechanism: git update-ref --no-deref -d deletes only the symbolic name" \
+  bash -c "git -C '$am_repo' update-ref --no-deref -d refs/heads/symtopic4 '$am_head' && ! git -C '$am_repo' symbolic-ref -q refs/heads/symtopic4 >/dev/null"
+check "am17 f2 mechanism: the --no-deref deletion leaves the target branch at Head" \
+  am_branch_is foreign4 "$am_head"
+# The restore is create-only: it creates an absent name, and it is refused when the name exists.
+check "am17 f2 restore: update-ref --no-deref with an empty old value creates an absent name" \
+  am_c update-ref --no-deref refs/heads/restored2 "$am_head" ""
+check "am17 f2 restore: the same create-only restore is refused when the name exists" \
+  am_not am_c update-ref --no-deref refs/heads/restored2 "$am_head" ""
+# Item 3: a dedicated publisher checks its own login before a squash or rebase publish starts.
+check "am17 f2 publisher: section 3, item 10 checks the publisher's own login before a squash or rebase" \
+  all_in 'Publisher account (squash and rebase).' "$cd_pub"
+check "am17 f2 publisher: the login is read with gh api user --jq .login" \
+  all_in 'gh api user --jq .login' "$cd_pub"
+check "am17 f2 publisher: an untrusted login stops the publish before the merge starts" \
+  all_in 'do not start the squash or rebase publish' "$cd_pub"
+check "am17 f2 publisher: the trusted set is the Shift record authors line of docs/orchestration.md" \
+  all_in 'the logins on the `Shift record authors:` line of `docs/orchestration.md`' "$cd_pub"
+check "am17 f2 publisher: the trusted set is the one safe-cleanup and item 10 use" \
+  all_in 'This is the same set that `safe-cleanup` and section 3, item 10 use.' "$cd_pub"
+check "am17 f2 publisher: the pre-merge re-check repeats item 10" \
+  all_in 'Re-run section 3 items 2 to 8 and 10, and section 3A, against live state.' "$cd_pub"
+# Item 4: comment recovery applies to squash and rebase only; a merge commit closes on the audit alone.
+check "am17 f2 merge commit: section 7 scopes the comment recovery to a squash or rebase" \
+  all_in 'For a squash or rebase, read the comments first, then post the merge audit record of 6.5' "$cd_pub"
+check "am17 f2 merge commit: section 7 closes a merge commit on the passing audit alone" \
+  all_in 'For a merge commit there is no record to post or read back: the passing audit alone closes `PUBLISHED`' "$cd_pub"
+check "am17 f2 merge commit: step 5 makes no readback for a merge commit" \
+  all_in 'A merge commit posts no record and makes no readback' "$cd_pub"
+check "am17 f2 merge commit: the reference says a merge commit posts no record and needs no readback" \
+  all_in 'A merge commit posts no record and needs no readback' "$cd_pr_merge"
+
+# ── Forge host (#32): every gh call in publish-pr and the safe-cleanup PR read targets the PR's own forge ──
+# A gh api call without --hostname uses gh's default host (github.com), so a GHE publish would read another account.
+# Class check: every line that runs gh api in these files names --hostname <host>.
+check "host32 class: every gh api line in publish-pr and safe-cleanup binds --hostname <host>" \
+  bash -c "! grep -F -- 'gh api ' '$cd_pub' '$cd_pr_merge' '$am_sc' | grep -v -F -- '--hostname <host>' | grep -q ."
+check "host32: publish-pr section 1 derives the host from the PR URL, never from the default gh host" \
+  all_in 'taken from the URL the publish was launched with. Never take it from the default gh host' "$cd_pub"
+check "host32: publish-pr section 1 binds gh pr calls to GH_HOST and gh api calls to --hostname" \
+  all_in 'each `gh pr` call runs with `GH_HOST=<host>` set and names `-R <owner>/<repo>`, and each `gh api` call adds `--hostname <host>`' "$cd_pub"
+check "host32: the publisher login is read on the PR host, and a login from another host does not count" \
+  all_in 'gh api user --jq .login --hostname <host>` must print one login, read on the PR'"'"'s host' "$cd_pub"
+check "host32: the publisher login keeps the trusted-author check after the host-bound read" \
+  all_in 'A login read on any other host does not count.' "$cd_pub"
+check "host32: the rules read in publish-pr section 4 and step 4 targets the PR host" \
+  count_in 'gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>' "$cd_pub" 2
+check "host32: the rules read in pr-merge-path section 1 targets the PR host" \
+  all_in 'gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>` must succeed' "$cd_pr_merge"
+check "host32: the repository settings read in pr-merge-path section 1 targets the PR host" \
+  all_in "rebase: .allow_rebase_merge}' --hostname <host>" "$cd_pr_merge"
+check "host32: the pull_request rule read in pr-merge-path section 1 targets the PR host" \
+  all_in "allowed_merge_methods]' --hostname <host>" "$cd_pr_merge"
+check "host32: the base guard in pr-merge-path section 2 reads the base ref on the PR host" \
+  all_in 'gh api repos/<owner>/<repo>/git/ref/heads/<default> --jq .object.sha --hostname <host>' "$cd_pr_merge"
+check "host32: the dequeue mutation in publish-pr step 4 runs on the PR host" \
+  all_in '-F id=<node-id> --hostname <host>`' "$cd_pub"
+check "host32: pr-merge-path defines <host> and binds every gh call under publish-pr section 1" \
+  all_in 'every `gh` call here runs under that binding: `GH_HOST=<host>` for each `gh pr` call and `--hostname <host>` for each `gh api` call.' "$cd_pr_merge"
+check "host32: safe-cleanup reads the PR with GH_HOST set to the PR URL host" \
+  all_in 'Run that call with `GH_HOST=<host>` set, where `<host>` is the host of the item'"'"'s PR URL' "$am_sc"
+
+# ── Host source (#17 round 4): <host> comes from the PR URL when a PR exists, else from the target repository URL ──
+check "host33: pr-merge-path header takes <host> from the PR URL when a PR exists" \
+  all_in 'When a PR exists, that is the PR'"'"'s URL, `https://<host>/<owner>/<repo>/pull/<pr>`' "$cd_pr_merge"
+check "host33: pr-merge-path header takes <host> from the target repository URL before any PR exists" \
+  all_in 'When bootstrap runs before any PR exists, it is the target repository URL, `https://<host>/<owner>/<repo>`.' "$cd_pr_merge"
+check "host33: pr-merge-path section 1 says the bootstrap reads take <host> from the target repository URL" \
+  all_in 'Bootstrap has no PR URL, so the reads below take `<host>` and `<owner>/<repo>` from the target repository URL `https://<host>/<owner>/<repo>`' "$cd_pr_merge"
+check "host33: publish-pr section 1 keeps the PR URL as the publish source of <host>" \
+  all_in 'A publish always has a PR, so its source is that PR URL.' "$cd_pub"
+check "host33: publish-pr section 1 names the target repository URL as the bootstrap source" \
+  all_in 'there `<host>` and `<owner>/<repo>` come from the target repository URL `https://<host>/<owner>/<repo>` instead' "$cd_pub"
+check "host33: bootstrap-repo step 7 defines the host of its gh reads from the target repository URL" \
+  all_in 'take `<host>` and `<owner>/<repo>` from the target repository URL `https://<host>/<owner>/<repo>`, with `--hostname <host>` on each `gh api` call' "$cd_bs"
+check "host33: safe-cleanup defines the host of an item without a PR from the target repository URL" \
+  all_in 'any host it needs is the target repository URL `https://<host>/<owner>/<repo>`' "$am_sc"
+check "host33: the unchanged verdict-comment read in publish-pr 3A binds GH_HOST and -R inline" \
+  all_in 'GH_HOST=<host> gh pr view <pr> -R <owner>/<repo> --json comments' "$cd_pub"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
