@@ -2244,8 +2244,34 @@ check "conv: a sibling hit outside the PR is listed as SWEPT, not fixed here" \
   grep -q -F -- 'do not fix it in this PR' "$rf"
 check "conv: a class recurring across 3 PRs is proposed to the owner, never added silently" \
   grep -q -F -- 'No check is added without that decision' "$rf"
-check "conv: the trend stop sets HOLD when the last two verdicts share one defect class" \
-  grep -q -F -- 'When the blocking findings of both fall in one and the same defect class, launch no fix pass and set **HOLD**' "$rf"
+check "conv: the trend stop sets HOLD when the verdict pair shares a defect class" \
+  grep -q -F -- 'When the two sets intersect in at least one class, launch no fix pass and set **HOLD**' "$rf"
+check "conv: the trend pair is the verdict and the one posted immediately before it" \
+  grep -q -F -- 'the verdict posted immediately before it' "$rf"
+check "conv: any verdict between two REQUEST_CHANGES resets the trend pair, APPROVE included" \
+  grep -q -F -- 'Any verdict between two `REQUEST_CHANGES` verdicts, of any kind (`APPROVE`, `BLOCKED` or `CARRY_FORWARD`), resets the pair' "$rf"
+check "conv: the trend pair counts only when both verdicts are REQUEST_CHANGES" \
+  grep -q -F -- 'The pair counts only when both are `REQUEST_CHANGES`' "$rf"
+check "conv: the trend stop no longer pairs the last two REQUEST_CHANGES verdicts across an APPROVE" \
+  bash -c "! grep -q -F -- 'compare the two most recent \`REQUEST_CHANGES\` verdicts' '$rf'"
+check "conv: one shared class is enough to stop, and the escalation names every intersecting class" \
+  bash -c "grep -q -F -- 'A single shared class is enough' '$rf' && grep -q -F -- 'name every intersecting class' '$rf'"
+check "conv: a trend stop with disjoint classes lets the fix pass go ahead" \
+  grep -q -F -- 'When the sets do not intersect, the fix pass goes ahead' "$rf"
+check "conv: a LOW blocks by the bar alone, with no evidence gate" \
+  grep -q -F -- 'A blocking `LOW` needs none: it blocks by the bar alone' "$bb"
+check "conv: a blocking HIGH or MED also needs evidence under the proof gate" \
+  grep -q -F -- 'A blocking `HIGH` or `MED` also needs evidence under the proof gate' "$bb"
+check "conv: the proof gate covers only HIGH and MED" \
+  grep -q -F -- 'The gate covers only `HIGH` and `MED`' "$bb"
+check "conv: a LOW below the bar is listed as non-blocking, not every LOW" \
+  grep -q -F -- 'a `LOW` below the bar' "$bb"
+check "conv: the verdict no longer lists every LOW as non-blocking" \
+  bash -c "! grep -q -F -- 'a \`pre-existing\` finding, a \`LOW\`, a \`NIT\` or a question' '$bb'"
+check "conv: NIT never blocks, whatever the threshold" \
+  grep -q -F -- '`NIT` never blocks, whatever the threshold' "$bb"
+check "conv: the REVIEW template states that a LOW blocks only at a LOW bar and a NIT never blocks" \
+  bash -c "grep -q -F -- 'A \`LOW\` needs no evidence and blocks only when the bar is \`LOW\`' '$rev' && grep -q -F -- 'A \`NIT\` never blocks' '$rev'"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
