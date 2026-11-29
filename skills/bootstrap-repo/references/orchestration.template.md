@@ -22,6 +22,8 @@
 - **Shift record authors:** `"<operator>", "<coordinator-account>"`. Only these GitHub logins may write a shift record: the operator's account and the coordinator's own account. Readers ignore every other author.
 - **Spike prefix:** `.spikes/` is listed in the committed `.gitignore` (added by bootstrap, Tier 1 step 5), so every worktree inherits it. A spike checks it with `git check-ignore` before it writes there.
 - **Reviewer policy:** `docs/review-policy.md`, from `review-policy.template.md`. It sets the reviewer's provider, model and effort per review role. The coordinator reads it and never edits it.
+- **Verdict record:** every verdict is posted verbatim as a PR comment before any enqueue or merge (`blind-review` section 5). `publish-pr` refuses a merge without one for the exact head.
+- **Merge method:** `<rebase | squash | merge>`. It must be in the default branch's `pull_request` rule `allowed_merge_methods`. Check it as the bootstrap step in `SKILL.md`, Tier 1, step 7, and again when the rules change.
 - **Owner decisions:** one side chat per shift, with questions keyed E1, E2, and so on. Its rules are in the `orchestrate` skill, `references/decisions-chat.md`.
 - **Wakeup and heartbeat owner:** `<orchestrator role>` schedules a thread-bound 20-minute heartbeat while open PRs or active children exist, and runs the rotation pass in the `orchestrate` skill's `references/rotation.md` on each run.
 - **Tier 1 landing and cleanup owner:** `operator` by default. Name a dedicated publisher only once it is configured with a durable intent record: `<publisher or none>`. Cleanup (`safe-cleanup`) runs on that owner, never on a guarded coordinator.

@@ -35,6 +35,11 @@ Read `references/REVIEW.template.md`, `references/orchestration.template.md`, `r
    - **Existing repo:** append `.spikes/` in its own commit. Then check it from the repo root and from a linked worktree: `git check-ignore -q .spikes/probe` must succeed in both. Do not use `.git/info/exclude` instead. It is local to the clone, never committed, and does not travel with the repo. The committed `.gitignore` entry is required.
    - **Tier 2 repo:** the `.gitignore` change is a policy path and needs the owner's signed approval on the exact head.
 6. **Reviewer policy:** `docs/review-policy.md`, from `review-policy.template.md`. Fill the provider, model and effort for each review role. It is a policy path: changing it needs the owner's signed approval on the exact head.
+7. **Merge method matches the ruleset:** write the project's merge method into `docs/orchestration.md` (`orchestration.template.md`, "Merge method") only after reading the effective rules of the default branch, never from the classic branch-protection endpoint (its 404 does not mean unprotected). Then check that the method is one of the `allowed_merge_methods` of the `pull_request` rule:
+   ```bash
+   gh api repos/<owner>/<repo>/rules/branches/<default> --jq '.[] | select(.type=="pull_request") | .parameters.allowed_merge_methods'
+   ```
+   If the method is absent, fix the documented method or the ruleset before the bootstrap is reported done. A rebase-only ruleset means the documented method is `rebase`. With no `pull_request` rule, the ruleset does not constrain the method: record `any`.
 
 ## Tier 2: multi-host publishing (only when several hosts publish)
 
