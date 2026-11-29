@@ -2577,20 +2577,26 @@ check "council: a HIGH cap disposition is fix, remove the affected scope or HOLD
   grep -q -F -- 'For a HIGH finding it is `fix`, `remove the affected scope` or `HOLD/close` the proposal. The judge never recommends `accept` or `follow-up issue` for a HIGH.' "$cr"
 check "council: the MED and LOW cap dispositions keep fix, follow-up issue or accept with a recorded reason" \
   grep -q -F -- 'For a MED or LOW finding the disposition is `fix`, `follow-up issue` or `accept` (with a recorded reason).' "$cr"
-check "council: a HIGH becomes a follow-up issue or is accepted only through an E-id that names it" \
-  grep -q -F -- 'A HIGH becomes a `follow-up issue` or is accepted only through an explicit recorded owner decision id (E-id) that names that finding.' "$cr"
-check "council: a HIGH is kept as a known open risk listed in the PR or proposal" \
-  grep -q -F -- 'The record keeps it as a known open risk, listed in the PR or proposal.' "$cr"
+check "council: a HIGH closes only by a fresh cycle that verifies it or an E-id that accepts or defers it" \
+  grep -q -F -- 'A HIGH closes only in one of two ways: (a) a fresh cycle (item 4) verifies its fix or its scope removal; (b) an explicit recorded owner decision id (E-id) accepts the named risk or defers it to a named follow-up issue.' "$cr"
+check "council: an E-id that orders a fix or a scope cut keeps the HIGH open until verified" \
+  grep -q -F -- 'An E-id that orders a fix or a scope cut does not close the HIGH: it stays open until a fresh cycle verifies the result under (a).' "$cr"
+check "council: a HIGH stays open until route (a) or (b) applies" \
+  grep -q -F -- 'Until (a) or (b) applies, a HIGH stays open.' "$cr"
+check "council: a HIGH is kept as a known open risk only when accepted or deferred" \
+  grep -q -F -- 'The record keeps an accepted or deferred HIGH as a known open risk, listed in the PR or proposal.' "$cr"
 check "council: silence or a general sounds-good does not close a HIGH" \
   grep -q -F -- 'Silence, and a general "sounds good" to the list, do not close a HIGH.' "$cr"
 check "council: a scope removal for a HIGH is a scope cut with its E-id recorded before the revision" \
   grep -q -F -- 'A scope removal is a scope cut, so its E-id is recorded before the revision, and the revision is verified by a new cycle (item 4).' "$cr"
 check "council: a HIGH is never rejected as out of scope or speculative without refuting evidence" \
   grep -q -F -- 'A HIGH is never rejected as speculative or out of scope' "$cr"
-check "council: a HIGH closed by an E-id is excluded from consensus but still listed as a known open risk" \
-  grep -q -F -- 'A HIGH that a recorded owner decision names (section 3.5, item 5) is closed for consensus and stays listed as a known open risk in the summary.' "$cr"
-check "council: the summary lists each HIGH closed by an E-id as a known open risk" \
-  grep -q -F -- 'the known open risks (each HIGH closed by an E-id, with that id)' "$cr"
+check "council: a HIGH accepted or deferred by an E-id is excluded from consensus but still listed as a known open risk" \
+  grep -q -F -- 'A HIGH that an E-id accepts or defers (section 3.5, item 5, route b) is closed for consensus and stays listed as a known open risk in the summary.' "$cr"
+check "council: an E-id that only orders a fix or scope cut does not close consensus for a HIGH" \
+  grep -q -F -- 'An E-id that only orders a fix or a scope cut does not close it: the HIGH blocks consensus until a fresh cycle verifies the result (route a).' "$cr"
+check "council: the summary lists each accepted or deferred HIGH with its E-id, and every open HIGH" \
+  grep -q -F -- 'the known open risks (each HIGH accepted or deferred by an E-id, with that id and any named follow-up issue, plus every HIGH still open)' "$cr"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
