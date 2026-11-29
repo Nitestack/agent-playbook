@@ -25,9 +25,9 @@ Question: is bash still the right language for the hooks, and if not, what shoul
 **B. Hybrid: a small Go core, thin bash entrypoints.** Command analysis uses the `mvdan.cc/sh/v3/syntax` AST, and the registry state machine can move to Go later. The hook files stay as thin `exec` shims, so the paths in consumer settings stay valid. When the binary is missing and a role is active, the shim denies (fail closed) and prints how to install it. Passive sessions still exit 0 before reading input, as now. The install and verification path is specified under Migration plan, step 6.
 - Correctness: the parser is a real shell parser. Quoting, expansions and separators come from the AST, not from hand-written rules. In the reported prototype run (below), the parser probes and the in-scope corpus matched the expected decisions, except one backslash-newline case that is discussed under Evidence.
 - Maintainability: the policy is typed Go with table tests. Registry work can wait.
-- Consumers: needs a verified release binary per platform (checksums and build provenance). Nix can build it from source. Consumers without Go or Nix use the installer in step 6.
+- Consumers: needs a verified release binary for each supported platform, installed by the release installer (step 6). Nix and source builds are not supported at cutover.
 - Latency: reported prototype observation of 3.4 ms per call against 45.8 ms for the bash guard. Not a production measurement.
-- CI: adds a Go toolchain job and a release job. Recurring cost: each release needs four builds, checksums, provenance, install and upgrade tests on each target, and an updated Nix package.
+- CI: adds a Go toolchain job and a release job. One-time setup: the release job and the installer. Recurring per release: four builds, checksums, attestations, verification, and install and upgrade tests on each target.
 
 **C. Full rewrite in Go.** One static binary with a subcommand per guard, no bash in the hooks. Same distribution cost as B.
 - Correctness and maintainability: as B, plus the registry.
@@ -84,7 +84,7 @@ The rows are not like-for-like. The bash rows time the whole hook; the Go row ti
 **Repo gates on the current main.** `bash hooks/tests/test-hooks.sh`: 1097 passed, 0 failed. `shellcheck -x -P SCRIPTDIR -S warning hooks/*.sh hooks/tests/*.sh`: clean. `bash hooks/tests/lint-skills.sh`: ok. `actionlint` is not installed on the host and this change does not touch workflows, so it was not run.
 
 **Evidence gates for cutover.** Step 7 (the default switch) requires both of these:
-1. The committed parity job (step 4) and the release gate (parity rule) pass in both modes, with no skipped case.
+1. The committed parity job (step 4) and the release gate pass in both modes, with no skipped case.
 2. A like-for-like end-to-end benchmark, committed with the repo: same machine, same recorded hook payloads, timing the real hook entrypoint in each mode (bash entrypoint with bash analyzer, Go entrypoint with Go analyzer), including process start, the shim and the version check. Its script and raw output are committed in the PR that switches the default. Any speedup claim is made from that output only.
 
 If the benchmark does not show a gain, the case for B rests on parser correctness and maintainability alone, and this ADR is amended before step 7.
@@ -95,18 +95,18 @@ Adopt **option B**, staged: a Go command analyzer first; the registry stays in b
 
 The registry stays in bash because it is a separate parity problem (state, leases, a mkdir lock and jq), and porting it with the parser would mix two parity problems in one review.
 
-Why B over A: A stops the growth of the parser surface but keeps the hand-written tokenizer, which is where the review cost comes from. B removes the tokenizer and gives typed policy code, at the cost of a release artifact. The cost is one-time and visible; the review churn recurs. A also changes what consumers can run, so it is not free either.
+Why B over A: A stops the growth of the parser surface but keeps the hand-written tokenizer, which is where the review cost comes from. B removes the tokenizer and gives typed policy code, at the cost of a release artifact. B's cost has two parts: one-time setup (the CI release job and the installer) and recurring per-release work (builds, attestations, verification, and install and upgrade tests). A also changes what consumers can run, so it is not free either.
 
 Why not C now: the registry is the largest rewrite, and the evidence for it is weaker than for the parser. Porting it with the parser would double the parity work at once. Revisit after B.
 
 Why not D: Node and Python add a runtime to every consumer. Rust is viable, but a tree-sitter tree is not a shell model, so it saves little on the hard part.
 
-Analyzer selection: explicit, never silent. `PLAYBOOK_ANALYZER` chooses `bash` or `go`. If the selected analyzer is missing, fails verification or is the wrong version, and a role is active, the call denies. There is no fallback from one analyzer to the other at run time, because a fallback would hide a broken install and keep two implementations in use at once. The bash analyzer is removed only at step 8 (below).
+Analyzer selection: explicit, never silent. `PLAYBOOK_ANALYZER` chooses `bash` or `go`. If the selected analyzer is missing, fails verification or is the wrong version, and a role is active, the call denies. There is no fallback from one analyzer to the other at run time, because a fallback would hide a broken install and keep two implementations in use at once. The bash analyzer is removed only at step 9 (below), after both guard ports pass the full suite in both modes.
 
 ## Consequences
 
 - Positive: the quoting and expansion rules come from a maintained parser. Policy changes are typed code with table tests. The reported prototype latency for an active Bash call was 45.8 ms against 3.4 ms. The production speedup is unmeasured and will be reported only from the benchmark gate in Evidence.
-- Negative: consumers without Go or Nix must install a verified binary (step 6). Each release needs builds for four targets, checksums, provenance, install and upgrade tests, and the Nix package. A Go toolchain joins CI. The parser version is a dependency to pin and update. Each active call also runs a version check and a SHA-256 of the binary; that cost is part of the benchmark gate.
+- Negative: consumers must install a verified binary through the installer (step 6). Each release needs builds for four targets, checksums, attestations, and install and upgrade tests. A Go toolchain joins CI. The parser version is a dependency to pin and update. Each active call also runs a version check and a SHA-256 of the binary; that cost is part of the benchmark gate.
 - Neutral: `hooks/tests/test-hooks.sh` stays the spec. No case may be deleted, skipped or weakened, and every new rule gets a case there.
 - Some rules will move to the host (table above). That work is independent and can land before or after the port.
 
@@ -121,27 +121,35 @@ Each PR keeps `bash hooks/tests/test-hooks.sh` at `0 failed`, `shellcheck`, `lin
 5. **Switch the coordinator entrypoint** to call the analyzer when `PLAYBOOK_ANALYZER=go` is set. The default stays `bash`. CI runs the full `test-hooks.sh` in both modes (release gate below).
 6. **Release pipeline and install path.**
    - Build `linux` and `darwin` on `amd64` and `arm64` with `CGO_ENABLED=0`. These four are the supported targets. Anything else is unsupported (see step 7).
-   - Each tagged release publishes the binaries, `SHA256SUMS`, and a build-provenance attestation for the release workflow of `<owner>/<repo>`.
-   - The kit ships an installer script. It needs bash, `curl` and `sha256sum`, and `gh` for the attestation check. It runs only at install or upgrade time, never from a hook. It takes the artifact for the consumer's platform from the GitHub Release at the tag that matches the kit version. It trusts the artifact only if all of these hold: the `SHA256SUMS` entry matches the downloaded file's SHA-256, and `SHA256SUMS` itself verifies with `gh attestation verify` against the release workflow of `<owner>/<repo>`. Without `gh`, the install stops with a message; the trust root is the signing workflow, not the download host.
-   - Version binding: the binary reports its kit version (set at build time). The installer writes the binary and a manifest (kit version, analyzer version, binary SHA-256) next to the installed hooks. Each active call checks that the binary's SHA-256 matches the manifest and that `analyzer --version` matches the version constant in the hook files. A mismatch, a tampered binary or a half-finished upgrade is "incompatible" and denies.
-   - Upgrade replaces the hooks, binary and manifest together, from one tag, so a partial upgrade is caught by the version check and denies.
-   - Add a Nix package built from the module.
-   - Test before the default changes (step 7): on all four supported targets, a fresh install, an upgrade from the previous tag, a wrong-version binary and a tampered binary each behave as specified. These run in CI.
-7. **Default to the analyzer.** Only after step 6's tests pass on all four targets and the evidence gates hold. Then an active role with a missing, unverified or incompatible analyzer denies, with an install message. Passive sessions are unaffected. Update the README requirements section and the `AGENTS.md` rule (wording below).
-   - Unsupported targets (anything outside the four, for example Windows): they set `PLAYBOOK_ANALYZER=bash` explicitly and keep the bash analyzer until step 8. This is a consumer-visible change at step 7, and it is listed in the release notes.
-8. **Delete the coordinator-only bash screens.** Once step 7 has run clean for a release, delete only the coordinator screens in `coordinator-guard.sh` and any helper that has no remaining caller. Keep `parse_command` and `split_cmd` in `guard-lib.sh`: `worker-guard.sh` and `guard-lib.sh` still call them until step 9. Keep every test case. `test-hooks.sh` stays green.
-9. **Worker guard on the same analyzer.** Port its policy with the same parity rule and gates as steps 3–7. The bash tokenizer (`parse_command`, `split_cmd`) is deleted only when no caller remains, including the worker's and `guard-lib.sh`'s references. That deletion is its own PR. A separate decision then covers the registry.
-10. **Host-native moves**, each as its own PR after the host behaviour is verified. Each one shrinks the analyzer's scope.
+   - Each tagged release publishes the binaries, a `SHA256SUMS` file, and a build-provenance attestation for `SHA256SUMS`, made by the release workflow of `<owner>/<repo>` from that tag. The binaries are covered through their entries in `SHA256SUMS`.
+   - The kit ships an installer script. It needs bash, `curl`, `sha256sum` and `gh`. It runs only at install or upgrade time, never from a hook. For the requested release tag (the kit version), it downloads the consumer's artifact and `SHA256SUMS`, then checks, in order, before it changes anything on disk:
+     1. `gh attestation verify` passes for `SHA256SUMS`, with the signer set to the release workflow of `<owner>/<repo>` and the source ref set to the requested tag. A valid list from another release fails here.
+     2. The artifact's SHA-256 matches its entry in the verified `SHA256SUMS`.
+     3. The binary's reported kit version equals the requested version.
+   - Only then are the hooks, binary and manifest (kit version, analyzer version, binary SHA-256) written to a staging directory and swapped into place together. Any failure before the swap leaves the previous install untouched. Without `gh`, the install stops with a message; the trust root is the signing workflow, not the download host.
+   - Version binding: the binary reports its kit version (set at build time). Each active call checks that the binary's SHA-256 matches the manifest and that `analyzer --version` matches the version constant in the hook files. A mismatch, a tampered binary or a half-finished upgrade is "incompatible" and denies.
+   - Upgrade runs the same checks and replaces the hooks, binary and manifest together, from one tag, so a partial upgrade is caught by the version check and denies.
+   - Nix and source builds are not supported at cutover, so neither is offered as an install path. A Nix package is a follow-up. It can be listed as supported only after it supplies the same verified, version-matched set (hooks, analyzer and manifest from one pinned source) and passes the tests below.
+   - Test before the default changes (step 7): on all four supported targets, in CI, a fresh install, an upgrade from the previous tag, a wrong-version binary, a tampered binary, and a valid `SHA256SUMS` with its binary from another release (wrong ref) each behave as specified.
+7. **Default the coordinator to the analyzer.** Only after step 6's tests pass on all four targets and the evidence gates hold. Then an active coordinator role with a missing, unverified or incompatible analyzer denies, with an install message. Passive sessions are unaffected. Update the README requirements section and the `AGENTS.md` rule (wording below).
+   - Unsupported targets (anything outside the four, for example Windows) set `PLAYBOOK_ANALYZER=bash` explicitly and keep the bash analyzer until step 9. This is a consumer-visible change at step 7, and it is listed in the release notes.
+8. **Worker guard on the same analyzer.** Port its policy with the same parity rule, corpus export and gates as steps 3–7, and select it with the same `PLAYBOOK_ANALYZER` setting. Its tokenizer calls stay in place until step 9.
+9. **Retire the bash analyzer.** Only after both the coordinator and worker ports pass the full suite in both modes for a clean release. One PR does all of this:
+   - Retire the two-mode release gate. The full `test-hooks.sh` runs in Go mode only, with every case kept.
+   - Delete the bash analyzer: the coordinator and worker screens, `parse_command`, `split_cmd`, and any helper left without a caller, in `coordinator-guard.sh`, `worker-guard.sh` and `guard-lib.sh`. The registry stays in bash and is not touched.
+   - Unsupported targets lose active roles at this step: their active calls deny with an install message. This is a breaking consumer change and goes in the release notes.
+10. **Registry.** A separate decision after step 9. It is not part of this ADR.
+11. **Host-native moves**, each as its own PR after the host behaviour is verified. Each one shrinks the analyzer's scope.
 
 **Parity rule.** During the port, every existing case in `hooks/tests/test-hooks.sh` keeps exactly the same expected outcome under both the bash entrypoint and the Go entrypoint. No case is deleted, skipped, or edited to match new behaviour. An intentional behaviour change is not part of the port. It goes in its own reviewed PR, with named regression cases and an explicit comparison baseline: the corpus exported at step 2 from the commit before the change. The backslash-newline case (`grep -\<newline>i x f`) is the first such change. During migration the Go analyzer keeps the existing denial; any relaxation is a separate PR (open question 2).
 
-**Release gate.** The full `test-hooks.sh` suite runs through both entrypoint modes (`PLAYBOOK_ANALYZER=bash` and `PLAYBOOK_ANALYZER=go`), with no case skipped. The bash-owned state paths (registry, broker and worktree checks, which stay in bash) are therefore verified in hybrid mode too. The corpus parity job (step 4) does not replace this gate.
+**Release gate.** The full `test-hooks.sh` suite runs through both entrypoint modes (`PLAYBOOK_ANALYZER=bash` and `PLAYBOOK_ANALYZER=go`), with no case skipped. The bash-owned state paths (registry, broker and worktree checks, which stay in bash) are therefore verified in hybrid mode too. The corpus parity job (step 4) does not replace this gate. The gate stays two-mode until step 9 retires it.
 
 **Not yet covered.** A grammar-based differential test (random command lines, old against new) would find cases the corpus misses. Add it at step 4.
 
 ## Proposed AGENTS.md wording
 
-This ADR proposes a change to the dependency rule. It is not applied in this PR, and the current rule stands until step 7.
+This ADR proposes a change to the dependency rule. It is not applied in this PR, and the current rule stands until step 7. The sentence about the worker guard takes effect at step 8.
 
 Current:
 
@@ -149,16 +157,16 @@ Current:
 
 Proposed:
 
-> Guards need bash 4 or newer, `jq`, `git` and GNU coreutils. The command analysis for the coordinator and worker guards runs as one Go binary built from the `guard/` module in this repository. Consumers install it at the version matching their hooks, through the kit's installer, which verifies the release checksum and build provenance. An active guard that needs the binary denies when the binary is missing, unverified or of another version. Passive sessions are unchanged. Do not add any other runtime or dependency to a guard without a new ADR that amends this rule.
+> Guards need bash 4 or newer, `jq`, `git` and GNU coreutils. The command analysis for the coordinator and worker guards runs as one Go binary built from the `guard/` module in this repository. Consumers install it at the version matching their hooks, through the kit's installer, which verifies the signed checksum list, the release tag, the binary checksum and the binary's version. An active guard that needs the binary denies when the binary is missing, unverified or of another version. Passive sessions are unchanged. Do not add any other runtime or dependency to a guard without a new ADR that amends this rule.
 
 ## Risks
 
-1. **Distribution and trust.** Consumers need a verified binary for their platform. Without a verified install, an active role is denied: safe, but it blocks the agent. Mitigations: the checksum and attestation check in the installer, the version binding (a wrong or tampered binary denies), a Nix package, a clear install message, and no run-time downloads. Unsupported targets stay on bash until step 8, then build from source or lose active roles.
+1. **Distribution and trust.** Consumers need a verified binary for their platform. Without a verified install, an active role is denied: safe, but it blocks the agent. Mitigations: the signer, tag, checksum and version checks in the installer, the version binding (a wrong or tampered binary denies), a clear install message, and no run-time downloads. Unsupported targets keep the bash analyzer until step 9, then lose active roles.
 2. **Parser drift.** A new `mvdan.cc/sh` version can change how a line is parsed, and the Go toolchain moves quickly (the newest parser release already needs Go 1.26). The reported parity results depend on the pinned version. Mitigations: pin the version, keep the corpus in CI, and update the pin in its own PR with the parity job and the release gate.
-3. **Two implementations during migration.** A policy rule can be ported wrongly. The prototype's first run had 15 such mistakes. Mitigations: the parity job on every PR, the release gate in both modes, and the bash analyzer's coordinator screens deleted only at step 8, after a clean release.
+3. **Two implementations during migration.** A policy rule can be ported wrongly. The prototype's first run had 15 such mistakes. Mitigations: the parity job on every PR, the release gate in both modes, and the bash analyzer deleted only at step 9, after both ports pass the full suite in both modes.
 4. **Unmeasured performance.** The latency gain is a reported prototype figure, not a production result. If the end-to-end benchmark (Evidence gates) shows a smaller gain, the decision rests on correctness and maintainability, and this ADR is amended before step 7.
 
 ## Open questions for the owner
 
-1. Which consumer platforms and install methods must work before Go becomes the default (step 7)? The current proposal is linux and darwin on amd64 and arm64, installed by the kit's installer with a `gh` attestation check, or through Nix. Do you need Windows, or an install path that does not require `gh`?
+1. Which platforms and install paths must work at cutover (step 7)? The proposal is linux and darwin on amd64 and arm64, installed only through the kit's installer, which requires `gh` for the attestation check. Nix and source builds are not supported at cutover. Is it acceptable that other platforms (for example Windows) lose active-role support once the bash analyzer is removed (step 9)? Until then they keep `PLAYBOOK_ANALYZER=bash`.
 2. Should the backslash-newline-in-option case (`grep -\<newline>i x f`) keep the existing denial during migration, with any relaxation reviewed separately? Recommendation: keep the denial.
