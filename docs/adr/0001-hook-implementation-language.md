@@ -60,12 +60,12 @@ Question: is bash still the right language for the hooks, and if not, what shoul
 
 Both were built in containers, because no toolchain is installed on the host, from scratch directories outside the repo.
 
-**Corpus.** A scratch copy of `test-hooks.sh` at `a586cff`, with a wrapper that records every `expect_allow` and `expect_deny`, gives the same `1129 passed, 0 failed` as the original.
-- 244 records are in scope: the fixture coordinator with the fixture registry and no other state. Thirty of them also set a directory fixture. The decisions do not depend on the directory.
-- 8 are skipped because they need the registry, the publish broker, `git worktree add` or sudo. A skipped case is not verified.
-- Both prototypes: **236 pass, 0 fail, 8 skipped**. The corpus needed no rule changes.
+**Corpus.** A scratch copy of `test-hooks.sh` at `a586cff`, with a wrapper that records every `expect_allow` and `expect_deny`, gives the same `1129 passed, 0 failed` as the original. The corpus is a parity baseline: it measures agreement with the bash guard at `a586cff`. It is not an independent oracle for shell correctness, because the bash guard's own behaviour is what it records.
+- 244 records are selected: the fixture coordinator with the fixture registry and no other state. Thirty of them also set a directory fixture. The decisions do not depend on the directory.
+- 8 are selected but not executed, because they need the registry, the publish broker, `git worktree add` or sudo. A skipped case is not verified.
+- Both prototypes: 244 selected, **236 executed** (236 pass, 0 fail), 8 skipped. The corpus needed no rule changes.
 
-**Extra probes.** 184 command lines written for this review: the owner's edge list and more, covering continuations, `$'…'`, `$"…"`, `$[…]`, redirects, separators, compound commands, and the options of git, gh, sort, uniq, diff, sed, date and rg. The bash guard is the oracle.
+**Extra probes.** 184 command lines written for this review: the owner's edge list and more, covering continuations, `$'…'`, `$"…"`, `$[…]`, redirects, separators, compound commands, and the options of git, gh, sort, uniq, diff, sed, date and rg. The bash guard is the parity reference, not an independent oracle.
 - First run: Go disagreed on 2 lines and Rust on 3. Both analyzers denied `echo $[1+2]` and `ls &>/dev/null`, which bash allows. Rust also denied `echo \` (a trailing backslash), which bash allows.
 - Fixed in both: `$[expr]` is an expansion (flagged like `$name`, not denied), and `&>/dev/null` and `&>>/dev/null` are allowed. Bash reads them as `&` followed by `>/dev/null`.
 - After the fixes: Go 0 disagreements; Rust 1. `brush-parser` rejects a trailing backslash in the tokenizer, so Rust fails closed on that line. Not fixed.
@@ -85,16 +85,17 @@ Both were built in containers, because no toolchain is installed on the host, fr
 
 | Measure | Go (`mvdan.cc/sh/v3` v3.12.0) | Rust (`brush-parser` 0.5.0, musl) |
 |---|---|---|
-| Corpus, in scope (244): pass / fail / skip | 236 / 0 / 8 | 236 / 0 / 8 |
+| Corpus: 244 selected; executed 236 (pass / fail), skipped 8 | 236 / 0 / 8 | 236 / 0 / 8 |
 | Extra probes (184): disagreements with bash, first run to after fixes | 2 to 0 | 3 to 1 |
 | Known wrong cases after fixes | none | `echo \` (fails closed) |
 | Analyzer size (non-blank source lines) | 666 | 643 |
 | Static binary, linux amd64, stripped | 2,273,464 bytes, static | 812,184 bytes, static-pie, no shared libraries |
 | Clean build in a container | 11 s (`go build` with empty caches, including the module download) | 75 s (`cargo build --release --locked` with an empty cargo home, `rust:1-alpine`) |
-| Dependencies | 1 module in the binary, none transitive | 2 direct crates, 53 in the build graph |
+| Direct dependencies | 1 module (`mvdan.cc/sh/v3`) | 2 crates (`brush-parser`, `serde_json`) |
+| Total build-graph dependencies | 1 module, no transitive modules | 53 crates |
 | Analyzer latency, median of 6 rounds of 200 calls (range) | 7.1 ms per call (4.1 to 8.1) | 2.2 ms per call (0.9 to 2.7) |
 
-Bash rows for reference, same payload (`git log --oneline -20 | head -5` on the allow path), same six rounds: the active coordinator guard takes 103 ms per call (44 to 146), the passthrough path 26 ms (12 to 50), and a bare `bash -c 'exit 0'` 8 ms (4 to 13). The rows are not like-for-like. The bash rows time the whole hook; the analyzer rows time only the analyzer process, without the shim, registry or version check. Under this load the analyzer rows sit close to the process-start floor, so the Go and Rust gap does not decide the language.
+Bash rows for reference, same payload (`git log --oneline -20 | head -5` on the allow path), same six rounds: the active coordinator guard takes 103 ms per call (44 to 146), the passthrough path 26 ms (12 to 50), and a bare `bash -c 'exit 0'` 8 ms (4 to 13). The rows are not like-for-like. The bash rows time the whole hook; the analyzer rows time only the analyzer process, without the shim, registry or version check. Under this load the analyzer rows sit close to the process-start floor, so the Go and Rust gap does not decide the language. Rust's binary is smaller (812 KB against 2.27 MB) and its analyzer-only latency is lower in this run. Both are real prototype advantages. Neither is an end-to-end advantage: the latency rows omit the shim, registry and version check, and the gate in Evidence gates decides any speed claim.
 
 **Evidence gates for cutover.** Step 7 (the default switch) requires both of these:
 1. The committed parity job (step 4) and the release gate pass in both modes, with no skipped case.
@@ -112,7 +113,7 @@ Go is chosen over Rust on the evidence, in this order:
 1. Parser model. Both passed the corpus. Go needed one raw-text check; Rust needed that check plus one for `$[expr]`, and still fails closed on a trailing backslash that bash accepts.
 2. Maintainability and contributor path. One module, an 11 s cold build, no proc-macro crates. Rust builds 53 crates in 75 s.
 3. Distribution and Nix. Both give a static binary. Go cross-compiles the four targets from one runner with `CGO_ENABLED=0`. Rust needs a musl toolchain for Linux and a macOS build machine or cross toolchain for darwin. Neither was packaged for Nix in this spike, so Nix cost is not measured for either.
-4. Latency. Both are within the process-start floor here, so latency does not decide it.
+4. Latency. Rust's analyzer is faster in isolation, but both sit within the process-start floor here and neither is an end-to-end gain, so latency does not decide it.
 
 The registry stays in bash because it is a separate parity problem (state, leases, a mkdir lock and jq), and porting it with the parser would mix two parity problems in one review.
 
@@ -142,12 +143,13 @@ Each PR keeps `bash hooks/tests/test-hooks.sh` at `0 failed`, `shellcheck`, `lin
    - **Installer path.** The kit ships an installer script. It needs bash, `curl`, `sha256sum` and `gh`. It runs only at install or upgrade time, never from a hook. For the requested release tag, it downloads the artifact and `SHA256SUMS`, then checks, in order, before it changes anything on disk: (1) `gh attestation verify` passes for `SHA256SUMS`, with the signer set to the release workflow of `<owner>/<repo>` and the source ref set to the tag; (2) the artifact's SHA-256 matches its entry in the verified list; (3) the binary's reported kit version equals the requested version. Only then are the hooks, binary and manifest (kit version, analyzer version, binary SHA-256) written to a staging directory and swapped into place together. Any earlier failure leaves the previous install untouched.
    - **Nix path (supported at cutover).** The flake has `packages.<system>.default` for the four systems above. It is the only build-from-source path that is supported, because it meets the same contract:
      1. One source. The flake input is pinned by `flake.lock` (rev and narHash) to a release tag's commit. `buildGoModule` builds the analyzer with a pinned `vendorHash` and the release flags. One derivation installs the hooks, the analyzer and `share/<kit>/manifest.json` (kit version, analyzer version, analyzer SHA-256). Nothing is fetched at run time.
-     2. Trust root. The locked rev must be a commit of a signed release tag of `<owner>/<repo>`; the release workflow checks the tag signature. The hooks do not re-check it. The Nix path does not use `gh attestation`, because the Nix output is not the release artifact.
-     3. Version binding. The hooks check the manifest on every active call, exactly as on the installer path: the analyzer's `--version` must equal the kit version in the hooks, and its SHA-256 must equal the manifest. A missing manifest or a mismatch denies.
+     2. Digest source. The derivation hashes the installed analyzer bytes after strip and fixups, writes that digest into the manifest in the same output, and the hooks in that output check against it. The digest is per built output and system; it is not copied from `SHA256SUMS`. This is an integrity and version check, not byte identity with the release binaries and not independent provenance: an output rebuilt with a replaced analyzer and a regenerated manifest passes.
+     3. Trust root: the consumer verifies the tag. The maintainer's signing key fingerprint is published in the `<owner>/<repo>` README and pinned in the consumer's config. At install and at each upgrade, before the lock is written, the consumer resolves the target tag to its commit, verifies that tag's signature against the pinned key (an unsigned tag or another signer is refused), and writes `flake.lock` with rev equal to that verified commit. A lock rev that differs from the verified commit refuses the upgrade. The hooks do not re-check the signature. The Nix path does not use `gh attestation`, because the Nix output is not the release artifact.
+     4. Version binding. The hooks check the manifest on every active call, exactly as on the installer path: the analyzer's `--version` must equal the kit version in the hooks, and its SHA-256 must equal the manifest. A missing manifest or a mismatch denies.
    - **Version binding, every path.** The binary reports its kit version (set at build time). Each active call checks that the binary's SHA-256 matches the manifest and that `analyzer --version` matches the version constant in the hook files. A mismatch, a tampered binary or a half-finished upgrade is "incompatible" and denies.
    - **Upgrade** runs the same checks and replaces the hooks, binary and manifest together, from one tag. For Nix, the upgrade moves the flake lock to the new tag.
    - **Source builds** (`go build` from a checkout) are not an install path.
-   - **Tests before the default changes (step 7).** On all four targets, in CI, through both paths (installer and Nix): a fresh install, an upgrade from the previous tag, a wrong-version binary, a tampered binary (for Nix, a copied output with a replaced analyzer), and a mixed set (hooks from one tag, analyzer from another) each behave as specified. For the installer, a valid `SHA256SUMS` whose binary is from another release (wrong ref) is also tested. The Nix checks are `nix build .#default` and `nix flake check` on each system. Each of these cases must deny or pass as specified; none may be skipped.
+   - **Tests before the default changes (step 7).** On all four targets, in CI, through both paths (installer and Nix): a fresh install, an upgrade from the previous tag, a wrong-version binary, a tampered binary (for Nix, a copied output with a replaced analyzer), and a mixed set (hooks from one tag, analyzer from another) each behave as specified. For the installer, a valid `SHA256SUMS` whose binary is from another release (wrong ref) is also tested. For Nix, also an unsigned tag, a tag from another signer, and a lock rev that is not the verified commit must each be refused. The Nix checks are `nix build .#default` and `nix flake check` on each system. Each of these cases must deny or pass as specified; none may be skipped.
 7. **Default the coordinator to the analyzer.** Only after step 6's tests pass on all four targets and the evidence gates hold. Then an active coordinator role with a missing, unverified or incompatible analyzer denies, with an install message. Passive sessions are unaffected. Update the README requirements section and the `AGENTS.md` rule (wording below).
    - Unsupported targets (anything outside the four, for example Windows) set `PLAYBOOK_ANALYZER=bash` explicitly and keep the bash analyzer until step 9. This is a consumer-visible change at step 7, and it is listed in the release notes.
 8. **Worker guard on the same analyzer.** Port its policy with the same parity rule, corpus export and gates as steps 3 to 7, and select it with the same `PLAYBOOK_ANALYZER` setting. Its tokenizer calls stay in place until step 9.
@@ -174,7 +176,7 @@ Current:
 
 Proposed:
 
-> Guards need bash 4 or newer, `jq`, `git` and GNU coreutils. The command analysis for the coordinator and worker guards runs as one Go binary built from the `guard/` module in this repository. Consumers install it at the version matching their hooks, either through the kit's installer, which verifies the signed checksum list, the release tag, the binary checksum and the binary's version, or through the kit's Nix flake output, pinned to a release tag. An active guard that needs the binary denies when the binary is missing, unverified or of another version. Passive sessions are unchanged. Do not add any other runtime or dependency to a guard without a new ADR that amends this rule.
+> Guards need bash 4 or newer, `jq`, `git` and GNU coreutils. The command analysis for the coordinator and worker guards runs as one Go binary built from the `guard/` module in this repository. Consumers install it at the version matching their hooks, either through the kit's installer, which verifies the signed checksum list, the release tag, the binary checksum and the binary's version, or through the kit's Nix flake output, pinned to a release tag whose signature the consumer verifies against the maintainer's published key. An active guard that needs the binary denies when the binary is missing, unverified or of another version. Passive sessions are unchanged. Do not add any other runtime or dependency to a guard without a new ADR that amends this rule.
 
 ## Risks
 
@@ -185,6 +187,6 @@ Proposed:
 
 ## Open questions for the owner
 
-1. Which platforms must work at cutover? The proposal is linux and darwin on amd64 and arm64, through the installer or the Nix flake output. Is it acceptable that other platforms (for example Windows) lose active-role support at step 9? Until then they keep `PLAYBOOK_ANALYZER=bash`.
-2. Is a Nix output trusted through a signed release tag and `flake.lock` (the proposal), or must Nix outputs be byte-identical to the release binaries? Byte-identity has not been tested, and without it the two install paths have separate trust roots.
-3. Is a Go toolchain in CI, and a pinned `mvdan.cc/sh/v3` (v3.12.0 now; the newest release needs Go 1.26), acceptable? If not, Rust with `brush-parser` (MSRV 1.88) is the fallback, with the raw-text checks described above.
+1. Is a verified signed-source pin sufficient for Nix, or must Nix builds reproduce the release binaries byte for byte? Byte-identity is a separate requirement. It has not been tested, and without it the two install paths have separate trust roots.
+2. Are linux and darwin on amd64 and arm64 the complete cutover matrix? If so, active roles on other targets (for example Windows) are retired at step 9. Until then they keep `PLAYBOOK_ANALYZER=bash`.
+3. Accept a Go toolchain in the project (keep it if it is already there), and a pinned `mvdan.cc/sh/v3` (v3.12.0 now; the newest release needs Go 1.26)? If not, Rust with `brush-parser` (MSRV 1.88) is the fallback, with the raw-text checks described above.
