@@ -43,10 +43,14 @@ Any other value stops the publish. If only the base moved, route `NEEDS_REBASE`.
 Confirm the state first: `gh pr view <pr> -R <owner>/<repo> --json state,mergeCommit` must show `MERGED`. Re-poll for forge lag up to three times, three seconds apart. Let `M` be `mergeCommit.oid`, `P` the pre-merge tip, `H` the `expected_head_oid`:
 
 ```bash
-git -C "<worktree>" fetch origin "<default>"
+git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>   # explicit refspec: a bare fetch can leave origin/<default> stale
+git -C "<worktree>" rev-parse --verify origin/<default>   # first printed OID: type it in literally as <oid>
+git -C "<worktree>" rev-parse --verify FETCH_HEAD   # second printed OID: must equal <oid>; stop the audit otherwise
 gh pr view <pr> -R <owner>/<repo> --json mergeCommit,baseRefName --jq '[.mergeCommit.oid, .baseRefName] | @tsv'   # first field must equal M, second must equal <default>
-git -C "<worktree>" merge-base --is-ancestor "$M" "origin/<default>"
+git -C "<worktree>" merge-base --is-ancestor <M> <oid>   # M and <oid> typed in literally
 ```
+
+The audit reads no policy. It checks ancestry against the literal `<oid>` from the first `rev-parse`, and it never re-resolves FETCH_HEAD or `origin/<default>` after that comparison.
 
 `P` must equal `<expected_base_oid>`. If it does not, the merge landed on a moved base: an incident (below).
 
