@@ -33,6 +33,11 @@
 #     `gh issue comment` only on the shift issue of its pins, on the pinned host and repo named
 #     as -R <host>/<owner>/<repo>, with --body (see issue_comment_allowed; a Notice or Decision
 #     line goes there, a record goes through `record`),
+#   - land its own APPROVE, in one form only: `gh pr merge <n> -R <pinned host>/<owner>/<repo>
+#     --<rebase|squash|merge> --match-head-commit <head>` (merge_allowed). It passes only while the
+#     registry holds an APPROVE verdict record for PR <n> at exactly <head>, which `record verdict-comment`
+#     writes once the verdict is posted. No auto-merge, admin bypass, delete-branch, other host or repo,
+#     and no missing or different head,
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
 #     `sudo [-n] -u publisher <broker>`),
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
@@ -75,7 +80,7 @@
 # ends its turn and the next wakeup reads the result.
 #
 # Everything else is denied: file edits, cargo/pnpm/npm builds, git push/commit/
-# checkout/rebase/merge, gh pr merge, `gh pr checks --watch`, forge MCP tools
+# checkout/rebase/merge, `gh pr merge` outside the one landing form above, `gh pr checks --watch`, forge MCP tools
 # that merge or write code (for example `*pull_request_merge`), removing its
 # own registry entry, removing a retired entry, redirections to files, substitutions.
 #
@@ -439,6 +444,84 @@ issue_comment_allowed() {
   return 0
 }
 
+# merge_allowed: W is `gh pr merge`. This is the one landing path a coordinator has (orchestrate
+# section 4): it lands its own APPROVE on the exact head that was reviewed. Only this form passes:
+#   gh pr merge <n> -R <pinned host>/<pinned owner>/<repo> --<rebase|squash|merge> --match-head-commit <head>
+# with the PR number as the only operand, while the entry is active and pinned to that host and repo,
+# and only when the registry holds an APPROVE verdict record for PR <n> at exactly <head> (verdicts,
+# written by `record verdict-comment`). A head that is missing, short or different from the record is
+# refused, and so is every other flag: --auto, --admin, --delete-branch, --body and the rest. Sets
+# REASON and returns 1 on refusal.
+merge_allowed() {
+  local i=3 n=${#W[@]} w num="" repos=0 repo="" methods=0 sha="" pin_host pin_repo
+  if [ "$STATE" != active ]; then
+    REASON="gh pr merge needs an active coordinator; this one is $STATE"
+    return 1
+  fi
+  while ((i < n)); do
+    w=${W[i]}
+    case $w in
+      -R | --repo)
+        repo=${W[i + 1]:-}
+        repos=$((repos + 1))
+        i=$((i + 2))
+        continue
+        ;;
+      --repo=*)
+        repo=${w#--repo=}
+        repos=$((repos + 1))
+        ;;
+      --squash | --merge | --rebase) methods=$((methods + 1)) ;;
+      --match-head-commit)
+        sha=${W[i + 1]:-}
+        i=$((i + 2))
+        continue
+        ;;
+      --match-head-commit=*) sha=${w#--match-head-commit=} ;;
+      -*)
+        REASON="gh pr merge option $w is not allowed; a coordinator lands with -R <pinned host>/<owner>/<repo>, one of --squash, --merge or --rebase, and --match-head-commit <head>"
+        return 1
+        ;;
+      *)
+        if [ -n "$num" ]; then
+          REASON="gh pr merge takes one PR number"
+          return 1
+        fi
+        num=$w
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  pin_host=$(jq -r '.record_host // ""' <<<"$entry")
+  pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
+  if [ -z "$pin_host" ] || [ -z "$pin_repo" ]; then
+    REASON="this shift has no pinned host and repo, so it lands nothing; the operator pins it with playbook-registry.sh coordinator pin"
+    return 1
+  fi
+  if [ "$repos" -ne 1 ] || [ "$repo" != "$pin_host/$pin_repo" ]; then
+    REASON="a coordinator lands only on $pin_host/$pin_repo: name it with -R $pin_host/$pin_repo, with the host"
+    return 1
+  fi
+  if ! [[ $num =~ ^[1-9][0-9]*$ ]]; then
+    REASON="gh pr merge needs one PR number as its operand, not '${num:-nothing}'"
+    return 1
+  fi
+  if [ "$methods" -ne 1 ]; then
+    REASON="gh pr merge takes exactly one of --squash, --merge or --rebase"
+    return 1
+  fi
+  if ! [[ $sha =~ ^[0-9a-f]{40}$ ]]; then
+    REASON="gh pr merge needs --match-head-commit with the 40-character head SHA that was reviewed"
+    return 1
+  fi
+  if ! jq -e --arg k "$pin_host/$pin_repo#$num" --arg h "$sha" \
+    '.verdicts[$k] | (.verdict == "APPROVE") and (.head == $h)' <<<"$entry" >/dev/null 2>&1; then
+    REASON="no APPROVE verdict record for PR #$num at head $sha; post the verdict with playbook-registry.sh record verdict-comment first, and land only its head"
+    return 1
+  fi
+  return 0
+}
+
 # gh_allowed: W is a gh command. Sets REASON and returns 1 when it is not allowed.
 gh_allowed() {
   local i=1 n=${#W[@]} w group="" verb="" method=""
@@ -486,6 +569,10 @@ gh_allowed() {
         return 1
       fi
       issue_comment_allowed
+      return
+      ;;
+    "pr merge")
+      merge_allowed
       return
       ;;
     "issue create")

@@ -1698,8 +1698,30 @@ record_write() {
     record_state_recheck "$tid" "$st"
     printf '%s\n' "$(record_public_verdict "$BODY")" | timeout "$REC_POST_TIMEOUT" gh pr comment "$REC_NUM" --repo "$REC_HOST/$REC_REPO" --body-file - \
       || record_die "gh could not post the verdict to #$REC_NUM, or it timed out; it may have posted, so read the PR before you retry"
+    record_verdict_note "$tid" "$REC_HOST/$REC_REPO#$REC_NUM" "$BODY"
   fi
   lock_release
+}
+
+# record_verdict_note <thread-id> <pr-key> <body>: after a verdict is posted, keep its verdict and the
+# head of its Tuple on the coordinator's entry, as verdicts[<pr-key>]. The coordinators lock is held by
+# the caller. The newest verdict for a PR replaces the older one. coordinator-guard reads this record
+# before it lets the coordinator land the PR (`gh pr merge ... --match-head-commit`), and it lets a
+# landing through only for an APPROVE at the head it names. Nothing else reads it.
+record_verdict_note() {
+  local verdict head
+  verdict=$(printf '%s\n' "$3" | sed -n '1s/^Verdict: //p')
+  head=$(printf '%s\n' "$3" | sed -nE '2s/^Tuple: #?[0-9]+ [0-9a-f]{40}\.\.([0-9a-f]{40})$/\1/p')
+  if [ -z "$verdict" ] || [ -z "$head" ]; then
+    lock_release
+    die "the verdict is posted, but its verdict and head could not be read back, so it is not recorded for a landing; post it again"
+  fi
+  write_registry "$coordinators" '.[$t].verdicts = ((.[$t].verdicts // {}) + {($k): {verdict: $v, head: $h}})' \
+    --arg t "$1" --arg k "$2" --arg v "$verdict" --arg h "$head" \
+    || {
+      lock_release
+      die "the verdict is posted, but its record could not be written to $coordinators; a landing is refused until it is recorded"
+    }
 }
 
 # coordinator_pin <thread-id> <slice> <host>/<owner>/<repo>#<shift-issue>: the operator's command.

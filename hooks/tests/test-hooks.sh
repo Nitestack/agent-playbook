@@ -6140,6 +6140,85 @@ check "wait docs: the README says the guard denies t3_thread_wait to a coordinat
 check "wait docs: the README no longer documents t3_thread_wait as the wait tool" \
   lacks 'finishes \| `t3_thread_wait`' "$readme"
 
+# ── Coordinator landing: gh pr merge with an exact head and an APPROVE record (#37) ──
+# The one landing form a coordinator has. Allowed only when the entry is active and pinned to the
+# host and repo named with -R, the PR number is the only operand, exactly one of --squash, --merge or
+# --rebase is given, the head is a 40-character SHA, and the registry holds an APPROVE verdict for that
+# PR at exactly that head (verdicts[<host>/<owner>/<repo>#<n>]). Every other merge is refused.
+land_json=$tmp/land.json
+cat >"$land_json" <<JSON
+{
+  "land-1": { "state": "active", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 3, "slice": "M1",
+    "verdicts": {
+      "github.com/o/r#5": { "verdict": "APPROVE", "head": "$oid_b" },
+      "github.com/o/r#6": { "verdict": "REQUEST_CHANGES", "head": "$oid_b" },
+      "github.com/o/r#7": { "verdict": "APPROVE", "head": "$oid_a" } } },
+  "land-drain": { "state": "draining", "handoff_marker": "H-1", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 3, "slice": "M1",
+    "verdicts": { "github.com/o/r#5": { "verdict": "APPROVE", "head": "$oid_b" } } },
+  "land-legacy": { "state": "active", "record_repo": "o/r", "shift_issue": 3, "slice": "M1",
+    "verdicts": { "o/r#5": { "verdict": "APPROVE", "head": "$oid_b" } } },
+  "land-ghe": { "state": "active", "record_host": "ghe.example.com", "record_repo": "o/r", "shift_issue": 3, "slice": "M1",
+    "verdicts": { "ghe.example.com/o/r#5": { "verdict": "APPROVE", "head": "$oid_b" } } }
+}
+JSON
+LAND_ENV=(PLAYBOOK_COORDINATOR_REGISTRY="$land_json" T3CODE_THREAD_ID=land-1)
+
+expect_allow "land: the APPROVE at the exact head lands with --squash" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_allow "land: --rebase is one of the three methods" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --rebase --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_allow "land: the --repo and --match-head-commit=<sha> forms are accepted" "$COORD" \
+  "$(bash_call "gh pr merge 5 --repo github.com/o/r --merge --match-head-commit=$oid_b")" "${LAND_ENV[@]}"
+expect_allow "land: an enterprise coordinator lands on its pinned host" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R ghe.example.com/o/r --squash --match-head-commit $oid_b")" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$land_json" T3CODE_THREAD_ID=land-ghe
+
+expect_deny "land: a merge with no head SHA is refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash")" "${LAND_ENV[@]}"
+expect_deny "land: a short head SHA is refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --match-head-commit abc123")" "${LAND_ENV[@]}"
+expect_deny "land: --auto is refused even with the head" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --auto --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: --admin is refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --admin --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: --delete-branch is refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --delete-branch --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: a merge on another host than the pin is refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R ghe.example.com/o/r --squash --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: a hostless -R names no host and is refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R o/r --squash --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: a merge with no -R is refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 --squash --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: a PR with no verdict record is refused" "$COORD" \
+  "$(bash_call "gh pr merge 8 -R github.com/o/r --squash --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: an APPROVE for another head is refused" "$COORD" \
+  "$(bash_call "gh pr merge 7 -R github.com/o/r --squash --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: a REQUEST_CHANGES at the same head is refused" "$COORD" \
+  "$(bash_call "gh pr merge 6 -R github.com/o/r --squash --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: two merge methods are refused" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --merge --match-head-commit $oid_b")" "${LAND_ENV[@]}"
+expect_deny "land: a draining coordinator lands nothing" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --match-head-commit $oid_b")" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$land_json" T3CODE_THREAD_ID=land-drain
+expect_deny "land: a legacy pin with no recorded host lands nothing" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R o/r --squash --match-head-commit $oid_b")" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$land_json" T3CODE_THREAD_ID=land-legacy
+expect_deny "land: the forge merge tool stays refused" "$COORD" \
+  "$(tool_call mcp__github__pull_request_merge "{\"pullNumber\":5,\"expectedHeadSha\":\"$oid_b\"}")" "${LAND_ENV[@]}"
+
+# End to end: the registry posts the verdict (fake gh, as in the record section) and records it on the
+# entry, then the guard lets the landing through for that head only.
+cp "$recseed" "$recreg"
+REC_REVIEWS=$recrev rec_expect allow "land e2e: the APPROVE for o/r#5 is posted and recorded" "$verdict_text" rec-pinned record verdict-comment o/r#5
+check "land e2e: the registry keeps the verdict and its head on the entry" \
+  jq -e --arg h "$oid_b" '.["rec-pinned"].verdicts["github.com/o/r#5"] == {verdict: "APPROVE", head: $h}' "$recreg"
+expect_allow "land e2e: the guard lands the recorded head" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --match-head-commit $oid_b")" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$recreg" T3CODE_THREAD_ID=rec-pinned
+expect_deny "land e2e: the guard refuses another head of the same PR" "$COORD" \
+  "$(bash_call "gh pr merge 5 -R github.com/o/r --squash --match-head-commit $oid_a")" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$recreg" T3CODE_THREAD_ID=rec-pinned
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
