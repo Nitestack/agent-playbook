@@ -24,7 +24,7 @@ Read `references/AGENTS.template.md`, `references/CLAUDE.template.md`, `referenc
 
 Trigger: two or more agents work in parallel, UI changes need browser checks, or a defect escaped review.
 
-Read `references/REVIEW.template.md`, `references/orchestration.template.md` and `references/stack-packs.md`. The heartbeat prompt in `references/heartbeat.template.md` is read by the `orchestrate` skill when it schedules a heartbeat. Do not copy it into the repo.
+Read `references/REVIEW.template.md`, `references/orchestration.template.md`, `references/review-policy.template.md` and `references/stack-packs.md`. The heartbeat prompt in `references/heartbeat.template.md` is read by the `orchestrate` skill when it schedules a heartbeat. Do not copy it into the repo.
 
 1. **`REVIEW.md`:** from `REVIEW.template.md`. Reviewers are fresh and read-only. A second provider is optional.
 2. **`docs/orchestration.md`:** from `orchestration.template.md`, Tier 1 sections only. Keep it short.
@@ -34,6 +34,7 @@ Read `references/REVIEW.template.md`, `references/orchestration.template.md` and
    - **New repo, no `.gitignore`:** create one containing the line `.spikes/`.
    - **Existing repo:** append `.spikes/` in its own commit. Then check it from the repo root and from a linked worktree: `git check-ignore -q .spikes/probe` must succeed in both. Do not use `.git/info/exclude` instead. It is local to the clone, never committed, and does not travel with the repo. The committed `.gitignore` entry is required.
    - **Tier 2 repo:** the `.gitignore` change is a policy path and needs the owner's signed approval on the exact head.
+6. **Reviewer policy:** `docs/review-policy.md`, from `review-policy.template.md`. Fill the provider, model and effort for each review role. It is a policy path: changing it needs the owner's signed approval on the exact head.
 
 ## Tier 2: multi-host publishing (only when several hosts publish)
 

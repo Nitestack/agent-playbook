@@ -16,9 +16,19 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 - Skip style and formatting.
 - Respect the PR's Assumptions unless they break an acceptance criterion, a security boundary or an invariant.
 
+## Reviewer policy and snapshot
+
+- The reviewer's provider, model and effort come from `docs/review-policy.md`. The coordinator never picks a reviewer, and it never substitutes one without the owner's recorded approval. An unavailable reviewer keeps the gate closed.
+- The brief says `use blind-review`. The snapshot root is named in the brief. A missing snapshot is `BLOCKED`, not a review of the checkout.
+
 ## Output
 
 - **Reviewed tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
+- **Reviewer:** `<provider> / <model> / <effort>`
+- **Read scope:** `snapshot <root>; .git reads: none`
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
-- **Verified scope:** the files read and the commands run, with exit codes.
+- **Verified scope:** the files read and the commands run, with exit codes, and the adversarial probes run for the touched areas.
+- **Evidence labels:** `observed` (command, exit code, freshness checked), `inferred`, or `unmeasured`. `observed` without a freshness check is a finding.
 - **Findings (defects only, numbered):** `[SEVERITY] file:line: defect, impact, minimal fix`.
+
+A verdict without both the `Reviewer:` and `Read scope:` lines is invalid.
