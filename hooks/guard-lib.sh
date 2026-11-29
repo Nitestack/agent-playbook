@@ -460,19 +460,23 @@ protected_branch() {
 # redirection except `2>&1`-style duplication and `>/dev/null`.
 #
 # Result: CMDS holds one element per simple command: its words joined by US, then RS, then one
-# flag character per word ("1" when the word has an unquoted expansion character, see below,
-# else "0"). split_cmd <element> fills the array W with its words and WX with their flags.
-# Neither US nor RS may appear in the command text (refused), so the separators are exact.
+# flag digit per word (a bit set, see WX below). split_cmd <element> fills the array W with its
+# words and WX with their flags. Neither US nor RS may appear in the command text (refused), so
+# the separators are exact.
 #
-# WX matters for the screened text tools. A word is flagged when a character the shell would
-# expand is unquoted: glob characters * ? [, brace {, tilde ~, and a $ that starts an expansion
-# (see _dollar_expands; the double-quoted $ too). Backslash-escaped and quoted characters are
-# literal and not flagged. The shell passes such a word to the program as the words it expands
-# to, so the argv can differ from W: `uniq *.txt` can become two operands, `sort $X` can become
-# an option. Backticks and process substitution are refused by the parser itself.
+# WX matters for the screened text tools. A word's flag is a bit set:
+#   1: a character the shell would expand is unquoted: glob characters * ? [, brace {, tilde ~,
+#      and a $ that starts an expansion (see _dollar_expands; the double-quoted $ too).
+#      Backslash-escaped and quoted characters are literal and not flagged. The shell passes such
+#      a word to the program as the words it expands to, so the argv can differ from W:
+#      `uniq *.txt` can become two operands, `sort $X` can become an option.
+#   2: a line continuation (backslash-newline) inside the word. The shell removes it before it
+#      recognises an expansion, so `$\<newline>HOME` expands although the parser reads a literal $.
+#   4: a $"…" locale string. The shell translates it, so its text can differ from the text read.
+# Backticks and process substitution are refused by the parser itself.
 #
 # ANSI-C $'…' is decoded by the parser (see _ansi_escape), so its text is literal and the option
-# checks see the decoded argument. $"…" is read as a double-quoted string.
+# checks see the decoded argument.
 
 US=$'\x1f'
 RS=$'\x1e'
@@ -618,7 +622,11 @@ parse_command() {
               cur+=$nxt
               i=$((i + 1))
               ;;
-            $'\n') i=$((i + 1)) ;;
+            $'\n')
+              # The shell removes a line continuation inside double quotes too (see WX).
+              curx=$((curx | 2))
+              i=$((i + 1))
+              ;;
             *) cur+=$c ;;
           esac
           ;;
@@ -632,7 +640,7 @@ parse_command() {
             return 1
           fi
           cur+=$c
-          if _dollar_expands "${s:i+1:1}"; then curx=1; fi
+          if _dollar_expands "${s:i+1:1}"; then curx=$((curx | 1)); fi
           ;;
         *) cur+=$c ;;
       esac
@@ -652,6 +660,9 @@ parse_command() {
           if [ "$nxt" != $'\n' ]; then
             cur+=$nxt
             inword=1
+          elif ((inword)); then
+            # A continuation inside a word is removed by the shell before it reads an expansion.
+            curx=$((curx | 2))
           fi
           ;;
         '`')
@@ -672,15 +683,17 @@ parse_command() {
               i=$((i + 1))
               ;;
             '"')
-              # $"..." (locale string) reads as a double-quoted string.
+              # $"..." is a locale string: the shell translates it, so the word is flagged (see WX)
+              # and the screened tools refuse it. Otherwise it reads as a double-quoted string.
               q='"'
               inword=1
+              curx=$((curx | 4))
               i=$((i + 1))
               ;;
             *)
               cur+=$c
               inword=1
-              if _dollar_expands "$nxt"; then curx=1; fi
+              if _dollar_expands "$nxt"; then curx=$((curx | 1)); fi
               ;;
           esac
           ;;
@@ -688,7 +701,7 @@ parse_command() {
           # Glob, brace and tilde characters: the shell may expand them (see the header note).
           cur+=$c
           inword=1
-          curx=1
+          curx=$((curx | 1))
           ;;
         ' ' | $'\t' | $'\r') _flush_word ;;
         $'\n' | ';' | '|' | '&' | '(' | ')')
@@ -740,7 +753,7 @@ parse_command() {
 }
 
 # split_cmd <element of CMDS>: fill W with the words of one simple command, and WX with one flag
-# per word ("1" when the word has an unquoted expansion character; see parse_command).
+# digit per word (the bits listed in parse_command).
 split_cmd() {
   local t=$1 f="" k
   W=()

@@ -2407,11 +2407,14 @@ for c in "uniq '*.txt'" 'uniq "*.txt"' 'uniq \*.txt' "sort 'a{b,c}'" "date -d '~
 done
 # A $ that starts no expansion is literal, and so is an ANSI-C $'…' string: the shell passes its
 # decoded text as one quoted word, so the decoded argument is what the option checks see.
-for c in "sort \$'literal*'" "grep \$'it\\'s' file" "grep \$\"a*\" f" 'grep "$" input.txt' \
+for c in "sort \$'literal*'" "grep \$'it\\'s' file" 'grep "$" input.txt' \
   "grep 'a\$' f" 'grep "a$" f' 'grep a\$ f' "grep \$'\\x41' f" 'grep "$" -' 'grep "$ " f'; do
   GUARD_DIR=$glob expect_allow "coord: a literal \$ or ANSI-C string is allowed: $c" "$COORD" \
     "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
+# A line continuation that is not inside a word separates arguments, as the shell reads it.
+GUARD_DIR=$glob expect_allow "coord: a continuation between arguments is allowed" "$COORD" \
+  "$(bash_call "$(printf 'grep a \\\n f')")" "${COORD_ENV[@]}"
 # A decoded argument is screened as the words the shell passes, not as the source spelling.
 for c in "sort \$'-o' x" "sort \$'\\x2do' x" "sort \$'\\055o' x"; do
   GUARD_DIR=$glob expect_deny_with "coord: an ANSI-C string that decodes to a refused option is denied by the option rule: $c" \
@@ -2422,6 +2425,24 @@ for c in 'grep "$1" f' 'grep $1 f' 'grep "${X}" f' 'grep "$X" f' 'grep "a$X" f' 
   GUARD_DIR=$glob expect_deny "coord: a \$ that starts an expansion is refused: $c" "$COORD" \
     "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
+# A line continuation (backslash-newline) is removed by the shell before it reads an expansion, so
+# `$\<newline>HOME` expands while the parser reads a literal $. The word is refused, unquoted and
+# inside double quotes; the reason tells the agent to put the argument on one line.
+CONT_REASON="line continuation inside an argument; put the argument on one line"
+for c in $'grep $\\\nHOME f' $'grep "$\\\nHOME" f' $'grep $\\\n"HOME" f' $'sort $\\\n\'-o\' x' \
+  $'grep a\\\nb f' $'grep "a\\\nb" f'; do
+  label=${c//$'\n'/<nl>}
+  GUARD_DIR=$glob expect_deny_with "coord: a line continuation inside an argument is refused: $label" \
+    "$CONT_REASON" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+# A $"…" locale string is translated by the shell, so the text it runs can differ from the text the
+# guard read. It is refused with its own reason, and an option hidden in it is refused too.
+for c in 'grep $"a*" f' 'grep $"HOME" f' 'sort $"-o" x' 'grep a$"b" f' 'uniq $"-c" a.txt'; do
+  GUARD_DIR=$glob expect_deny_with "coord: a locale string \$\"…\" is refused: $c" "locale string" \
+    "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny_with "coord: a locale string names the plain-quotes fix in its reason" \
+  "use plain quotes" "$COORD" "$(bash_call 'grep $"a" f')" "${COORD_ENV[@]}"
 expect_deny_with "coord: an ANSI-C \\u escape is not modelled and is refused with a reason" \
   "unsupported ANSI-C escape" "$COORD" "$(bash_call "grep \$'\\u0041' f")" "${COORD_ENV[@]}"
 expect_deny_with "coord: an ANSI-C escape that decodes to NUL is refused with a reason" \

@@ -16,7 +16,8 @@
 #     uniq, diff and date with only the options listed in their screen functions (exact names,
 #     no abbreviations; sort -o, uniq with two operands and a date operand that sets the clock
 #     are refused). The screened tools (sed grep tr test [ sort uniq diff date) also refuse an
-#     argument with an unquoted glob, brace, ~ or $ expansion: quote it or list the files,
+#     argument with an unquoted glob, brace, ~ or $ expansion, a line continuation inside an
+#     argument, or a $"…" locale string: quote it or list the files,
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
@@ -350,12 +351,22 @@ gh_allowed() {
 # expansion_free runs first for every screened tool: an argument the shell would expand (a glob,
 # a brace list, ~ or $) is a different argv from the words the guard reads, so it is refused.
 #
-# expansion_free: no argument of W may carry an unquoted expansion character (WX, see
-# parse_command). W[0] is the command name and is not checked, so `[` may be the name of test.
+# expansion_free: no argument of W may carry an unquoted expansion character, a line continuation
+# inside the word, or a $"…" locale string (the bits of WX, see parse_command). W[0] is the command
+# name and is not checked, so `[` may be the name of test.
 expansion_free() {
-  local k
+  local k f
   for ((k = 1; k < ${#W[@]}; k++)); do
-    if [ "${WX[k]:-0}" = 1 ]; then
+    f=${WX[k]:-0}
+    if ((f & 2)); then
+      REASON="line continuation inside an argument; put the argument on one line"
+      return 1
+    fi
+    if ((f & 4)); then
+      REASON='locale string $"…" is not allowed; use plain quotes'
+      return 1
+    fi
+    if ((f & 1)); then
       REASON="${W[0]} argument ${W[k]} has an unquoted expansion; quote the argument or list files explicitly"
       return 1
     fi
