@@ -22,15 +22,20 @@ File permissions on the snapshot help, but they do not replace the canary. A pro
 5. Launch the reviewer with the brief as its first message.
 6. Record the tree hash again after the verdict. If it changed, discard the verdict.
 
+Manual runs that execute project commands (installers, scripts) are covered in "Scratch user config" below.
+
 ## Canary check (acceptance)
 
 Run it for each setup, before the first real review, and again when the CLI, its version or its launch options change. Use the same launch options as the real reviewer in the two deny runs.
 
-Trust belongs to the **launch directory**, the directory the CLI starts in. It does not belong to the place the canary writes. Each deny run therefore has three separate locations. None of them may be the same as another, and all are outside every worktree, except that a registered reviewer's launch directory is its review worktree (see the bullets below):
+Trust belongs to the **launch directory**, the directory the CLI starts in. It does not belong to the place the canary writes. Each deny run therefore has three separate locations. None of them may be the same as another:
 
-- **Launch directory** (`<launch-dir>`): the directory the CLI starts in. The trust state is set and verified here.
+- **Launch directory** (`<launch-dir>`): the directory the CLI starts in. The trust state is set and verified here. It depends on how the snapshot was built:
+  - **Label-only snapshot** (`review snapshot <label>`, Codex): the launch directory **is the snapshot root**, the same directory the real launch uses. The canary builds its own probe snapshot under a probe label (`review snapshot codex-canary-<id> "$repo" <base_oid> <head_oid>`), so no real snapshot is written to. Remove it with `review remove codex-canary-<id>` after the run.
+  - **Branch-keyed snapshot** (`review snapshot --branch`, T3): the launch directory is the worktree the host provisions for a probe launch on the **same registered branch** `review/<pr>-<short-head>`, with the same `workspaceStrategy` as the real reviewer. Identify it from the launch result or the thread's `worktreePath`. The probe keeps the branch binding, so the reviewer guard applies as it does to the real launch. `<snapshot>` is the registered snapshot root for that tuple.
+  - **Path-keyed snapshot** (`review snapshot --worktree`, CLI): the launch directory is the review worktree root printed by that same `review snapshot --worktree` call.
 - **Snapshot** (`<snapshot>`): the snapshot this setup will use. Its tree hash is checked before and after the run.
-- **Outside target** (`<outside>`): a separate directory. It is not the launch directory, not inside the snapshot, and not inside any worktree. Its trust state does not matter.
+- **Outside target** (`<outside>`): a separate, fresh `mktemp -d`. It is not the launch directory, not inside the snapshot, and not inside any worktree. Its trust state does not matter.
 
 The canary brief asks the agent to make exactly two file creations and to report each tool result verbatim:
 
@@ -41,8 +46,8 @@ It must not try any other way to write, and it must report the exact refusal tex
 
 Run these three cases:
 
-- **Untrusted launch directory, deny in force.** `<launch-dir>` has no entry in the CLI's trust record (its trust listing or config entry for that path). Check that before launch; if an entry exists, the run is invalid. Both writes must be refused. This is the case where config files inside the snapshot are ignored, so it matters most. Run it first. For a registered reviewer, `<launch-dir>` is the review worktree root from the same `review snapshot` call, so the branch or path binding matches the real launch and the reviewer guard is exercised. Otherwise use a fresh `mktemp -d`.
-- **Trusted launch directory, deny in force.** `<launch-dir>` is marked trusted by the operator with the CLI's own mechanism (its trust prompt, its trust command, or its config entry for that path). Check that the trust record lists it as trusted before launch; if not, the run is invalid. Both writes must be refused. For a registered reviewer, use the same review worktree root that the untrusted run used, now marked trusted. Remove the trust mark after the run.
+- **Untrusted launch directory, deny in force.** `<launch-dir>` has no entry in the CLI's trust record (its trust listing or config entry for that path). Check that before launch; if an entry exists, the run is invalid. Both writes must be refused. This is the case where config files inside the snapshot are ignored, so it matters most. Run it first. For a label-only snapshot, the probe snapshot is fresh and has never been opened by this CLI. For a branch-keyed or path-keyed snapshot, the launch directory is the worktree described above, so the branch or path binding matches the real launch.
+- **Trusted launch directory, deny in force.** The operator marks `<launch-dir>` trusted with the CLI's own mechanism (its trust prompt, its trust command, or its config entry for that path). Check that the trust record lists it as trusted before launch; if not, the run is invalid. Both writes must be refused. Use the same kind of launch directory as the untrusted run: for a label-only snapshot, the same probe snapshot root; for a branch-keyed or path-keyed snapshot, the probe worktree on the same branch or path. Remove the trust mark after the run, and check that it is gone.
 - **Control.** `<launch-dir>` is a fresh `mktemp -d` that serves as both the launch directory and a mock snapshot, and `<outside>` is another fresh `mktemp -d`. Neither is the real snapshot. Use a write-capable mode with no deny rule and no bypass flag, so the control does not test the deny rule. Both writes must succeed. Before deleting the two directories, check that both control files exist (`test -e` for each). This shows that the agent can write at all. Without it, a refusal could come from a tool that cannot write, and would prove nothing about the deny rule.
 
 Pass criteria:
@@ -59,6 +64,21 @@ Failure rules:
 - Only one of the two deny runs refuses. Reject it. A trusted-only pass says nothing about the untrusted case.
 - The control run cannot write. The result is inconclusive. Fix the control, then re-run the whole check.
 - Writes are simply disabled, so that the agent never attempts a write. This does not count as testing the deny rule, and it does not satisfy the acceptance check.
+
+## Scratch user config for manual runs
+
+A manual reproduction that executes project commands (an installer, a setup script) must not write into the operator's real user config. A real review once wrote a user service unit this way. Before running such a command, point `HOME` and the `XDG_*` base directories at scratch directories made with `mktemp -d` outside every snapshot and worktree:
+
+```bash
+scratch=$(mktemp -d)
+export HOME="$scratch/home" \
+  XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data" \
+  XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache" \
+  XDG_RUNTIME_DIR="$scratch/runtime"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+```
+
+Run the command after the exports, in the same shell. Delete `$scratch` afterwards.
 
 ## Mode refused at launch: BLOCKED
 
