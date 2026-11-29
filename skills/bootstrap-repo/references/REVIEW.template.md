@@ -25,7 +25,7 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 
 - **Verdict:** `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`. The first five lines are the record lines of `blind-review` section 5, in that order: `Verdict:`, `Tuple:`, `Reviewer:`, `Severity bar:`, `Read scope:`.
 - **Tuple:** `<PR> <base_oid>..<head_oid>`
-- **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief.
+- **Reviewer:** `<provider> / <model> / <effort>`, the public label copied from the `Reviewer:` line in the brief. The launch route in the brief is private and is not posted.
 - **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief.
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the adversarial probes requested for the touched areas (`unmeasured`) or run.

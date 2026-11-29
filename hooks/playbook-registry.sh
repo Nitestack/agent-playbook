@@ -1584,7 +1584,7 @@ record_verdict_check() {
     [ "$I" -ge "$NL" ] || { REC_WHY="a carry-forward record has exactly six lines"; return 1; }
     return 0
   fi
-  rec_line 1 '^Reviewer: [^()]+ / [^()]+ / [^()]+ [(][^()]+[)]$' 'the Reviewer line: <provider> / <model> / <effort> (<route>)' || return 1
+  rec_line 1 '^Reviewer: [^()]+ / [^()]+ / [^()]+ [(][^()]+[)]$' 'the Reviewer line: <provider> / <model> / <effort> (<route>), route private to the coordinator' || return 1
   rec_line 1 '^Severity bar: (HIGH|MED|LOW) [(]source: [^()]+[)]$' 'the Severity bar line' || return 1
   # A BLOCKED record is the one prescribed when no snapshot can be read (blind-review section 0,
   # check 1: "snapshot unavailable") or when the coordinator's digest check fails (check 2, the
@@ -1595,6 +1595,19 @@ record_verdict_check() {
     rec_line 1 '^Read scope: snapshot .+; [.]git reads: none$' 'the Read scope line' || return 1
   fi
   return 0
+}
+
+# record_public_verdict <body>: the form of a validated verdict that is posted. The Reviewer line of a
+# review verdict (line 3, checked by record_verdict_check) keeps only its public label,
+# <provider> / <model> / <effort>. The parenthesised launch route is private to the coordinator
+# (blind-review section 5), so it is never posted. A carry-forward has no Reviewer line.
+record_public_verdict() {
+  local -a L=()
+  mapfile -t L <<<"$1"
+  if [ "${L[0]}" != "Verdict: CARRY_FORWARD" ]; then
+    L[2]=${L[2]% (*}
+  fi
+  printf '%s\n' "${L[@]}"
 }
 
 # review_registered [<host>/]<owner>/<repo>#<number> <thread-id>: 0 when the review registry holds an
@@ -1625,7 +1638,8 @@ record_state_recheck() {
 #   shift-comment    a `Shift record |` comment on the shift issue. Allowed while the coordinator is
 #                    active or draining, because a handoff posts its lines while it drains.
 #   verdict-comment  a `Verdict:` comment on a PR that this coordinator registered (review_registered).
-#                    Active only.
+#                    Active only. The Reviewer line is posted as its public label; the launch route
+#                    that the body carries is validated and then removed (record_public_verdict).
 # The coordinator must be pinned (`coordinator pin`), the target must match the pins, the body must
 # be a valid record for this caller and slice, and for a verdict the PR must have a review entry
 # that this coordinator registered. All of it runs under the coordinators lock, with the post. A verdict
@@ -1682,7 +1696,7 @@ record_write() {
     review_registered "$REC_HOST/$REC_REPO#$REC_NUM" "$tid" \
       || record_die "PR #$REC_NUM in $REC_HOST/$REC_REPO has no review entry that this coordinator registered (review snapshot or review add with --pr); nothing is posted"
     record_state_recheck "$tid" "$st"
-    printf '%s\n' "$BODY" | timeout "$REC_POST_TIMEOUT" gh pr comment "$REC_NUM" --repo "$REC_HOST/$REC_REPO" --body-file - \
+    printf '%s\n' "$(record_public_verdict "$BODY")" | timeout "$REC_POST_TIMEOUT" gh pr comment "$REC_NUM" --repo "$REC_HOST/$REC_REPO" --body-file - \
       || record_die "gh could not post the verdict to #$REC_NUM, or it timed out; it may have posted, so read the PR before you retry"
   fi
   lock_release

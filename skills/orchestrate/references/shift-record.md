@@ -122,7 +122,7 @@ Every child launch is recorded in the ledger. This is the only source of child i
 
 ### Lanes
 
-A **lane** is one route for launching children onto a host: a host plus the provider or model route the launch uses. Name it `<host> / <lane>` everywhere.
+A **lane** is one route for launching children onto a host: a host plus the provider or model route the launch uses. The shift record is an issue comment, so it never names a lane by its alias. Name the lane `<host> / <lane-key>` in every record, where `<lane-key>` is an opaque key such as `lane-1`. The coordinator-local note maps each key to its alias, and the launch uses that alias from the note. The alias is private and appears in no comment.
 
 - **Verify before a plan.** Before a lane enters a plan, run one no-op probe on each host and lane: a child that changes nothing, reports one word, and is launched through the same path and host the plan will use. The host's lane-approval capability may be needed first (README host mapping). A probe that needs approval and is refused is `failed`. An unverified lane admits only this probe, and every other launch on it waits (`SKILL.md` section 4, step 3).
 - **Record.** Read the probe's terminal state with the host's task status, then post a `Lanes:` line with `verified` or `failed`, the time from `date -Iseconds`, and the probe's task id and result as evidence.

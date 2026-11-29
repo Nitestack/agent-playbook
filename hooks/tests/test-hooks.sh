@@ -2648,6 +2648,28 @@ check "conv: the REVIEW template carries the Severity bar line and its invalidit
   bash -c "grep -q -F -- '- **Severity bar:**' '$rev' && grep -q -F -- 'without the \`Reviewer:\`, \`Severity bar:\` and \`Read scope:\` lines is invalid' '$rev'"
 check "conv: the orchestrate checklist resolves the Severity bar line into every brief and rejects a mismatched verdict" \
   bash -c "grep -q -F -- 'and the \`Severity bar:\` line from the default-branch policy or a recorded owner decision (\`default\` when neither sets one)' '$skill' && grep -q -F -- 'the returned \`Reviewer:\` and \`Severity bar:\` lines must each equal the one in the brief' '$skill'"
+# ── Public Reviewer label: the launch route stays private (issue #34) ──
+p34_pub=$here/../../skills/publish-pr/SKILL.md
+p34_sr=$here/../../skills/orchestrate/references/shift-record.md
+check "public34: the policy template's Reviewer example is the public label, with no route suffix" \
+  bash -c "grep -q -F -- 'Reviewer: <provider> / <model> / <effort>' '$pol' && ! grep -q -E -- 'Reviewer: <provider> / <model> / <effort> [(]' '$pol' '$rev'"
+check "public34: the policy template says the verdict carries the label with no route" \
+  grep -q -F -- 'Each verdict carries the public label `Reviewer: <provider> / <model> / <effort>`, matching the row or the recorded substitute, with no route' "$pol"
+check "public34: the REVIEW template posts the public label, not the brief's route" \
+  grep -q -F -- '**Reviewer:** `<provider> / <model> / <effort>`, the public label copied from the `Reviewer:` line in the brief.' "$rev"
+check "public34: blind-review says the launch route stays private" \
+  grep -q -F -- 'The launch route is the provider instance or lane alias the reviewer runs on. It stays private' "$bb"
+check "public34: blind-review never writes the route into a PR or issue comment" \
+  grep -q -F -- 'the route is never written into a PR or issue comment' "$bb"
+check "public34: blind-review removes the route when the verdict is posted" \
+  grep -q -F -- '`playbook-registry.sh record verdict-comment` removes the parenthesised route before it posts' "$bb"
+check "public34: publish-pr check 4 compares the public label with the policy row" \
+  bash -c "grep -q -F -- 'Compare the public label: its \`Reviewer:\` line is exactly \`Reviewer: <provider> / <model> / <effort>\`, with no launch route' '$p34_pub' && grep -q -F -- 'The label equals the matching row of \`docs/review-policy.md\`' '$p34_pub'"
+check "public34: publish-pr check 4 no longer compares a line with its route stripped" \
+  bash -c "! grep -q -F -- 'without the parenthesised route, equals the matching row' '$p34_pub'"
+check "public34: the shift record names a lane by an opaque key, never by its alias" \
+  grep -q -F -- 'The shift record is an issue comment, so it never names a lane by its alias. Name the lane `<host> / <lane-key>` in every record' "$p34_sr"
+
 # ── Safe-cleanup never deletes a branch with -D, directly or through the registry ──
 # Every `review remove --branch` line in the skill keeps the branch with --keep-branch, and
 # the skill names no `branch -D`, so the registry's own -D (for throwaway review branches)
@@ -5241,6 +5263,14 @@ rec_expect deny "validate: a Severity bar line without its source is refused" \
   "$(sed 's/ (source: default)$//' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
 rec_expect deny "validate: an unknown verdict word is refused" \
   "$(sed 's/^Verdict: APPROVE/Verdict: MAYBE/' <<<"$verdict_text")" rec-pinned record verdict-comment o/r#5
+
+# The posted verdict carries the public label only (issue #34). The launch route is validated as
+# part of the private brief line, then removed before the post; nothing else in the body changes.
+: >"$ghbody"
+rec_expect allow "public34: a verdict whose Reviewer line carries a route is accepted" "$verdict_text" rec-pinned record verdict-comment o/r#5
+check "public34: the posted Reviewer line is the public label, with no route" grep -q -x -F -- 'Reviewer: p / m / e' "$ghbody"
+check "public34: no launch route reaches the PR" bash -c "! grep -q -F -- '(route)' '$ghbody'"
+check "public34: the rest of the verdict is posted unchanged" cmp -s "$ghbody" <(sed 's/ (route)$//' <<<"$verdict_text")
 
 # BLOCKED: the prescribed forms of blind-review section 0, which name no snapshot when none was read.
 # A BLOCKED posted after an APPROVE for the same tuple is accepted; readers then take the newest.
