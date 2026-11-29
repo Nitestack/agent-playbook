@@ -5,7 +5,7 @@ Read this before you ask the owner a decision, relay an owner's answer, or assig
 ## 1. Ask only real decisions
 
 - Ask only when the answer changes what happens next and no source answers it.
-- Before you ask, check the proposal, the linked issue, the docs and the reviewer policy. If one of them answers the question, decide it yourself and cite the source (a file path at a commit, an issue, or a comment URL). Record the decision and its source as a comment on the record issue.
+- Before you ask, check the proposal, the linked issue, the docs and the reviewer policy. If one of them answers the question, decide it yourself and cite the source (a file path at a commit, an issue, or a comment URL). Record the decision and its source as a comment on the record issue, which is `<shift-issue>` (`decisions-chat.md`, Answer flow).
 - Routine dispatch (order, host, child type, anything a policy row already sets) is never a question.
 
 ## 2. Silence is not consent

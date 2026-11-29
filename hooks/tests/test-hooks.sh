@@ -37,11 +37,16 @@ mkdir -p "$glob"
 echo one >"$glob/a.txt"
 echo two >"$glob/b.txt"
 
-# Coordinator registry: one live, one draining with a handoff marker.
+# Coordinator registry: one live, one draining with a handoff marker. Both are pinned to o/r, so a
+# shell comment on their shift issue is the only comment they may post (issue_comment_allowed).
+# coord-1 and coord-drain are pinned to github.com/o/r (record_host set by the operator's confirmation;
+# a pin with no record_host is a legacy pin and posts nothing). coord-ghe is pinned to
+# ghe.example.com/o/r#3: the same owner, repo and issue number on another host.
 cat >"$tmp/coordinators.json" <<'JSON'
 {
-  "coord-1": { "draining": false },
-  "coord-drain": { "draining": true, "handoff_marker": "HANDOFF-42" }
+  "coord-1": { "draining": false, "record_host": "github.com", "record_repo": "o/r", "shift_issue": 3, "slice": "M1" },
+  "coord-drain": { "draining": true, "handoff_marker": "HANDOFF-42", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 10, "slice": "M1" },
+  "coord-ghe": { "draining": false, "record_host": "ghe.example.com", "record_repo": "o/r", "shift_issue": 3, "slice": "M1" }
 }
 JSON
 
@@ -183,7 +188,7 @@ expect_allow "coord: Read is allowed" "$COORD" "$(tool_call Read '{"file_path":"
 # Read-only shell and gh are allowed.
 for c in 'ls -la' 'git status --short' 'git log --oneline -n 3' 'git diff HEAD~1' 'git worktree list' \
   'git branch --list' 'rg TODO' 'gh pr view 12' 'gh pr list --state open' \
-  'gh issue create --title t --body b' 'gh issue comment 3 --body x' 'gh api repos/o/r/pulls' \
+  'gh issue create --title t --body b' 'gh issue comment 3 -R github.com/o/r --body x' 'gh api repos/o/r/pulls' \
   'gh api -X GET repos/o/r' 'echo "cargo test"' 'publish-broker status' \
   'sudo -n -u publisher publish-broker --dry-run' 'cd /tmp && ls'; do
   expect_allow "coord: read-only allowed: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
@@ -195,7 +200,8 @@ for c in 'cargo test' 'pnpm install' 'npm run build' 'git commit -m x' 'git push
   'gh api -X POST repos/o/r/issues' 'gh api -XPATCH repos/o/r' 'gh api repos/o/r -f title=x' \
   'gh api repos/o/r -F x=1' 'gh api --input body.json repos/x' 'gh api --method DELETE repos/x' \
   'echo hi > out.txt' 'echo $(whoami)' 'FOO=1 ls' '/usr/bin/git status' 'sudo rm -rf /' \
-  'git -c core.hooksPath=/x status' 'ls ; cargo build' 'cat x | sh'; do
+  'git -c core.hooksPath=/x status' 'ls ; cargo build' 'cat x | sh' \
+  'gh issue comment 3 --body x' 'gh issue comment 3 -R github.com/o/other --body x'; do
   expect_deny "coord: denied: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
 
@@ -723,7 +729,7 @@ check "retire: no lock directory is left behind" test ! -e "$rt.lock"
 # Guard: a coordinator may retire only its own thread. A retired one runs nothing but reads.
 rg=$tmp/retire-guard.json
 cp "$rt" "$rg"
-jq '.["T-1"] = {state: "active", draining: false, generation: 2, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}
+jq '.["T-1"] = {state: "active", draining: false, generation: 2, started_at: "2020-01-01T00:00:00Z", cancel_count: 0, record_host: "github.com", record_repo: "o/r", shift_issue: 7, slice: "S-7"}
     | .["T-2"] = {state: "active", draining: false, generation: 1, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}' \
   "$rg" >"$tmp/retire-guard.tmp" && mv "$tmp/retire-guard.tmp" "$rg"
 rg_t1=(PLAYBOOK_COORDINATOR_REGISTRY="$rg" T3CODE_THREAD_ID=T-1)
@@ -743,7 +749,10 @@ rend=$tmp/retire-end.json
 rend_env=(PLAYBOOK_COORDINATOR_REGISTRY="$rend" T3CODE_THREAD_ID=T-1)
 cp "$rg" "$rend"
 expect_allow "shift end: the final record is posted while the coordinator is active" "$COORD" \
-  "$(bash_call 'gh issue comment 7 --body "Shift ended: 2020-01-01T00:00:00+00:00"')" "${rend_env[@]}"
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body "Shift ended: 2020-01-01T00:00:00+00:00"')" "${rend_env[@]}"
+# The final record through the registry, the path the guard allows for a record (body on stdin).
+expect_allow "shift end: the final record goes through record shift-comment while the coordinator is active" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#7')" "${rend_env[@]}"
 check "shift end: the retire is accepted after the record" \
   retire_as "$rend" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
 check "shift end: the entry is retired" jq -e '.["T-1"].state == "retired"' "$rend"
@@ -770,8 +779,73 @@ refuses "shift end: a retire is refused while a worker is registered" \
   retire_as "$rrefuse" "$rwk" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
 check "shift end: the refused coordinator stays active" jq -e '.["T-1"].state == "active"' "$rrefuse"
 expect_allow "shift end: the active coordinator may post the correcting record" "$COORD" \
-  "$(bash_call 'gh issue comment 7 --body "Shift record for the slice, without an end"')" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body "Shift record for the slice, without an end"')" \
   PLAYBOOK_COORDINATOR_REGISTRY="$rrefuse" T3CODE_THREAD_ID=T-1
+# The correcting record through the registry, while the coordinator stays active.
+expect_allow "shift end: the correcting record goes through record shift-comment while the coordinator is active" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#7')" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$rrefuse" T3CODE_THREAD_ID=T-1
+
+# Expansion (segment_allowed runs expansion_free first for gh, the registry, the publish broker,
+# sudo, git, rg and the screened tools). A word the shell expands is a different argv from the one
+# the guard reads, so an active coordinator's shell refuses it. Quoted text stays allowed.
+expect_deny "expansion: an issue comment body from an unquoted variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body $X')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body from a double-quoted variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body "$X"')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body from a command substitution is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body "$(printf "Shift record | x")"')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body in backticks is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body "`printf "Shift record | x"`"')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body in double quotes with an ANSI-C look-alike is refused" "$COORD" \
+  "$(bash_call "gh issue comment 7 -R github.com/o/r --body \"\$'Shift record | x'\"")" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body with a glob is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body Shift*')" "${rg_t1[@]}"
+expect_deny "expansion: an issue comment body with a brace list is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body {Shift,x}')" "${rg_t1[@]}"
+expect_deny "expansion: an issue number from a variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment $N -R github.com/o/r --body x')" "${rg_t1[@]}"
+expect_deny "expansion: a repository from a variable is refused" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R $R --body x')" "${rg_t1[@]}"
+expect_deny "a quoted record prefix is still refused by the prefix check" "$COORD" \
+  "$(bash_call "gh issue comment 7 -R github.com/o/r --body 'Shift record | x'")" "${rg_t1[@]}"
+expect_deny "expansion: a record target with a glob is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#*')" "${rg_t1[@]}"
+expect_deny "expansion: a record target with a brace list is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#{7,8}')" "${rg_t1[@]}"
+expect_deny "expansion: a record target from a variable is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#$N')" "${rg_t1[@]}"
+expect_deny "expansion: a gh pr view with a variable number is refused" "$COORD" \
+  "$(bash_call 'gh pr view $N')" "${rg_t1[@]}"
+expect_deny "expansion: a gh api path with a brace is refused" "$COORD" \
+  "$(bash_call 'gh api repos/o/r/issues/{7}')" "${rg_t1[@]}"
+expect_deny "expansion: an rg option from a variable is refused" "$COORD" \
+  "$(bash_call 'rg --pre$E x .')" "${rg_t1[@]}"
+expect_deny "expansion: a read-only git option from a variable is refused" "$COORD" \
+  "$(bash_call 'git log --output$X')" "${rg_t1[@]}"
+expect_deny "expansion: a worktree path from a variable is refused" "$COORD" \
+  "$(bash_call 'git -c core.hooksPath=/dev/null worktree add --detach $P 0123456789012345678901234567890123456789')" "${rg_t1[@]}"
+expect_deny "expansion: a publish broker argument from a variable is refused" "$COORD" \
+  "$(bash_call 'publish-broker status $X')" "${rg_t1[@]}"
+expect_deny "expansion: a sudo broker from a variable is refused" "$COORD" \
+  "$(bash_call 'sudo -n -u publisher "$B" status')" "${rg_t1[@]}"
+expect_deny "expansion: a tilde at the start of a git path is refused, since the shell expands it" "$COORD" \
+  "$(bash_call 'git log ~/x')" "${rg_t1[@]}"
+expect_deny "expansion: a coordinator remove with a variable thread is refused" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator remove $X')" "${rg_t1[@]}"
+expect_allow "expansion: a quoted literal dollar in a record body is allowed" "$COORD" \
+  "$(bash_call "gh issue comment 7 -R github.com/o/r --body 'Notice | literal \$X'")" "${rg_t1[@]}"
+expect_allow "expansion: a dollar followed by a space in a double-quoted body is allowed" "$COORD" \
+  "$(bash_call 'gh issue comment 7 -R github.com/o/r --body "Notice | ok $ 5"')" "${rg_t1[@]}"
+expect_allow "expansion: a read-only git status with the hooks path off is allowed" "$COORD" \
+  "$(bash_call 'git -c core.hooksPath=/dev/null status --short')" "${rg_t1[@]}"
+
+# t3_thread_wait is closed for a coordinator (the wakeup path replaces a wait loop). The deny reason
+# names the wakeup or notification path, so the coordinator knows what to do instead.
+run_guard "$COORD" "$(tool_call mcp__t3-code__t3_thread_wait '{"threadId":"T-2"}')" "${rg_t1[@]}"
+check "wait: t3_thread_wait is refused for a coordinator" test "$RC" -eq 2
+check "wait: the deny reason says to end the turn" bash -c 'jq -r ".hookSpecificOutput.permissionDecisionReason" <<<"$1" | grep -q -F -- "End the turn instead"' _ "$OUT"
+check "wait: the deny reason names the wakeup or notification path" bash -c 'jq -r ".hookSpecificOutput.permissionDecisionReason" <<<"$1" | grep -q -F -- "arrives as a wakeup or notification"' _ "$OUT"
 
 # Full flow: drain -> bind-candidate -> candidate -> takeover -> retired.
 flow=$tmp/flow.json
@@ -2996,6 +3070,213 @@ expect_deny_with "coord: sed -i names the sed rule in its reason" "sed is allowe
 expect_deny_with "coord: a redirection to a file is refused by the parser" "output redirection" \
   "$COORD" "$(bash_call 'grep -n -i TODO a.txt > out.txt')" "${COORD_ENV[@]}"
 
+# ── Coordinator MCP allowlist: one list per state, and the shell comment on the shift issue ──
+# A registered coordinator may call only the MCP tools on its state's list (mcp_listed). A tool on no
+# list is denied with its name. Comments are closed to it: its records go through `record`. Each
+# state below has a pinned entry (m-act, m-drain, m-cand, m-ret) and one unpinned (m-nopin).
+mcp_reg=$tmp/mcp-states.json
+cat >"$mcp_reg" <<'JSON'
+{
+  "m-act": { "state": "active", "generation": 1, "slice": "M1", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 3 },
+  "m-nopin": { "state": "active", "generation": 1 },
+  "m-drain": { "state": "draining", "draining": true, "handoff_marker": "HM-29", "candidate": "m-cand", "slice": "M1", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 3 },
+  "m-cand": { "state": "candidate", "predecessor": "m-drain", "handoff_marker": "HM-29", "slice": "M1", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 3 },
+  "m-ret": { "state": "retired", "retired_by": "retire", "slice": "M1", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 3 }
+}
+JSON
+mcp_act=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-act)
+mcp_nopin=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-nopin)
+mcp_drn=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-drain)
+mcp_cand=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-cand)
+mcp_ret=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-ret)
+
+# Active: reads, dispatch, scheduling, PR watch and link, cancel and settle, and create_issue.
+for t in t3_thread_read t3_thread_list list_thread_issues list_thread_pull_requests list_issues read_issue \
+  pull_request_read pull_request_list ci_logs task_status list_scheduled_tasks t3_environment_links \
+  orchestrator_capabilities read_pull_request_guide delegate_task invoke_subagent create_threads \
+  t3_thread_launch run_scheduled_task_now t3_queue schedule_task delete_scheduled_task \
+  watch_pull_request unwatch_pull_request link_pull_request link_pull_requests link_issue task_cancel \
+  create_issue request_model_lane; do
+  expect_allow "mcp active: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_act[@]}"
+done
+expect_allow "mcp active: a queued message to a child is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"child-1","mode":"queue","message":"x"}')" "${mcp_act[@]}"
+expect_allow "mcp active: an interrupt with stop cancels a child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1","stop":true}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: an interrupt without stop is refused" "stop: true" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1"}')" "${mcp_act[@]}"
+expect_allow "mcp active: organize with action settle settles a finished child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"settle"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: organize with action archive is refused" "action settle" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"archive"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: organize with no action is refused" "action settle" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1"}')" "${mcp_act[@]}"
+
+# Active: comments, reviews, issue state, PR writes, deletes and archives, and every unlisted name are
+# denied, each with a reason that names the tool or the rule.
+expect_deny_with "mcp active: comment_on_issue is closed, and the reason names record" "playbook-registry.sh record" \
+  "$COORD" "$(tool_call mcp__t3-code__comment_on_issue '{"number":3,"body":"x"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: pull_request_respond is closed, and the reason names record" "playbook-registry.sh record" \
+  "$COORD" "$(tool_call mcp__t3-code__pull_request_respond '{"number":3,"body":"x"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: pull_request_review cannot approve" "approve or submit a review" \
+  "$COORD" "$(tool_call mcp__t3-code__pull_request_review '{"number":3,"event":"APPROVE"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: set_issue_state cannot close an issue" "close or reopen an issue" \
+  "$COORD" "$(tool_call mcp__t3-code__set_issue_state '{"number":3,"state":"closed"}')" "${mcp_act[@]}"
+for t in pull_request_create pull_request_update; do
+  expect_deny_with "mcp active: $t cannot write a PR" "create or change a PR" "$COORD" \
+    "$(tool_call "mcp__t3-code__$t" '{"number":3}')" "${mcp_act[@]}"
+done
+expect_deny_with "mcp active: t3_project_delete is denied" "delete or archive" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_project_delete '{"projectId":"p"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: a thread delete is denied" "delete or archive" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_delete '{"threadId":"child-1"}')" "${mcp_act[@]}"
+for t in t3_environment_unlink t3_thread_update t3_thread_send_attachments ci_rerun write_pull_request_guides \
+  made_up_tool; do
+  expect_deny_with "mcp active: $t is not on the active list, and the reason names it" "mcp__t3-code__$t" \
+    "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_act[@]}"
+done
+expect_deny_with "mcp active: an unknown forge tool is denied by name" "mcp__github__made_up_write" \
+  "$COORD" "$(tool_call mcp__github__made_up_write '{}')" "${mcp_act[@]}"
+
+# Candidate: reads, scheduling and PR watch and link for the takeover checks. Nothing that dispatches,
+# sends, cancels, settles, comments or creates.
+for t in t3_thread_read list_issues read_issue pull_request_read list_scheduled_tasks schedule_task \
+  delete_scheduled_task watch_pull_request unwatch_pull_request link_issue; do
+  expect_allow "mcp candidate: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_cand[@]}"
+done
+for t in delegate_task invoke_subagent create_threads t3_thread_launch run_scheduled_task_now t3_queue \
+  t3_thread_send task_cancel create_issue request_model_lane comment_on_issue pull_request_review \
+  set_issue_state t3_project_delete made_up_tool; do
+  expect_deny "mcp candidate: $t is denied" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_cand[@]}"
+done
+expect_deny "mcp candidate: an interrupt with stop is still denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1","stop":true}')" "${mcp_cand[@]}"
+expect_deny "mcp candidate: organize settle is still denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"settle"}')" "${mcp_cand[@]}"
+
+# Draining: reads, the marked launch, the one-shot schedule with the marker, messages to the bound
+# candidate, cancel and settle, and PR watch and link. Dispatch, comments and deletes are denied.
+for t in t3_thread_read list_issues read_issue list_scheduled_tasks delete_scheduled_task \
+  watch_pull_request unwatch_pull_request link_pull_request task_cancel; do
+  expect_allow "mcp draining: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_drn[@]}"
+done
+expect_allow "mcp draining: the successor launch carrying the marker is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_launch '{"prompt":"successor HM-29"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: a launch without the marker is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_launch '{"prompt":"new work"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: a one-shot schedule carrying the marker is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__schedule_task '{"schedule":{"type":"once","at":"2030-01-01T00:00:00Z"},"prompt":"resume HM-29"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: a recurring schedule is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__schedule_task '{"schedule":{"type":"cron","expr":"0 * * * *"},"prompt":"HM-29"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: a message to the bound candidate is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"m-cand","message":"take over"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: a message to another thread is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"child-1","message":"x"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: an interrupt with stop cancels a child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1","stop":true}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: an interrupt without stop is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: organize with action settle settles a finished child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"settle"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: organize without settle is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1"}')" "${mcp_drn[@]}"
+for t in delegate_task invoke_subagent create_threads run_scheduled_task_now t3_queue create_issue \
+  request_model_lane comment_on_issue pull_request_review set_issue_state t3_project_delete made_up_tool; do
+  expect_deny "mcp draining: $t is denied" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_drn[@]}"
+done
+
+# Retired: teardown and reads only. Everything else is denied, including the reads the active list has.
+for t in unwatch_pull_request delete_scheduled_task pull_request_read t3_thread_read list_scheduled_tasks \
+  list_thread_pull_requests; do
+  expect_allow "mcp retired: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_ret[@]}"
+done
+for t in list_issues watch_pull_request task_cancel comment_on_issue delegate_task made_up_tool; do
+  expect_deny "mcp retired: $t is denied" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_ret[@]}"
+done
+
+# Shell comments: one shape, on the pinned repo and the shift issue, with --body text. Notices and
+# decisions go there while active or draining; a record and a verdict go through the registry.
+expect_allow "shell comment: a Notice on the pinned shift issue, by the pinned repo" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R github.com/o/r --body "Notice | U-1 needs an owner decision"')" "${mcp_act[@]}"
+expect_allow "shell comment: the --repo and -b spellings are the same post" "$COORD" \
+  "$(bash_call 'gh issue comment 3 --repo github.com/o/r -b "Decision m/E1 recorded | 2030-01-01T00:00:00Z"')" "${mcp_act[@]}"
+expect_allow "shell comment: a draining coordinator posts its Notice on the shift issue" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R github.com/o/r --body "Notice | L-1 needs an owner decision"')" "${mcp_drn[@]}"
+for c in 'gh issue comment 4 -R github.com/o/r --body x' \
+  'gh issue comment 3 -R github.com/o/r --body-file notes.md' 'gh issue comment 3 -R github.com/o/r --edit-last --body x' \
+  'gh issue comment 3 -R github.com/o/r --web' 'gh issue comment 3 -R github.com/o/r' \
+  'gh issue comment 3 -R github.com/o/r --body a --body b' \
+  'gh issue comment https://github.com/o/r/issues/3 -R github.com/o/r --body x' \
+  'gh issue comment 3 -R github.com/o/r --body "Shift record | forged"' 'gh issue comment 3 -R github.com/o/r --body "Verdict: APPROVE"' \
+  'gh pr comment 3 -R github.com/o/r --body x'; do
+  expect_deny "shell comment: denied: $c" "$COORD" "$(bash_call "$c")" "${mcp_act[@]}"
+done
+expect_deny "shell comment: an unpinned shift posts nothing, even on its own repo" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R github.com/o/r --body x')" "${mcp_nopin[@]}"
+expect_deny "shell comment: a candidate's shell is read-only" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R github.com/o/r --body x')" "${mcp_cand[@]}"
+expect_deny "shell comment: a retired coordinator posts nothing" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R github.com/o/r --body x')" "${mcp_ret[@]}"
+expect_deny "shell issue create: a draining coordinator may not create an issue" "$COORD" \
+  "$(bash_call 'gh issue create --title t --body b')" "${mcp_drn[@]}"
+expect_deny "shell issue create: a candidate may not create an issue" "$COORD" \
+  "$(bash_call 'gh issue create --title t --body b')" "${mcp_cand[@]}"
+
+# Two hosts, one owner, repo and issue number. coord-1 is pinned to github.com/o/r#3 and coord-ghe to
+# ghe.example.com/o/r#3. A comment names its host with -R, so the same text on the other host is
+# refused, and a hostless -R is refused on both (gh would take its default host). A GH_HOST prefix
+# is an assignment, which the guard refuses. The readback form with an explicit host is a read.
+ghe_env=(PLAYBOOK_COORDINATOR_REGISTRY="$tmp/coordinators.json" T3CODE_THREAD_ID=coord-ghe)
+ghe_notice='Notice | U-1 needs an owner decision'
+expect_allow "host: a Notice with -R on the pinned Enterprise host is allowed" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R ghe.example.com/o/r --body \"$ghe_notice\"")" "${ghe_env[@]}"
+expect_allow "host: the --repo form with the pinned Enterprise host is the same post" "$COORD" \
+  "$(bash_call "gh issue comment 3 --repo ghe.example.com/o/r -b \"$ghe_notice\"")" "${ghe_env[@]}"
+expect_deny "host: the github.com host is refused on a coordinator pinned to ghe.example.com" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R github.com/o/r --body \"$ghe_notice\"")" "${ghe_env[@]}"
+expect_deny "host: a hostless -R is refused on a coordinator pinned to ghe.example.com" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R o/r --body \"$ghe_notice\"")" "${ghe_env[@]}"
+expect_deny "host: the Enterprise host is refused on a coordinator pinned to github.com" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R ghe.example.com/o/r --body \"$ghe_notice\"")" "${COORD_ENV[@]}"
+expect_deny "host: a hostless -R is refused on a coordinator pinned to github.com" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R o/r --body \"$ghe_notice\"")" "${COORD_ENV[@]}"
+expect_allow "host: the github.com form is the post of a coordinator pinned to github.com" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R github.com/o/r --body \"$ghe_notice\"")" "${COORD_ENV[@]}"
+expect_deny "host: a GH_HOST prefix is refused; the host is named with -R" "$COORD" \
+  "$(bash_call "GH_HOST=ghe.example.com gh issue comment 3 -R ghe.example.com/o/r --body \"$ghe_notice\"")" "${ghe_env[@]}"
+expect_allow "host: a readback with the pinned Enterprise host is a read" "$COORD" \
+  "$(bash_call 'gh pr view 5 -R ghe.example.com/o/r --json comments')" "${ghe_env[@]}"
+expect_allow "host: the record target with the pinned Enterprise host is allowed" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment ghe.example.com/o/r#3')" "${ghe_env[@]}"
+expect_deny "host: a record hostless target is github.com, refused on the Enterprise pin" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment o/r#3')" "${ghe_env[@]}"
+expect_deny "host: a record target on github.com is refused on the Enterprise pin" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment github.com/o/r#3')" "${ghe_env[@]}"
+expect_deny "host: a record target on the Enterprise host is refused on a github.com pin" "$COORD" \
+  "$(bash_call 'playbook-registry.sh record shift-comment ghe.example.com/o/r#3')" "${COORD_ENV[@]}"
+
+# Legacy pins: a coordinator pinned before hosts were recorded has a repo and an issue but no
+# record_host. It posts nothing, on any host, until the operator confirms the host (the registry
+# refuses the same records). A confirmed github.com pin then posts as before.
+legacy_reg=$tmp/coordinators-legacy.json
+cat >"$legacy_reg" <<'JSON'
+{ "coord-legacy": { "draining": false, "record_repo": "o/r", "shift_issue": 3, "slice": "M1" } }
+JSON
+legacy_env=(PLAYBOOK_COORDINATOR_REGISTRY="$legacy_reg" T3CODE_THREAD_ID=coord-legacy)
+legacy_notice='Notice | U-1 needs an owner decision'
+expect_deny "legacy guard: a comment on a legacy pin is refused, and no host is assumed" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R github.com/o/r --body \"$legacy_notice\"")" "${legacy_env[@]}"
+expect_deny "legacy guard: a comment on a legacy pin is refused on the Enterprise host too" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R ghe.example.com/o/r --body \"$legacy_notice\"")" "${legacy_env[@]}"
+expect_deny "legacy guard: a record on a legacy pin is refused" "$COORD" \
+  "$(bash_call "echo 'Shift record | slice M1 | written 2026-11-29T14:20:00+01:00' | playbook-registry.sh record shift-comment o/r#3")" "${legacy_env[@]}"
+jq '.["coord-legacy"].record_host = "github.com"' "$legacy_reg" >"$legacy_reg.confirmed"
+legacy_ok=(PLAYBOOK_COORDINATOR_REGISTRY="$legacy_reg.confirmed" T3CODE_THREAD_ID=coord-legacy)
+expect_allow "legacy guard: once the operator confirms github.com, the same comment is allowed" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R github.com/o/r --body \"$legacy_notice\"")" "${legacy_ok[@]}"
+expect_deny "legacy guard: the confirmed github.com pin refuses the Enterprise host" "$COORD" \
+  "$(bash_call "gh issue comment 3 -R ghe.example.com/o/r --body \"$legacy_notice\"")" "${legacy_ok[@]}"
+
 # ── Coordinator allowlists: exact option names only, for sort, uniq, diff, date and sed ──
 # GNU getopt accepts unambiguous abbreviations of long options, so an abbreviated write option
 # (--out=, --outp, --temp-d, --compress-p, --pag) must be refused like its full name.
@@ -3124,6 +3405,19 @@ done
 for c in "sort \$'literal*'" "grep \$'it\\'s' file" 'grep "$" input.txt' \
   "grep 'a\$' f" 'grep "a$" f' 'grep a\$ f' "grep \$'\\x41' f" 'grep "$" -' 'grep "$ " f'; do
   GUARD_DIR=$glob expect_allow "coord: a literal \$ or ANSI-C string is allowed: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+# Bash also expands an unquoted ~ after an = or : in an assignment-shaped word, arguments included:
+# `grep x=~ f` passes x=/home/… . Such a ~ is refused; a quoted ~ and a revision such as HEAD~1 are
+# literal and allowed.
+for c in 'grep x=~ input' 'grep x=~/a input' 'grep PATH=a:~/b input' 'grep --opt=~ input' \
+  'grep a:~ input'; do
+  GUARD_DIR=$glob expect_deny_with "coord: an unquoted ~ after = or : is refused: $c" "$EXP_REASON" \
+    "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in "grep 'x=~' input" 'grep "x=~" input' "grep 'a:~/b' input" 'grep HEAD~1 input' \
+  'grep main~3 input' 'grep "HEAD~1" input'; do
+  GUARD_DIR=$glob expect_allow "coord: a quoted ~ or a revision is allowed: $c" "$COORD" \
     "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
 # A line continuation that is not inside a word separates arguments, as the shell reads it.
@@ -3930,7 +4224,7 @@ check "readme: the old mapping that deleted held tasks at retire is gone" \
 # The guard permits each call the handoff text makes while draining: the Notice comment, the
 # registry reads and drain, and the successor launch that carries its marker key. A side-chat send is refused.
 expect_allow "handoff: a draining coordinator may post its Notice comment on the shift issue" "$COORD" \
-  "$(bash_call 'gh issue comment 10 --body "Notice | U-task-1 needs an owner decision"')" "${drain_env[@]}"
+  "$(bash_call 'gh issue comment 10 -R github.com/o/r --body "Notice | U-task-1 needs an owner decision"')" "${drain_env[@]}"
 expect_allow "handoff: a draining coordinator may read its own registry entry" "$COORD" \
   "$(bash_call 'playbook-registry.sh show coordinator')" "${drain_env[@]}"
 expect_allow "handoff: a draining coordinator may run the fenced drain" "$COORD" \
@@ -4529,12 +4823,13 @@ SH
 chmod +x "$recbin/gh"
 
 # Registry fixtures: the seeds are never changed. Each registry case starts from a fresh copy.
-# rec-fresh is unpinned; rec-pinned is pinned to o/r#27. rec-noslice and rec-nosl2 have no slice.
+# rec-fresh is unpinned; rec-pinned is pinned to github.com/o/r#27. rec-noslice and rec-nosl2 have no slice.
+# rec-noslice is a legacy pin (a repo and an issue, no host): it refuses records until confirmed.
 cat >"$recseed" <<'JSON'
 {
   "rec-fresh": { "state": "active", "generation": 1, "slice": "M1" },
-  "rec-pinned": { "state": "active", "generation": 1, "slice": "M1", "record_repo": "o/r", "shift_issue": 27 },
-  "rec-drain": { "state": "draining", "draining": true, "handoff_marker": "HM-1", "generation": 1, "slice": "M1", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-pinned": { "state": "active", "generation": 1, "slice": "M1", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-drain": { "state": "draining", "draining": true, "handoff_marker": "HM-1", "generation": 1, "slice": "M1", "record_host": "github.com", "record_repo": "o/r", "shift_issue": 27 },
   "rec-cand": { "state": "candidate", "predecessor": "rec-drain", "handoff_marker": "HM-1", "slice": "", "generation": 1 },
   "rec-ret": { "state": "retired", "retired_by": "takeover", "successor": "rec-fresh", "slice": "M1", "record_repo": "o/r", "shift_issue": 27 },
   "rec-noslice": { "state": "active", "generation": 1, "record_repo": "o/r", "shift_issue": 27 },
@@ -4627,24 +4922,24 @@ check "record: a refused unpinned record writes nothing to the registry" reg_sam
 # The operator pins the entry once. The operator's shell has an empty thread id; a registered
 # coordinator may not pin, whatever it names.
 cp "$recseed" "$recreg"
-rec_refuse "pin: a registered coordinator may not pin its own entry" rec-fresh coordinator pin rec-fresh M1 o/r#27
-rec_refuse "pin: a registered coordinator may not pin another entry" rec-pinned coordinator pin rec-fresh M1 o/r#27
-rec_refuse "pin: a slice the entry does not have is refused" "" coordinator pin rec-fresh M2 o/r#27
+rec_refuse "pin: a registered coordinator may not pin its own entry" rec-fresh coordinator pin rec-fresh M1 github.com/o/r#27
+rec_refuse "pin: a registered coordinator may not pin another entry" rec-pinned coordinator pin rec-fresh M1 github.com/o/r#27
+rec_refuse "pin: a slice the entry does not have is refused" "" coordinator pin rec-fresh M2 github.com/o/r#27
 check "pin: a refused pin writes nothing" reg_same "$recreg" "$(cksum <"$recseed")"
-rec_refuse "pin: an unregistered thread cannot be pinned" "" coordinator pin stranger M1 o/r#27
-rec_refuse "pin: a retired entry cannot be pinned" "" coordinator pin rec-ret M1 o/r#27
-rec_refuse "pin: a target without a number is refused" "" coordinator pin rec-fresh M1 o/r
+rec_refuse "pin: an unregistered thread cannot be pinned" "" coordinator pin stranger M1 github.com/o/r#27
+rec_refuse "pin: a retired entry cannot be pinned" "" coordinator pin rec-ret M1 github.com/o/r#27
+rec_refuse "pin: a target without a number is refused" "" coordinator pin rec-fresh M1 github.com/o/r
 check "pin: the operator pins the entry to its slice, repo and shift issue" \
-  rec_as "" coordinator pin rec-fresh M1 o/r#27
+  rec_as "" coordinator pin rec-fresh M1 github.com/o/r#27
 check "pin: the pins are on the entry" \
   jq -e '.["rec-fresh"].record_repo == "o/r" and .["rec-fresh"].shift_issue == 27 and .["rec-fresh"].slice == "M1"' "$recreg"
-rec_refuse "pin: a pin is set once, another issue is refused" "" coordinator pin rec-fresh M1 o/r#28
-rec_refuse "pin: a pin is set once, another repo is refused" "" coordinator pin rec-fresh M1 o/other#27
-check "pin: the same pin again is a no-op" rec_as "" coordinator pin rec-fresh M1 o/r#27
-check "pin: an unsliced entry takes the slice the operator gives" rec_as "" coordinator pin rec-noslice M3 o/r#27
+rec_refuse "pin: a pin is set once, another issue is refused" "" coordinator pin rec-fresh M1 github.com/o/r#28
+rec_refuse "pin: a pin is set once, another repo is refused" "" coordinator pin rec-fresh M1 github.com/o/other#27
+check "pin: the same pin again is a no-op" rec_as "" coordinator pin rec-fresh M1 github.com/o/r#27
+check "pin: an unsliced entry takes the slice the operator gives" rec_as "" coordinator pin rec-noslice M3 github.com/o/r#27
 check "pin: the slice is set on the unsliced entry, with its pins" \
   jq -e '.["rec-noslice"].slice == "M3" and .["rec-noslice"].record_repo == "o/r" and .["rec-noslice"].shift_issue == 27' "$recreg"
-rec_refuse "pin: an unsliced entry may not take a slice an active owner already has" "" coordinator pin rec-nosl2 M1 o/r#27
+rec_refuse "pin: an unsliced entry may not take a slice an active owner already has" "" coordinator pin rec-nosl2 M1 github.com/o/r#27
 check "pin: the refused slice is not set" jq -e '.["rec-nosl2"] | has("slice") | not' "$recreg"
 
 # The documented startup, end to end: `coordinator add` with the slice, the operator's pin, then the
@@ -4652,27 +4947,27 @@ check "pin: the refused slice is not set" jq -e '.["rec-nosl2"] | has("slice") |
 check "startup: the thread enrolls with its slice" rec_as rec-new coordinator add rec-new M4
 check "startup: the enrolled entry is active with that slice" \
   jq -e '.["rec-new"].slice == "M4" and .["rec-new"].state == "active"' "$recreg"
-check "startup: the operator pins the entry" rec_as "" coordinator pin rec-new M4 o/r#40
+check "startup: the operator pins the entry" rec_as "" coordinator pin rec-new M4 github.com/o/r#40
 : >"$ghlog"
 : >"$ghbody"
 rec_expect allow "startup: the first shift record posts after add with slice and pin" "$(rec_body rec-new M4)" rec-new record shift-comment o/r#40
-check "startup: the first record posts to issue 40" grep -q -x -F -- 'issue comment 40 --repo o/r --body-file -' "$ghlog"
+check "startup: the first record posts to issue 40" grep -q -x -F -- 'issue comment 40 --repo github.com/o/r --body-file -' "$ghlog"
 check "startup: the first record is the body that was checked" cmp -s "$ghbody" <(rec_body rec-new M4)
 check "startup (no slice): the thread enrolls with no slice" rec_as rec-new2 coordinator add rec-new2
 rec_expect deny "startup (no slice): an unpinned unsliced entry records nothing" "$(rec_body rec-new2 M5)" rec-new2 record shift-comment o/r#41
-check "startup (no slice): the operator pins it and gives the slice" rec_as "" coordinator pin rec-new2 M5 o/r#41
+check "startup (no slice): the operator pins it and gives the slice" rec_as "" coordinator pin rec-new2 M5 github.com/o/r#41
 rec_expect allow "startup (no slice): the first record posts with the slice the operator gave" "$(rec_body rec-new2 M5)" rec-new2 record shift-comment o/r#41
 
 # Once pinned, the coordinator's own records are allowed on the pinned target. The registry copy is
 # reset first, so this block sees rec-fresh exactly as the pins above left it.
 cp "$recseed" "$recreg"
-rec_as "" coordinator pin rec-fresh M1 o/r#27 >/dev/null
+rec_as "" coordinator pin rec-fresh M1 github.com/o/r#27 >/dev/null
 : >"$ghlog"
 : >"$ghbody"
 : >"$ghlock"
 before_post=$(cksum <"$recreg")
 rec_expect allow "record: the pinned coordinator posts its shift record" "$shift_text" rec-fresh record shift-comment o/r#27
-check "record: gh posts to issue 27 of o/r, with the body on stdin" grep -q -x -F -- 'issue comment 27 --repo o/r --body-file -' "$ghlog"
+check "record: gh posts to issue 27 of o/r, with the body on stdin" grep -q -x -F -- 'issue comment 27 --repo github.com/o/r --body-file -' "$ghlog"
 check "record: the body reaches gh unchanged" cmp -s "$ghbody" "$tmp/expected-body.txt"
 check "record: the post runs while the coordinators lock is held" grep -q -x held "$ghlock"
 check "record: a post writes nothing to the registry" reg_same "$recreg" "$before_post"
@@ -4685,7 +4980,7 @@ rec_expect deny "record: a verdict on another repo is refused" "$verdict_text" r
 # plays no part: no PR is read, and a PR with no label at all is allowed when it is registered.
 : >"$ghlog"
 rec_expect allow "review entry: a verdict on a PR the coordinator registered is allowed" "$verdict_text" rec-fresh record verdict-comment o/r#5
-check "review entry: a verdict posts a PR comment on o/r" grep -q -x -F -- 'pr comment 5 --repo o/r --body-file -' "$ghlog"
+check "review entry: a verdict posts a PR comment on o/r" grep -q -x -F -- 'pr comment 5 --repo github.com/o/r --body-file -' "$ghlog"
 check "review entry: no PR label is read for a verdict" bash -c "! grep -q 'pr view' '$ghlog'"
 : >"$ghlog"
 rec_expect deny "review entry: a verdict on an unregistered PR is refused" \
@@ -4719,7 +5014,150 @@ rec_expect allow "record: a draining coordinator posts its shift record on the p
 rec_expect deny "record: a draining coordinator may not post a verdict" "$verdict_text" rec-drain record verdict-comment o/r#5
 rec_expect deny "record: a draining coordinator may not move the shift record to another issue" "$(rec_body rec-drain)" rec-drain record shift-comment o/r#28
 
-# Kinds and targets: only the two kinds, and only <owner>/<repo>#<number>.
+# Hosts: the pin names the host, and every post names it. A target with no host is github.com, so
+# the same owner, repo and issue number on two hosts are two different shifts. hostseed: rec-ghe is
+# pinned to ghe.example.com/o/r#27; rec-pinned is a legacy pin with no host, so it refuses records until
+# the operator confirms its host (it is never read as github.com); rec-drain-ghe
+# hands over to rec-cand-ghe on the Enterprise host. hostrev: rev-ghe-5 is a PR on that host, and
+# rev-pinned-5 is a github.com PR of rec-pinned, keyed without a host as entries always were.
+hostseed=$tmp/records-host-seed.json
+hostrev=$tmp/records-host-reviews.json
+cat >"$hostseed" <<'JSON'
+{
+  "rec-ghe": { "state": "active", "generation": 1, "slice": "M1", "record_host": "ghe.example.com", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-pinned": { "state": "active", "generation": 1, "slice": "M1", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-fresh": { "state": "active", "generation": 1, "slice": "M1" },
+  "rec-drain-ghe": { "state": "draining", "draining": true, "handoff_marker": "HM-GHE", "generation": 1, "slice": "M9", "record_host": "ghe.example.com", "record_repo": "o/r", "shift_issue": 27 },
+  "rec-cand-ghe": { "state": "candidate", "predecessor": "rec-drain-ghe", "handoff_marker": "HM-GHE", "slice": "", "generation": 1 }
+}
+JSON
+cat >"$hostrev" <<'JSON'
+{
+  "rev-ghe-5": { "snapshot_root": "/snap/ghe-5", "pr": "ghe.example.com/o/r#5", "coordinator": "rec-ghe" },
+  "rev-pinned-5": { "snapshot_root": "/snap/pinned-5", "pr": "o/r#5", "coordinator": "rec-pinned" }
+}
+JSON
+cp "$hostseed" "$recreg"
+rec_expect deny "host pin: a legacy pin with no host refuses a record on any host until its host is confirmed" "$(rec_body rec-pinned)" rec-pinned record shift-comment ghe.example.com/o/r#27
+# A pin stores a host only when the operator names it. A hostless confirmation of a legacy pin (or a
+# hostless fresh pin) would store github.com, so it is refused, the registry stays byte-identical, and
+# the legacy pin still refuses a hostless record. The explicit github.com confirmation below still works.
+cp "$recreg" "$tmp/host-before.json"
+rec_refuse "host pin: a hostless confirmation of a legacy pin is refused" "" coordinator pin rec-pinned M1 o/r#27
+check "host pin: the hostless confirmation says the host must be named" grep -q -F 'host named' "$tmp/rec-err"
+check "host pin: the refused hostless confirmation leaves the registry byte-identical" cmp -s "$recreg" "$tmp/host-before.json"
+rec_expect deny "host pin: a hostless record on the legacy pin is still refused after the refused confirmation" "$(rec_body rec-pinned)" rec-pinned record shift-comment o/r#27
+rec_refuse "host pin: a hostless fresh pin is refused" "" coordinator pin rec-fresh M1 o/r#27
+check "host pin: the refused hostless fresh pin leaves the registry byte-identical" cmp -s "$recreg" "$tmp/host-before.json"
+check "host pin: the operator pins a shift to an Enterprise host" rec_as "" coordinator pin rec-fresh M1 ghe.example.com/o/r#27
+check "host pin: the pin records the host, the repo and the issue" \
+  jq -e '.["rec-fresh"].record_host == "ghe.example.com" and .["rec-fresh"].record_repo == "o/r" and .["rec-fresh"].shift_issue == 27' "$recreg"
+rec_refuse "host pin: a github.com pin is refused once the Enterprise host is set" "" coordinator pin rec-fresh M1 github.com/o/r#27
+rec_refuse "host pin: another Enterprise host is refused once a host is set" "" coordinator pin rec-fresh M1 other.example.com/o/r#27
+check "host pin: a legacy pin takes its github.com host when the operator pins it again" \
+  rec_as "" coordinator pin rec-pinned M1 github.com/o/r#27
+check "host pin: the legacy entry now records its host" jq -e '.["rec-pinned"].record_host == "github.com"' "$recreg"
+: >"$ghlog"
+rec_expect allow "host: a shift record on the pinned Enterprise host posts there" "$(rec_body rec-fresh)" rec-fresh record shift-comment ghe.example.com/o/r#27
+check "host: gh posts the shift record to ghe.example.com/o/r, with the host named" \
+  grep -q -x -F -- 'issue comment 27 --repo ghe.example.com/o/r --body-file -' "$ghlog"
+rec_expect deny "host: a hostless record target is github.com, refused on the Enterprise pin" "$(rec_body rec-fresh)" rec-fresh record shift-comment o/r#27
+rec_expect deny "host: the github.com form is refused on the Enterprise pin" "$(rec_body rec-fresh)" rec-fresh record shift-comment github.com/o/r#27
+rec_expect allow "host: the Enterprise coordinator's shift record posts to the Enterprise issue" "$(rec_body rec-ghe)" rec-ghe record shift-comment ghe.example.com/o/r#27
+rec_expect deny "host: the Enterprise coordinator may not move its record to github.com" "$(rec_body rec-ghe)" rec-ghe record shift-comment o/r#27
+rec_expect allow "host: a github.com shift record names its host and posts to github.com" "$(rec_body rec-pinned)" rec-pinned record shift-comment github.com/o/r#27
+check "host: that post names github.com explicitly" grep -q -x -F -- 'issue comment 27 --repo github.com/o/r --body-file -' "$ghlog"
+: >"$ghlog"
+REC_REVIEWS="$hostrev" rec_expect allow "host: a verdict on a PR of the pinned Enterprise host is allowed" "$verdict_text" rec-ghe record verdict-comment ghe.example.com/o/r#5
+check "host: the verdict posts to the Enterprise PR" grep -q -x -F -- 'pr comment 5 --repo ghe.example.com/o/r --body-file -' "$ghlog"
+REC_REVIEWS="$hostrev" rec_expect deny "host: a verdict on the same PR number on github.com is refused for the Enterprise coordinator" "$verdict_text" rec-ghe record verdict-comment o/r#5
+REC_REVIEWS="$hostrev" rec_expect deny "host: a verdict on the Enterprise PR is refused for a github.com coordinator" "$verdict_text" rec-pinned record verdict-comment ghe.example.com/o/r#5
+REC_REVIEWS="$hostrev" rec_expect allow "host: a github.com verdict on a PR entry with no host key is allowed" "$verdict_text" rec-pinned record verdict-comment github.com/o/r#5
+check "host: the legacy PR key is matched as github.com" grep -q -x -F -- 'pr comment 5 --repo github.com/o/r --body-file -' "$ghlog"
+check "host takeover: the candidate takes over the Enterprise shift" rec_as rec-cand-ghe takeover rec-drain-ghe HM-GHE
+check "host takeover: the successor keeps the Enterprise host and issue" \
+  jq -e '.["rec-cand-ghe"].record_host == "ghe.example.com" and .["rec-cand-ghe"].record_repo == "o/r" and .["rec-cand-ghe"].shift_issue == 27' "$recreg"
+rec_expect allow "host takeover: the successor posts on the inherited Enterprise issue" "$(rec_body rec-cand-ghe M9)" rec-cand-ghe record shift-comment ghe.example.com/o/r#27
+rec_expect deny "host takeover: the successor may not post to github.com" "$(rec_body rec-cand-ghe M9)" rec-cand-ghe record shift-comment o/r#27
+cp "$recseed" "$recreg"
+
+# Legacy pins: a pin written before hosts were recorded has a repo and an issue but no host. It
+# refuses every record, on every host, until the operator confirms its host once with the same
+# command. The confirmation keeps the repo, the issue and the slice; only the operator may give it.
+legreg=$tmp/records-legacy-reg.json
+cat >"$legreg" <<'JSON'
+{ "rec-legacy": { "state": "active", "generation": 1, "slice": "M1", "record_repo": "o/r", "shift_issue": 27 } }
+JSON
+cp "$legreg" "$recreg"
+: >"$ghlog"
+rec_expect deny "legacy: a shift record on a legacy pin is refused, with no host assumed" "$(rec_body rec-legacy)" rec-legacy record shift-comment o/r#27
+rec_expect deny "legacy: a shift record on a legacy pin is refused for the Enterprise host too" "$(rec_body rec-legacy)" rec-legacy record shift-comment ghe.example.com/o/r#27
+rec_expect deny "legacy: a verdict on a legacy pin is refused" "$verdict_text" rec-legacy record verdict-comment o/r#5
+check "legacy: the refused records post nothing" bash -c "! grep -q 'comment' '$ghlog'"
+check "legacy: the refusal names the operator-only confirmation command" bash -c \
+  "printf '%s\n' '$(rec_body rec-legacy)' | env -i PATH='$recbin:$PATH' HOME='$home' PLAYBOOK_COORDINATOR_REGISTRY='$recreg' PLAYBOOK_REVIEW_REGISTRY='$recrev' T3CODE_THREAD_ID=rec-legacy bash '$hooks/playbook-registry.sh' record shift-comment o/r#27 2>&1 | grep -q -F -- 'coordinator pin rec-legacy M1 <host>/o/r#27'"
+before_legacy=$(cksum <"$recreg")
+rec_refuse "legacy: a registered coordinator may not confirm its own host" rec-legacy coordinator pin rec-legacy M1 ghe.example.com/o/r#27
+rec_refuse "legacy: another thread may not confirm the host" stranger coordinator pin rec-legacy M1 ghe.example.com/o/r#27
+rec_refuse "legacy: a confirmation for another repo is refused" "" coordinator pin rec-legacy M1 ghe.example.com/o/other#27
+rec_refuse "legacy: a confirmation for another issue is refused" "" coordinator pin rec-legacy M1 ghe.example.com/o/r#28
+rec_refuse "legacy: a confirmation with another slice is refused" "" coordinator pin rec-legacy M2 ghe.example.com/o/r#27
+check "legacy: the refused confirmations change nothing" reg_same "$recreg" "$before_legacy"
+check "legacy: the operator confirms the Enterprise host" rec_as "" coordinator pin rec-legacy M1 ghe.example.com/o/r#27
+check "legacy: the confirmation keeps the repo, the issue and the slice" \
+  jq -e '.["rec-legacy"].record_host == "ghe.example.com" and .["rec-legacy"].record_repo == "o/r" and .["rec-legacy"].shift_issue == 27 and .["rec-legacy"].slice == "M1"' "$recreg"
+rec_refuse "legacy: a second confirmation with another host is refused" "" coordinator pin rec-legacy M1 github.com/o/r#27
+before_confirmed=$(cksum <"$recreg")
+check "legacy: the same confirmation again is a no-op" rec_as "" coordinator pin rec-legacy M1 ghe.example.com/o/r#27
+check "legacy: the repeated confirmation changes nothing" reg_same "$recreg" "$before_confirmed"
+: >"$ghlog"
+rec_expect allow "legacy: after confirmation, a shift record posts to the confirmed Enterprise host" "$(rec_body rec-legacy)" rec-legacy record shift-comment ghe.example.com/o/r#27
+check "legacy: the post names ghe.example.com/o/r" grep -q -x -F -- 'issue comment 27 --repo ghe.example.com/o/r --body-file -' "$ghlog"
+rec_expect deny "legacy: after confirmation, the same issue on github.com is refused" "$(rec_body rec-legacy)" rec-legacy record shift-comment o/r#27
+cp "$recseed" "$recreg"
+
+# End to end, through the documented commands. The operator pins the shift to ghe.example.com/o/r.
+# The Enterprise review is registered with `review snapshot --pr <host>/...`, and its verdict is then
+# posted with `record verdict-comment` under the same host (allowed). A github.com verdict for the same
+# o/r#5 is refused. A registration that names an Enterprise PR without its host, or a github.com PR
+# for an Enterprise shift, is refused at registration, so no entry is written that could not authorize
+# a verdict.
+e2eseed=$tmp/records-e2e-seed.json
+e2erev=$tmp/records-e2e-reviews.json
+cat >"$e2eseed" <<'JSON'
+{
+  "rec-e2e": { "state": "active", "generation": 1, "slice": "M7" },
+  "rec-gh": { "state": "active", "generation": 1, "slice": "M8" }
+}
+JSON
+cp "$e2eseed" "$recreg"
+echo '{}' >"$e2erev"
+check "e2e: the operator pins the Enterprise shift" rec_as "" coordinator pin rec-e2e M7 ghe.example.com/o/r#7
+check "e2e: the operator pins the github.com shift" rec_as "" coordinator pin rec-gh M8 github.com/o/r#8
+REC_REVIEWS="$e2erev" rec_refuse "e2e: a hostless --pr is refused for the Enterprise shift at registration" \
+  rec-e2e review snapshot --pr o/r#5 rev-e2e-hostless "$src" "$snap_base" "$snap_head"
+REC_REVIEWS="$e2erev" rec_refuse "e2e: a github.com --pr is refused for the Enterprise shift at registration" \
+  rec-e2e review snapshot --pr github.com/o/r#5 rev-e2e-gh "$src" "$snap_base" "$snap_head"
+REC_REVIEWS="$e2erev" rec_refuse "e2e: an Enterprise --pr is refused for the github.com shift at registration" \
+  rec-gh review snapshot --pr ghe.example.com/o/r#5 rev-gh-ghe "$src" "$snap_base" "$snap_head"
+check "e2e: the refused registrations write no entry" \
+  jq -e 'has("rev-e2e-hostless") or has("rev-e2e-gh") or has("rev-gh-ghe") | not' "$e2erev"
+REC_REVIEWS="$e2erev" check "e2e: the Enterprise review is registered with the documented command" \
+  rec_as rec-e2e review snapshot --pr ghe.example.com/o/r#5 rev-e2e-ghe "$src" "$snap_base" "$snap_head"
+check "e2e: the entry names the Enterprise PR and the shift" \
+  jq -e '.["rev-e2e-ghe"].pr == "ghe.example.com/o/r#5" and .["rev-e2e-ghe"].coordinator == "rec-e2e"' "$e2erev"
+: >"$ghlog"
+REC_REVIEWS="$e2erev" rec_expect allow "e2e: the Enterprise verdict, posted with the documented command, is allowed" "$verdict_text" rec-e2e record verdict-comment ghe.example.com/o/r#5
+check "e2e: the verdict posts to ghe.example.com/o/r" grep -q -x -F -- 'pr comment 5 --repo ghe.example.com/o/r --body-file -' "$ghlog"
+REC_REVIEWS="$e2erev" rec_expect deny "e2e: the github.com verdict for the same o/r#5 is refused" "$verdict_text" rec-e2e record verdict-comment o/r#5
+REC_REVIEWS="$e2erev" rec_expect deny "e2e: the github.com form of the same PR is refused too" "$verdict_text" rec-e2e record verdict-comment github.com/o/r#5
+check "e2e: the refused github.com verdicts post nothing" bash -c "! grep -q 'pr comment 5 --repo github.com' '$ghlog'"
+REC_REVIEWS="$e2erev" check "e2e: a github.com shift registers its own PR with the documented command" \
+  rec_as rec-gh review snapshot --pr o/r#8 rev-gh-8 "$src" "$snap_base" "$snap_head"
+REC_REVIEWS="$e2erev" rec_expect allow "e2e: the github.com verdict of the github.com shift is allowed" "$(sed 's/^Tuple: 5 /Tuple: 8 /' <<<"$verdict_text")" rec-gh record verdict-comment o/r#8
+cp "$recseed" "$recreg"
+
+# Kinds and targets: only the two kinds, and only [<host>/]<owner>/<repo>#<number>.
 rec_expect deny "record: an unknown kind is refused" "$verdict_text" rec-fresh record merge o/r#5
 rec_expect deny "record: a target without a number is refused" "$shift_text" rec-fresh record shift-comment o/r
 rec_expect deny "record: issue 0 is refused" "$shift_text" rec-fresh record shift-comment o/r#0
@@ -5172,10 +5610,16 @@ check "record docs: the README host mapping names the registry form" \
   grep -q -F -- 'playbook-registry.sh record verdict-comment' "$readme"
 check "record docs: the README registry table lists record" \
   grep -q -F -- '| `record shift-comment\|verdict-comment' "$readme"
+check "host docs: no review or record target in the docs omits its host" \
+  bash -c "! grep -rEq '(^|[^/])<owner>/<repo>#' '$here/../../README.md' '$here/../../skills/orchestrate' '$here/../../skills/blind-review'"
+check "host docs: the orchestrate reviewer and verdict commands name the host" \
+  grep -q -F -- 'review snapshot --pr <host>/<owner>/<repo>#<pr> --branch review/<pr>-<short-head>' "$here/../../skills/orchestrate/SKILL.md"
+check "legacy docs: the README says a legacy pin refuses records until its host is confirmed once" \
+  grep -q -F -- 'refuses every record, on every host, until the operator confirms its host once' "$readme"
 check "pin docs: the README registry table lists coordinator pin, operator only" \
-  grep -q -F -- '| `coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>`' "$readme"
+  grep -q -F -- '| `coordinator pin <thread-id> <slice> <host>/<owner>/<repo>#<shift-issue>`' "$readme"
 check "pin docs: the shift-record reference gives the operator's pin command" \
-  grep -q -F -- 'playbook-registry.sh coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>' "$sr"
+  grep -q -F -- 'playbook-registry.sh coordinator pin <thread-id> <slice> <host>/<owner>/<repo>#<shift-issue>' "$sr"
 check "pin docs: a coordinator never runs coordinator pin, and a refused record is reported" \
   grep -q -F -- 'A coordinator never runs `coordinator pin`' "$sr"
 check "pin docs: SKILL.md says an unpinned shift waits on the operator and never bypasses the guard" \
@@ -5608,6 +6052,49 @@ check "host33: safe-cleanup defines the host of an item without a PR from the ta
   all_in 'any host it needs is the target repository URL `https://<host>/<owner>/<repo>`' "$am_sc"
 check "host33: the unchanged verdict-comment read in publish-pr 3A binds GH_HOST and -R inline" \
   all_in 'GH_HOST=<host> gh pr view <pr> -R <owner>/<repo> --json comments' "$cd_pub"
+# ── Coordinator MCP allowlist (#29): docs and the #28 follow-ups ──
+check "mcp docs: the README and SKILL.md no longer call the native PR comment tool unrestricted" \
+  lacks 'not restricted to the registry rule yet' "$readme" "$sk"
+check "mcp docs: the README says the coordinator guard denies the native PR comment to a coordinator" \
+  grep -q -F -- 'The coordinator guard denies this tool to a coordinator on every state' "$readme"
+check "mcp docs: SKILL.md says the guard denies the native PR comment on every state" \
+  grep -q -F -- 'the coordinator guard denies that tool to a coordinator on every state.' "$sk"
+check "mcp docs: decisions-chat posts a decision on the shift issue, not the Source line's issue" \
+  grep -q -F -- 'the **record issue**, which is always `<shift-issue>`' "$cd_dc"
+check "mcp docs: decisions-chat no longer records on the Source line's issue" \
+  lacks 'the issue in its Source line, or `<shift-issue>` when the Source is a PR' "$cd_dc"
+check "mcp docs: decisions-chat names the one shell form a coordinator uses for a decision" \
+  grep -q -F -- 'gh issue comment -R <host>/<owner>/<repo> <shift-issue> --body "<comment>"' "$cd_dc"
+check "mcp docs: the Notice path names the one shell form a draining coordinator uses" \
+  grep -q -F -- 'gh issue comment -R <host>/<owner>/<repo> <shift-issue> --body "Notice | ..."' "$sr"
+check "mcp docs: the README break-lock sentence says only stale-primary writes are refused" \
+  grep -q -F -- 'only the writes that must break a stale primary lock are refused' "$readme"
+check "lock fallback: the generic lock message no longer blames a live writer" \
+  lacks 'another live writer holds it' "$hooks/playbook-registry.sh"
+check "lock fallback: the generic lock message names both possible causes" \
+  grep -q -F -- 'it is held, or its stale lock could not be broken' "$hooks/playbook-registry.sh"
+
+# ── Decision readback across issues, and the wait deny (#33 round 1) ──
+check "readback: the record check also reads the record issue stored for an unacknowledged E-id" \
+  grep -q -F -- 'also, for an E-id that is still unacknowledged, on the record issue stored with that E-id' "$cd_dc"
+check "readback: every record-check read names the repository with -R" \
+  grep -q -F -- 'gh issue view -R <host>/<owner>/<repo> <issue> --json comments' "$cd_dc"
+check "readback: the unpinned readback form is gone" \
+  lacks 'gh issue view <shift-issue> --json comments' "$cd_dc"
+check "host docs: the verdict readback names the pinned host with -R" \
+  grep -q -F -- 'gh pr view <n> -R <host>/<owner>/<repo> --json comments' "$skill"
+check "host docs: the verdict record names the pinned host in its target" \
+  grep -q -F -- 'record verdict-comment <host>/<owner>/<repo>#<n>' "$skill"
+check "readback: every new write stays on the pinned shift issue" \
+  grep -q -F -- 'Every new write goes to `<shift-issue>`; a stored record issue is only read.' "$cd_dc"
+check "readback: the coordinator checks the shift issue and the relayed record issue before it posts" \
+  grep -q -F -- 'on `<shift-issue>` and on the record issue the relay names' "$cd_dc"
+check "readback: the re-send carries the stored record issue" \
+  grep -q -F -- 'and its stored record issue, to the active coordinator' "$cd_dc"
+check "wait docs: the README says the guard denies t3_thread_wait to a coordinator" \
+  grep -q -F -- 'the guard denies `t3_thread_wait`' "$readme"
+check "wait docs: the README no longer documents t3_thread_wait as the wait tool" \
+  lacks 'finishes \| `t3_thread_wait`' "$readme"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

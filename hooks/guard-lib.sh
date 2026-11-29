@@ -521,8 +521,10 @@ protected_branch() {
 # the separators are exact.
 #
 # WX matters for the screened text tools. A word's flag is a bit set:
-#   1: a character the shell would expand is unquoted: glob characters * ? [, brace {, tilde ~,
-#      and a $ that starts an expansion (see _dollar_expands; the double-quoted $ too).
+#   1: a character the shell would expand is unquoted: glob characters * ? [, brace {, a tilde ~ at
+#      the start of a word or right after an = or : (see the '~' case), and a $ that starts an
+#      expansion (see _dollar_expands; the double-quoted $ too, and a $'
+#      inside double quotes, which is literal to the shell but refused as an ANSI-C look-alike).
 #      Backslash-escaped and quoted characters are literal and not flagged. The shell passes such
 #      a word to the program as the words it expands to, so the argv can differ from W:
 #      `uniq *.txt` can become two operands, `sort $X` can become an option.
@@ -696,7 +698,9 @@ parse_command() {
             return 1
           fi
           cur+=$c
-          if _dollar_expands "${s:i+1:1}"; then curx=$((curx | 1)); fi
+          # Bash keeps a $ before ' literal inside double quotes. It is flagged anyway: the same text
+          # unquoted would be an ANSI-C string, so the guard refuses the look-alike rather than guess.
+          if _dollar_expands "${s:i+1:1}" || [ "${s:i+1:1}" = "'" ]; then curx=$((curx | 1)); fi
           ;;
         *) cur+=$c ;;
       esac
@@ -753,11 +757,20 @@ parse_command() {
               ;;
           esac
           ;;
-        '*' | '?' | '[' | '{' | '~')
-          # Glob, brace and tilde characters: the shell may expand them (see the header note).
+        '*' | '?' | '[' | '{')
+          # Glob and brace characters: the shell may expand them (see the header note).
           cur+=$c
           inword=1
           curx=$((curx | 1))
+          ;;
+        '~')
+          # A tilde expands at the start of a word and after = or : (x=~, PATH=a:~/b, --opt=~), since
+          # bash expands it in assignment-shaped words, arguments included. HEAD~1 and main~3 stay literal.
+          # A quoted or escaped = or : before the ~ is flagged too: conservative, the parser does not
+          # track the quoting of the character before the ~.
+          if [ -z "$cur" ] || [[ $cur == *[=:] ]]; then curx=$((curx | 1)); fi
+          cur+=$c
+          inword=1
           ;;
         ' ' | $'\t' | $'\r') _flush_word ;;
         $'\n' | ';' | '|' | '&' | '(' | ')')
