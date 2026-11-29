@@ -63,7 +63,7 @@ The **shift id** is a short token, not a time. Generation 1 derives it once from
 
 ## Renewal fields
 
-The renewal fields hold the generation state that `rotation.md` reads on every pass. Every record carries all three. Generation 1 writes them at shift start: `Generation: 1`, `Generation started` equal to the shift id, and `Baseline` from the thread header's counts now (`unknown` for a count the host cannot read).
+The renewal fields hold the generation state that `rotation.md` reads on every pass. Every record carries all three. Generation 1 writes them at shift start: `Generation: 1`, `Generation started` equal to the first record's `written` time (an ISO 8601 timestamp, never the shift id, which is a token), and `Baseline` from the thread header's counts now (`unknown` for a count the host cannot read). Every Generation 1 writer does the same, including a successor's takeover record. Only the legacy repair below sets `Generation started` to the shift id, because a legacy id is itself a timestamp.
 
 - **Generation started is fixed within a generation.** It changes only on a commit record (an in-place renewal) or a takeover record (a fenced renewal). Re-registering the coordinator, restarting it, reading the record, a repair, or a side chat update never changes it, and neither does the shift id. A restart that moves the start is a bug, and a reader that finds one reports it.
 - **Every new record copies the renewal fields of the newest trusted record unchanged.** A side chat update, a repair or a pending record therefore never resets the generation.

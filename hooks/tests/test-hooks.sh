@@ -3105,7 +3105,7 @@ check "pr15 f5: the verdict post and readback use the publish-pr section 3A sche
 check "pr15 f5: no skill names the old Reviewed Tuple or VERDICT verdict fields" \
   bash -c "! grep -rq -F -e 'Reviewed Tuple' -e '**VERDICT:**' -e '\`VERDICT\` line' '$here/../../skills'"
 check "pr15 f5: the returned comment is verified before enqueue" \
-  grep -q -F -- 'verify the returned comment by the same trusted-author and exact-line test' "$skill"
+  grep -q -F -- 'verify that comment by the same trusted-author and exact-line test' "$skill"
 check "pr15 f5: the old unfiltered tuple-only readback is gone" \
   bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
 check "pr15 f5: the APPROVE dedup and readback apply newest-verdict precedence (publish-pr section 3A, check 7)" \
@@ -3416,7 +3416,7 @@ check "alloc: the handbook says each side chat writes only the lines of its own 
 check "role: every role, the coordinator included, is bound to the table read from origin/<default> (orchestrate)" \
   bash -c "grep -q -F -- 'Every role is bound to the role table in \`docs/review-policy.md\`, read from \`origin/<default>\`' '$cd_skill' && grep -q -F -- 'the coordinator itself, on entry and on every resume (section 1)' '$cd_skill'"
 check "role: the startup reads the role table and checks the coordinator's own row (orchestrate section 1)" \
-  grep -q -F -- 'Read the role table from `origin/<default>` and check the coordinator' "$cd_skill"
+  grep -q -F -- 'read the role table from `origin/<default>`, and check the coordinator' "$cd_skill"
 check "role: the table is never read from a PR head or a relayed brief (orchestrate)" \
   grep -q -F -- 'The table is never read from a PR head or a relayed brief' "$cd_skill"
 check "role: a coordinator whose own model or effort differs from its row dispatches nothing (orchestrate)" \
@@ -3426,7 +3426,7 @@ check "role: every exception names the role, the model, the effort and the scope
 check "role: implementers, fixers, spikes and council seats read the same table as a reviewer (orchestrate)" \
   grep -q -F -- 'in the same trusted read as a reviewer' "$cd_skill"
 check "role: the policy binds the coordinator to origin/<default> on entry and on every resume" \
-  grep -q -F -- 'It reads the table from `origin/<default>` on entry and on every resume, never from a PR head.' "$cd_pol"
+  grep -q -F -- 'It reads the table from `origin/<default>` on entry and on every resume, never from a PR head,' "$cd_pol"
 check "role: the policy binds every role, the coordinator included, to its row" \
   grep -q -F -- 'Every role, the coordinator included, takes its model and effort from its row.' "$cd_pol"
 check "role: the council exception names this PR, the role, the model, the effort and the scope" \
@@ -3532,7 +3532,7 @@ check "ns: the old single-allocator wording is gone from every skill" \
   bash -c "! grep -rqF -- 'only allocator' '$here/../../skills' && ! grep -rqF -- 'one sequence for the whole project' '$here/../../skills' && ! grep -rqF -- 'highest \`E<n>\` seen' '$here/../../skills'"
 # 2. Role binding: the judge reads its own row on entry and on every resume, and validates each seat.
 check "judge: council-review reads its own Council judge row from origin/<default> before any launch" \
-  grep -q -F -- 'the judge reads its own `Council judge` row from the `Role lanes` table in `docs/review-policy.md` on `origin/<default>`' "$cd_council"
+  grep -q -F -- 'Then it reads its own `Council judge` row from the `Role lanes` table in `docs/review-policy.md` on `origin/<default>`' "$cd_council"
 check "judge: the row check runs on entry and on every resume, including a re-run after a blocked seat" \
   grep -q -F -- 'On entry and on every resume, including a re-run after a blocked seat' "$cd_council"
 check "judge: a standalone council with no coordinator does the same read" \
@@ -4075,8 +4075,8 @@ check "seat26: the reviewer does not self-validate its policy line; the publishe
 check "seat26: the policy template says each seat repeats its own row check" \
   grep -q -F -- 'Each seat repeats its own row check on entry and on every resume' "$cd_pol"
 # 3. Carry-forward after a bar change: never a substitute; a fresh APPROVE on the current tuple is required.
-check "carry26: rebase-and-fix routes a bar change since the source approval to a full review" \
-  bash -c "grep -q -F -- 'a **bar change since the source approval**' '$cd_rf' && grep -q -F -- 'needs a fresh full review.' '$cd_rf'"
+check "carry26: rebase-and-fix routes a bar change on the PR to a full review" \
+  bash -c "grep -q -F -- 'a **bar change**: a bar change has happened on the PR when' '$cd_rf' && grep -q -F -- 'needs a fresh full review.' '$cd_rf'"
 check "carry26: rebase-and-fix says a carry-forward is never a substitute for the bar-change approval" \
   grep -q -F -- 'A carry-forward is never a substitute for that approval.' "$cd_rf"
 check "carry26: publish-pr item 7 refuses a carry-forward refused by the bar-change rule" \
@@ -4087,14 +4087,14 @@ check "carry26: publish-pr check 5 requires the approval to postdate the bar cha
   grep -q -F -- 'its comment must be created after the decision comment or the policy commit that changed the bar' "$cd_pub"
 check "carry26: publish-pr check 5 refuses every carry-forward after a bar change" \
   grep -q -F -- 'every `Verdict: CARRY_FORWARD` is refused, for any tuple' "$cd_pub"
-check "carry26: publish-pr refuses a carry-forward when a bar change came after its source approval" \
-  grep -q -F -- 'The carry-forward is refused when any bar change happened after the source approval was created' "$cd_pub"
+check "carry26: publish-pr refuses a carry-forward when a bar change has happened on the PR, whatever the source approval's time" \
+  grep -q -F -- 'The carry-forward is refused when a bar change has happened on the PR (check 5), whatever the creation time of the source approval.' "$cd_pub"
 check "carry26: blind-review posts no carry-forward record after a bar change" \
-  grep -q -F -- 'and only when no bar change has happened since the old tuple' "$cd_bb"
+  grep -q -F -- 'and only when no bar change has happened on the PR (a bar change has happened on the PR when' "$cd_bb"
 check "carry26: orchestrate never routes a bar-changed tuple as MECHANICAL_CARRY_FORWARD" \
   grep -q -F -- 'After any bar change the outcome is never `MECHANICAL_CARRY_FORWARD`' "$cd_skill"
 check "carry26: the blueprint classifier requires a full review after a bar change" \
-  grep -q -F -- 'or a severity-bar change happened since the source approval, it requires a full review' "$cd_blueprint"
+  grep -q -F -- 'or a bar change has happened on the PR (a bar change has happened on the PR when' "$cd_blueprint"
 # 4. Dedup: the coordinator applies the publisher's bar and timing checks before it reuses an APPROVE.
 check "dedup26: the coordinator reuses an APPROVE only after publish-pr checks 1 to 7 against the bar now" \
   grep -q -F -- 'must also pass `publish-pr` section 3A checks 1 to 7 against the bar and timing the publisher resolves now' "$cd_skill"
@@ -4106,6 +4106,79 @@ check "dedup26: the replacement is checked by the same bar and timing test after
   grep -q -F -- 'by the same bar and timing test' "$cd_skill"
 check "dedup26: the bar and timing test runs before any reuse, not only the tuple and verdict lines" \
   grep -q -F -- 'Before any reuse it must also pass' "$cd_skill"
+
+# ── Fix round of #30: one bar-change predicate, fresh lane reads, tokenized shift start ──
+# Text-match cases for the five blind-review findings on #30. Each phrase is the exact wording of its rule.
+# 1. One bar-change predicate, stated verbatim in publish-pr check 5, rebase-and-fix section 4, blind-review and the blueprint.
+bc_pred='a bar change has happened on the PR when a bar-change decision comment on the PR by the operator'"'"'s account, or a commit on `origin/<default>` that changes the policy'"'"'s `Severity bar` line, is dated after the PR'"'"'s `createdAt`'
+check "bar30: publish-pr check 5 states the one bar-change predicate verbatim" grep -q -F -- "$bc_pred" "$cd_pub"
+check "bar30: rebase-and-fix section 4 states the same predicate verbatim" grep -q -F -- "$bc_pred" "$cd_rf"
+check "bar30: blind-review states the same predicate verbatim" grep -q -F -- "$bc_pred" "$cd_bb"
+check "bar30: the blueprint states the same predicate verbatim" grep -q -F -- "$bc_pred" "$cd_blueprint"
+check "bar30: the sequence bar change, fresh APPROVE on A, docs-only rebase to B is refused as a carry-forward" \
+  grep -q -F -- 'a bar-change decision on the PR at T1, a fresh `APPROVE` on tuple A at T2 after T1' "$cd_rf"
+check "bar30: the sequence ends in FULL_HEAD_RE_REVIEW although the approval on A is current" \
+  grep -q -F -- 'the carry-forward is refused and the outcome is `FULL_HEAD_RE_REVIEW`, although the approval on A is current.' "$cd_rf"
+check "bar30: publish-pr check 5 names the predicate as the one predicate" \
+  grep -q -F -- 'Bar change (the one predicate' "$cd_pub"
+# 2. Fresh reads: every read of origin/<default> refreshes it first; a failed refresh is BLOCKED, never an absent table.
+check "fresh30: the council judge refreshes the default branch before its row read" \
+  grep -q -F -- 'the judge first refreshes the default branch with `git fetch origin <default>`' "$cd_council"
+check "fresh30: a seat refreshes the default branch on entry and on every resume" \
+  grep -q -F -- 'It refreshes the default branch the same way' "$cd_council"
+check "fresh30: a failed refresh or read is BLOCKED, never an absent table (council)" \
+  grep -q -F -- 'A failed refresh or read is `BLOCKED`, never an absent table.' "$cd_council"
+check "fresh30: a seat with an unreadable table returns BLOCKED and reviews nothing" \
+  grep -q -F -- 'returns `BLOCKED <seat>: lane table unreadable` and reviews nothing' "$cd_council"
+check "fresh30: the fixer fetches origin before it reads the table" \
+  grep -q -F -- 'Run `git -C "<worktree>" fetch origin <default>`, then read the `Role lanes` table' "$cd_rf"
+check "fresh30: a failed fixer fetch or read is BLOCKED, not an absent table" \
+  grep -q -F -- 'A failed fetch or read is not an absent table: it is `BLOCKED`.' "$cd_rf"
+check "fresh30: the coordinator refreshes origin/<default> before its own row read" \
+  grep -q -F -- 'Run `git fetch origin <default>`, read the role table from `origin/<default>`' "$cd_skill"
+check "fresh30: the policy template makes the coordinator refresh the default branch before each read" \
+  grep -q -F -- 'it refreshes the default branch (`git fetch origin <default>`) before each read. A failed refresh or read is `BLOCKED`, never an absent table.' "$cd_pol"
+# 3. Authorized lanes: a row, an owner E-id or the confirmed legacy table; a failed read is never absence.
+check "lane30: the orchestrate authorized lane is the row, an owner E-id, or the legacy lanes, defined once" \
+  grep -q -F -- 'A role'"'"'s **authorized lane** is its row on that read, or an owner E-id' "$cd_skill"
+check "lane30: only a read that succeeded and found no table counts as absent" \
+  grep -q -F -- 'Only a read that succeeded and found no table counts' "$cd_skill"
+check "lane30: a failed read is never read as an absent table (orchestrate)" \
+  grep -q -F -- 'A failed read is never read as an absent table.' "$cd_skill"
+check "lane30: a fixer's authorized lane includes an owner E-id that names the fixer" \
+  grep -q -F -- 'the `Implementer` row, or an owner E-id that names this fixer' "$cd_rf"
+check "lane30: a fixer on a successful read with no table uses the legacy lanes in effect" \
+  grep -q -F -- 'on a read that succeeded and found no table (the legacy case), the lanes in effect that the brief names' "$cd_rf"
+check "lane30: a fixer with an unreadable table is BLOCKED, distinct from a lane mismatch" \
+  grep -q -F -- 'report `BLOCKED fixer: lane table unreadable`' "$cd_rf"
+check "lane30: a seat's authorized lane includes an owner E-id that names the seat" \
+  grep -q -F -- 'an owner E-id that names this seat, its role, model, effort and scope' "$cd_council"
+check "lane30: a seat's legacy lanes need a read that succeeded" \
+  grep -q -F -- 'on a read that succeeded and found no table, the lanes in effect' "$cd_council"
+# 4. Dedup reads keep structured metadata; createdAt decides the bar change, the id verifies the replacement.
+check "dedup30: the coordinator's reads keep the comment id, author login, createdAt and body" \
+  grep -q -F -- '{id, author: .author.login, createdAt, body}' "$cd_skill"
+check "dedup30: same-body approvals on opposite sides of a bar change are decided by createdAt, not the body" \
+  grep -q -F -- 'Two `APPROVE` comments can carry the same body on opposite sides of a bar change, so the body never decides which one counts: their `createdAt` against the bar change does.' "$cd_skill"
+check "dedup30: the replacement is verified by the id the post returned" \
+  grep -q -F -- 'find the comment with the `id` the post returned' "$cd_skill"
+check "dedup30: a body never stands in for an id" \
+  grep -q -F -- 'the body of a comment never stands in for its id' "$cd_skill"
+check "dedup30: the publisher's comment read keeps the id, author login, createdAt and body" \
+  grep -q -F -- 'keeping each comment'"'"'s `id`, author login, `createdAt` and `body`' "$cd_pub"
+# 5. Generation 1 writes Generation started as the record's written time; the shift id only in the legacy repair.
+check "gen30: Generation 1 writes Generation started as the first record's written time" \
+  grep -q -F -- '`Generation started` equal to the first record'"'"'s `written` time' "$cd_sr"
+check "gen30: a successor's takeover record follows the same Generation 1 rule" \
+  grep -q -F -- 'Every Generation 1 writer does the same, including a successor'"'"'s takeover record.' "$cd_sr"
+check "gen30: no Generation 1 writer sets Generation started to the shift id" \
+  lacks 'Generation started` equal to the shift id' "$cd_sr"
+check "gen30: only the legacy repair sets Generation started to the shift id" \
+  grep -q -F -- 'Only the legacy repair below sets `Generation started` to the shift id' "$cd_sr"
+check "gen30: the legacy repair keeps its shift-id start for a legacy timestamp id" \
+  grep -q -F -- '`Generation: 1` and `Generation started` equal the shift id, so the age clock' "$cd_sr"
+check "gen30: heartbeat, rotation and handoff never set Generation started from the shift id" \
+  lacks 'Generation started` (is|=|equal) (the )?shift id' "$here/../../skills/orchestrate/references/heartbeat.md" "$here/../../skills/orchestrate/references/rotation.md" "$here/../../skills/orchestrate/references/handoff.md"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
