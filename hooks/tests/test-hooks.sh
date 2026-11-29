@@ -2210,6 +2210,8 @@ check "conv: a verdict without the Severity bar line is invalid (blind-review)" 
   grep -q -F -- 'without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid' "$bb"
 check "conv: the REVIEW template carries the Severity bar line and its invalidity rule" \
   bash -c "grep -q -F -- '- **Severity bar:**' '$rev' && grep -q -F -- 'without the \`Reviewer:\`, \`Severity bar:\` and \`Read scope:\` lines is invalid' '$rev'"
+check "conv: the orchestrate checklist resolves the Severity bar line into every brief and rejects a mismatched verdict" \
+  bash -c "grep -q -F -- 'and the \`Severity bar:\` line from the default-branch policy or a recorded owner decision (\`default\` when neither sets one)' '$skill' && grep -q -F -- 'the returned \`Reviewer:\` and \`Severity bar:\` lines must each equal the one in the brief' '$skill'"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
