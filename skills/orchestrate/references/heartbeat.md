@@ -5,8 +5,11 @@ Read this when you schedule the heartbeat (`SKILL.md` section 1, step 7), or whe
 ## Scheduling
 
 - Schedule one 20-minute heartbeat bound to the coordinator thread, with the host's scheduled-task capability (`schedule_task` in the README host mapping), after the shift record exists (`SKILL.md` section 1, step 6). Delete it on retire (`delete_scheduled_task`).
-- The prompt holds no state: each run reads the shift record, so neither a later side chat nor a rotation edits the prompt.
+- The prompt holds no state: each run reads the shift record, so neither a later side chat nor a rotation edits the prompt. Holds, lanes and owner decisions are shift-record lines (`shift-record.md`, "Policy and ledger lines"), read on every run, never written into the prompt.
 - Each run evaluates rotation first (`rotation.md`), from the record's `Generation started` and `Baseline` and the thread's own header, so the heartbeat renews the shift without the registry. A prompt that does not match the v2 skeleton is stale: `SKILL.md` section 4, step 1 gates it before any of its steps run, and `heartbeat.template.md`, step 1 checks a record without renewal fields. A stale run reports `STALE HEARTBEAT` and dispatches nothing.
+- During a handoff the heartbeat runs only the handoff reconcile (`handoff.md`, reached through the gate in `SKILL.md` section 4, step 2, from template step 3).
+- **Legacy prompts.** A heartbeat whose prompt is not the current template is replaced once, at the start of a drain (`handoff.md`, Start, step 1), while the coordinator is still active. The registry freezes schedules during a drain, so no older prompt is left to run one.
+- A new shift writes a new heartbeat; an in-place renewal keeps it. A successor checks its own heartbeat after takeover (`shift-record.md`, "Successor checks after takeover").
 
 ## Migration
 
@@ -17,7 +20,6 @@ A heartbeat scheduled before `Template version: 2` has no version line, and its 
 3. The operator schedules a new heartbeat from the v2 template, with the six placeholders filled.
 
 With no heartbeat between steps 1 and 3, no rotation runs from a schedule, so keep that window short. The shift's start, its generation and its PR watches are not changed by the migration.
-- A new shift writes a new heartbeat; an in-place renewal keeps it. A successor checks its own heartbeat after takeover (`shift-record.md`, "Successor checks after takeover").
 
 ## Placeholders
 
