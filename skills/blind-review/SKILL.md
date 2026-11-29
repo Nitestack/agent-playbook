@@ -7,10 +7,11 @@ description: Run an independent, anti-anchored code review of one exact (PR, bas
 
 A reviewer checks one exact tuple and reports defects only. It works from a fresh context, reads a read-only snapshot, and never sees the author's self-assessment.
 
-## 1. Reviewer Independence (Single-Provider Default)
-- **Default:** a fresh context with read-only access, from the same provider as the author. That is independent enough. Do not require a second vendor or model family.
-- **Cross-family review is opt-in.** Use it only when the project has configured a second provider. It is never required, and a project with one subscription must still get full review.
-- A reviewer is independent when: it starts with no author transcript, it has no write tools, and it reads only the snapshot.
+## 1. Reviewer Policy and Independence
+- **Reviewer policy.** The reviewer's provider, model and effort come from the project's reviewer policy, `docs/review-policy.md` (template: `review-policy.template.md` in the `bootstrap-repo` skill). The row that matches the diff sets them. The coordinator reads that file from the default branch, never from the snapshot (a PR can change it), never edits it, and never picks a reviewer of its own.
+- **Reviewer line.** Before launch, the coordinator resolves the `Reviewer:` line (the row on the default branch, or the owner's recorded substitute) and writes it into the brief. The reviewer copies that line verbatim and never looks it up. A verdict whose line differs from the brief is rejected, and the gate stays closed.
+- **Unavailable reviewer.** If the listed reviewer cannot run (quota, outage, refused launch), the gate stays closed: no enqueue, no publish. Report `BLOCKED` to the owner. A substitute needs the owner's explicit approval, recorded on the PR before launch. Without that record, the tuple is not reviewed.
+- **Independence.** A reviewer is independent when it starts with no author transcript, it has no write tools, and it reads only the snapshot. Do not require a second vendor or model family. Cross-family review is opt-in through the policy, and a project with one subscription must still get full review.
 
 ## 2. Exact Snapshot (.git-free, Read-Only)
 Build the snapshot from the exact tree, not from a checkout, with one bare command. Do not capture its output into a variable (`review=$(...)`): the coordinator guard rejects command substitution. Read the printed roots from the command's output. On T3 Code, bind by branch:
@@ -20,8 +21,9 @@ playbook-registry.sh review snapshot --branch review/<pr>-<short-head> --with-ba
 It exports every tracked file of `head_oid` into `<snapshot>/tree/` in a fresh temporary directory outside any worktree, and registers that directory under the branch `review/<pr>-<short-head>`. The output is the snapshot root. Unlike `git archive`, the export applies no `export-ignore` or `export-subst` attributes, so every tracked file arrives unchanged; an incomplete export is refused. The diff is `<snapshot>/REVIEW.patch`, beside the tree. Everything inside the snapshot is read-only. A guarded coordinator may run it.
 
 On the plain CLI, bind by path instead. `review snapshot --worktree --with-base "$repo" "$base_oid" "$head_oid"` makes a detached review worktree at `head_oid` under the worktrees root and builds `<snapshot>` in its `.playbook-review/` subdirectory. It prints the worktree root on the first line and the snapshot root on the second. The worktree root is the path key, so the reviewer is guarded by its directory.
+- **Snapshot is mandatory.** The brief names the snapshot root as an absolute path. If that root is missing or does not exist, the reviewer outputs `BLOCKED | <tuple> | snapshot missing` and does not review the checkout or any other tree.
 - **Launch the reviewer.** On T3 Code, use `workspaceStrategy: {type: "worktree", branch: "review/<pr>-<short-head>", baseRef: "origin/<default>", startFromOrigin: true}` with the brief as `message`. T3 creates a checkout on that branch, which is only a launch directory: it holds no snapshot. The reviewer guard matches the session's branch before the reviewer's first call and confines Read, Grep and Glob to `<snapshot>`. On the CLI, start the agent with the worktree root as its working directory and the brief as its first prompt, so that the `.git` link and checkout sit outside `<snapshot>` and stay unreadable. Never send the brief after launch.
-- **Name the snapshot root in the brief** as an absolute path. The reviewer's Read, Grep and Glob calls must use paths inside it.
+- **Name the snapshot root in the brief** as an absolute path. The reviewer's Read, Grep and Glob calls must use paths inside it. The brief says `use blind-review`, never `use blind-review if available`: a reviewer that skips the skill reads the live checkout.
 - **Adopt a worktree** with `--worktree-dir <dir>` instead of `--worktree` when the coordinator created one with `git -c core.hooksPath=/dev/null worktree add --detach <path> <head_oid>` under the worktrees root. It must be clean and detached at `head_oid`, or the command refuses it.
 - **Add the base in the same call** with `--with-base`. It bundles `base/` (the exact `base_oid` tree) inside the same read-only snapshot. Never build a second snapshot for the base: it would replace the first registration.
 - **Commits on another host:** pass `--fetch <remote> <ref>` to fetch the named ref into the snapshot's source before export. Use it only when the commits are not in the local repository; it is opt-in.
@@ -29,14 +31,14 @@ On the plain CLI, bind by path instead. `review snapshot --worktree --with-base 
 - The reviewer guard confines Claude Code's Read, Grep and Glob to the snapshot. A Codex reviewer reads through its shell, which that guard denies, so do not use `--branch`, `--worktree`, `--worktree-dir` or `--path` for it. Build its snapshot under a label instead (`review snapshot codex-pr-<n> "$repo" "$base_oid" "$head_oid"`, without `--path`), which registers no directory, and start Codex in its read-only sandbox with the snapshot root as its working directory. The brief names the snapshot as the only read scope and requires the reviewer to report every snapshot path it read. The sandbox limits writes, not reads, so that scope is a brief requirement unless the host enforces a read boundary. `review remove codex-pr-<n>` tears it down. Set the read-only sandbox on the launch command, not in a config file inside the snapshot (section 2a).
 - `--path` without `--worktree` is the earlier CLI-only form: it builds the snapshot in a temporary directory and registers that root. T3 cannot launch into that root, because it is not a git worktree; on T3 use `--branch`.
 - Symlinks in the snapshot must not point outside it; the reviewer guard refuses paths that resolve outside, including a link to the worktree's `.git`.
-- **Teardown** after the verdict, once the reviewer has finished: on T3, `playbook-registry.sh review remove --branch review/<pr>-<short-head>` unregisters it, deletes the snapshot, removes the T3 worktree on that branch and deletes the branch when it has no commit beyond `origin/<default>`. On the CLI, `playbook-registry.sh review remove --path <worktree root>` does the same for a worktree. For a `--path` snapshot, pass its snapshot root instead.
+- **Teardown** after the final verdict (section 4a), once the reviewer has finished: on T3, `playbook-registry.sh review remove --branch review/<pr>-<short-head>` unregisters it, deletes the snapshot, removes the T3 worktree on that branch and deletes the branch when it has no commit beyond `origin/<default>`. On the CLI, `playbook-registry.sh review remove --path <worktree root>` does the same for a worktree. For a `--path` snapshot, pass its snapshot root instead.
 
 ## 2a. Read-Only Enforcement
 Details, the canary procedure and the hash command: `references/readonly-enforcement.md`. Read it when you set up a reviewer or probe, or when a launch is refused.
 - **Enforce read-only at the launch.** Use the CLI's read-only or sandbox option on the command line, or the host's launch options. Never rely only on settings or config files inside the snapshot: a CLI may ignore them in an untrusted directory.
 - **Never bypass.** No approval or sandbox bypass flag in a review launch or a probe spec. If the intended mode is refused, stop and report `BLOCKED` with the exact error. Do not retry in a looser mode.
 - **Canary check before use.** A canary write to the snapshot and to a directory outside it must be refused, in both a trusted and an untrusted launch-directory run, and a control run must succeed. Record the refusal output. Writes that are merely disabled do not test the deny rule.
-- **Tree hash.** Hash the snapshot before the reviewer starts and again after the verdict. Any change, or a hash that prints no digest, discards the verdict.
+- **Digests.** When the snapshot is built, before any launch, record the tree digest (root `<snapshot>/tree`) and the snapshot digest (root `<snapshot>`). Compute the snapshot digest before each reviewer run on the tuple and again after its verdict, including a final verdict issued after probes (section 4a). Any change, or a digest that prints nothing, discards the verdict. Probes check their scratch copy against the tree digest. Command and details: `references/readonly-enforcement.md`, "Snapshot and tree digests".
 - **Scratch user config.** A manual run that executes project commands sets `HOME` and `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` to scratch directories first, so nothing lands in the operator's real user config (see the reference).
 
 ## 3. Untrusted Input Rule
@@ -52,11 +54,19 @@ Read only:
 
 Focus on correctness, security boundaries, data integrity and AC coverage. Skip style and formatting. Respect documented Assumptions unless they break an AC, a security boundary or an invariant.
 
+## 4a. Adversarial Probes
+When the diff touches filesystem writes, an idempotence claim, a behaviour sentence in the docs, or a config or isolation rule, list the probes in `references/adversarial-probes.md` for that area. The reviewer is read-only and does not run them: the coordinator runs them in a probe child at the exact head, and their output comes back as evidence.
+
+A verdict that requests probes is **provisional**. Keep the snapshot. Once the probe child has finished, a read-only reviewer (the same one, or a fresh one on the same tuple) reads the attached results and issues the **final** verdict. Only the final verdict counts for handoff, and the snapshot is removed after it. A probe that cannot run stays `unmeasured` with a one-line reason, and the final verdict says so.
+
 ## 5. Output Format
 - **Reviewed Tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
+- **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief (section 1).
+- **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
-- **Verified Scope:** the files read and the commands run, with exit codes (when the reviewer has shell access).
+- **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
+- **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Findings (defects only, numbered):** `[SEVERITY] file:line: defect, impact, minimal fix`.
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
 
-A verdict counts only for the tuple it names. A new head needs new approval evidence: a new review of that head, or the evidence the `rebase-and-fix` classification defines.
+A verdict without both the `Reviewer:` and the `Read scope:` line is invalid. A verdict counts only for the tuple it names. A new head needs new approval evidence: a new review of that head, or the evidence the `rebase-and-fix` classification defines.
