@@ -613,6 +613,71 @@ as_thread "$ren" L-1 abort M-ESC >/dev/null 2>&1
 check "abort: the escalated owner resumes as active" jq -e '.["L-1"].state == "active" and (.["L-1"] | has("handoff_marker") | not)' "$ren"
 check "lock: no lock directory is left behind" test ! -e "$ren.lock"
 
+# Retire: the active coordinator ends its shift itself. It is refused unless the id is its
+# own thread, both confirmation flags are given, and no worker or review entry is registered.
+# retire_as <coordinator-registry> <worker-registry> <review-registry> <thread-id> <args...>
+retire_as() {
+  local coord=$1 wk=$2 rv=$3 thread=$4
+  shift 4
+  env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$coord" \
+    PLAYBOOK_WORKER_REGISTRY="$wk" PLAYBOOK_REVIEW_REGISTRY="$rv" T3CODE_THREAD_ID="$thread" \
+    bash "$hooks/playbook-registry.sh" "$@"
+}
+rt=$tmp/retire-coord.json
+rw=$tmp/retire-workers.json
+rr=$tmp/retire-reviews.json
+cat >"$rt" <<'JSON'
+{
+  "T-1": { "state": "active", "draining": false, "generation": 2,
+           "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-r" },
+  "T-2": { "state": "active", "draining": false, "generation": 1,
+           "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-x" }
+}
+JSON
+echo '{}' >"$rw"
+echo '{}' >"$rr"
+refuses "retire: refused without the confirmation flags" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1
+refuses "retire: refused with only one of the two flags" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children
+refuses "retire: refused for another coordinator's thread" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-2 --confirm-no-children --confirm-no-publishes
+refuses "retire: refused for an unknown option" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --force
+echo '{"branch:feat/live":{"branch":"feat/live"}}' >"$rw"
+refuses "retire: refused while a worker child is registered" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '{}' >"$rw"
+echo '{"review/9-abc1234":{"snapshot_root":"/nowhere"}}' >"$rr"
+refuses "retire: refused while a reviewer child is registered" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '{}' >"$rr"
+check "retire: an active coordinator with no registered children retires" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "retire: the entry is retired and timestamped" \
+  jq -e '.["T-1"].state == "retired" and (.["T-1"] | has("retired_at"))' "$rt"
+check "retire: keeps the other coordinator active" jq -e '.["T-2"].state == "active"' "$rt"
+check "retire: a second retire is a no-op" \
+  retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "retire: no lock directory is left behind" test ! -e "$rt.lock"
+
+# Guard: a coordinator may retire only its own thread. A retired one runs nothing but reads.
+rg=$tmp/retire-guard.json
+cp "$rt" "$rg"
+jq '.["T-1"] = {state: "active", draining: false, generation: 2, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}
+    | .["T-2"] = {state: "active", draining: false, generation: 1, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}' \
+  "$rg" >"$tmp/retire-guard.tmp" && mv "$tmp/retire-guard.tmp" "$rg"
+rg_t1=(PLAYBOOK_COORDINATOR_REGISTRY="$rg" T3CODE_THREAD_ID=T-1)
+rg_ret=$tmp/retire-guard-retired.json
+jq '.["T-1"].state = "retired"' "$rg" >"$rg_ret"
+expect_allow "retire guard: an active coordinator may retire its own thread" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator retire T-1 --confirm-no-children --confirm-no-publishes')" "${rg_t1[@]}"
+expect_deny "retire guard: an active coordinator may not retire another thread" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator retire T-2 --confirm-no-children --confirm-no-publishes')" "${rg_t1[@]}"
+expect_deny "retire guard: a retired coordinator may not retire again" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator retire T-1 --confirm-no-children --confirm-no-publishes')" \
+  PLAYBOOK_COORDINATOR_REGISTRY="$rg_ret" T3CODE_THREAD_ID=T-1
+
 # Full flow: drain -> bind-candidate -> candidate -> takeover -> retired.
 flow=$tmp/flow.json
 flow_p=(PLAYBOOK_COORDINATOR_REGISTRY="$flow" T3CODE_THREAD_ID=P)
