@@ -21,6 +21,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 2. For each behavioral AC, write or find a test that **fails without the change** (red), then make the smallest clean change that passes it (green).
 3. Never delete, skip, mark ignored or weaken an existing test.
 4. Keep tests and manual runs in throwaway temp directories and databases, with isolated git config. Never touch user data directories or global config.
+5. Never kill, renice or stop a process you did not start, even to free resources on a shared host. On resource pressure, report it and wait or ask.
 
 ## 3. Foreground Verification
 1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0.

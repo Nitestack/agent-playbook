@@ -21,7 +21,7 @@
 #   playbook-registry.sh review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review add <thread-id> <snapshot-root>
-#   playbook-registry.sh review remove --branch <branch> | --path <snapshot-root> | <thread-id>
+#   playbook-registry.sh review remove --branch <branch> [--keep-branch] | --path <snapshot-root> [--no-force] | <thread-id>
 #   playbook-registry.sh show coordinator|review|worker
 #
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
@@ -78,9 +78,12 @@
 # path key with it, in the same locked write. A second worktree on the same branch is
 # refused by its guard, and nothing is recorded for it. A branch can be registered once
 # per registry, and never a protected or the default branch. A review branch must start with `review/`. The
-# review teardown also removes the worktree T3 Code made on the review branch and
-# deletes the branch, when it holds no commit beyond origin/<default> and the worktree
-# is clean; otherwise both are kept and named on stderr.
+# review teardown removes the worktree T3 Code made on the review branch, without --force,
+# and deletes the branch when it holds no commit beyond origin/<default>; a branch with
+# commits is kept and named on stderr. When git refuses the worktree (dirty or locked) the
+# teardown exits 1 before anything is unregistered or deleted. `--keep-branch` does the same
+# but never deletes the branch. A caller
+# that owns the branch (safe-cleanup) deletes it afterwards with `git branch -d`.
 #
 # `review snapshot --worktree` is the form for a reviewer launched into a T3 Code
 # worktree (T3 accepts only git worktrees as a launch directory). It makes a detached
@@ -92,6 +95,11 @@
 # snapshot root. `--worktree-dir <dir>` takes a review worktree that a coordinator
 # created with `git worktree add --detach`, instead of making one. `review remove
 # --path <worktree-root>` removes the snapshot, the registration and the worktree.
+# `review remove --path <worktree-root> --no-force` is the non-forcing form that safe-cleanup
+# uses. It first refuses a locked worktree or, while its directory exists, one that holds anything
+# beyond the snapshot; only then does it delete the snapshot and run `git worktree remove` without
+# --force. A refusal exits 1, and the worktree, its snapshot and its registration all stay, so the
+# child stays guarded.
 
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -745,17 +753,57 @@ register_review() {
   return "$status"
 }
 
-# drop_worktree <common-dir> <worktree>: remove a review worktree. Only a worktree under
-# the worktrees root is removed; anything else is left in place with a warning.
+# drop_worktree <common-dir> <worktree> [force]: remove a review worktree. Only a worktree under
+# the worktrees root is removed; anything else is left in place with a warning. force = 1
+# (the default) passes --force; force = 0 lets git refuse a dirty or locked worktree. Returns
+# git's status; the caller decides whether a refusal is fatal.
 drop_worktree() {
-  local common=$1 wt=$2 root
+  local common=$1 wt=$2 force=${3:-1} root
   root=$(realpath -m -- "$(worktrees_root)") || die "cannot resolve the worktrees root"
   if [ "$wt" = "$root" ] || ! path_inside "$wt" "$root"; then
     echo "playbook-registry: $wt is outside $root; left in place" >&2
     return 0
   fi
-  git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove --force "$wt" >&2 \
-    || die "could not remove the review worktree $wt; remove it with git"
+  if [ "$force" = 1 ]; then
+    git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove --force "$wt" >&2
+  else
+    git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove "$wt" >&2
+  fi
+}
+
+# worktree_locked <common-dir> <worktree>: 0 when git lists the worktree as locked. A listing that
+# cannot be read counts as locked, so the caller refuses rather than deletes. git lists the path it
+# was given, so both sides are compared after realpath.
+worktree_locked() {
+  local listing line path=""
+  listing=$(git --git-dir="$1" worktree list --porcelain) || return 0
+  while IFS= read -r line; do
+    case $line in
+      'worktree '*) path=$(realpath -m -- "${line#worktree }") ;;
+      locked | 'locked '*)
+        if [ "$path" = "$2" ]; then return 0; fi
+        ;;
+    esac
+  done <<<"$listing"
+  return 1
+}
+
+# worktree_clean <worktree>: 0 when the worktree holds nothing but its snapshot, read the same way
+# as the safe-cleanup preflight. A status that cannot be read is not clean.
+worktree_clean() {
+  local status
+  status=$(git -C "$1" status --porcelain -- . ':(exclude).playbook-review') || return 1
+  [ -z "$status" ]
+}
+
+# drop_snapshot <root> <package-id>: delete a snapshot directory only when this package made
+# it. A snapshot that is already gone, or belongs to another package, is left alone.
+drop_snapshot() {
+  local root=$1 pid=$2
+  if [ -n "$root" ] && [ -n "$pid" ] && [ -f "$root/.playbook-snapshot" ] \
+    && [ "$(snapshot_package "$root")" = "$pid" ]; then
+    discard "$root"
+  fi
 }
 
 # undo_review <common-dir> <worktree> <created> <snapshot>: undo a failed review
@@ -764,7 +812,7 @@ drop_worktree() {
 undo_review() {
   [ -z "$4" ] || discard "$4"
   if [ "$3" = 1 ]; then
-    drop_worktree "$1" "$2"
+    drop_worktree "$1" "$2" || die "could not remove the review worktree $2; remove it with git"
   fi
 }
 
@@ -928,11 +976,18 @@ review_snapshot() {
   printf '%s\n' "$root"
 }
 
-# review_remove_key <key>: read and drop the entry under the lock, so a concurrent
-# rebind is not clobbered; then delete the snapshot only if this entry made it, and
-# the review worktree if the entry has one.
+# review_remove_key <key> [no-force]: read the entry under the lock, so a concurrent rebind is not
+# clobbered, then tear it down: the snapshot if this entry made it, the review worktree if the
+# entry has one, and last the entry itself.
+# A worktree git would refuse stops the teardown before anything is changed. The snapshot sits
+# inside the worktree (review_worktree), so the check is made first, not by git: with no-force = 1
+# (safe-cleanup) the worktree must be unlocked and, while its directory exists, hold nothing but the
+# snapshot; only then is the snapshot deleted and the worktree removed without --force. An absent
+# directory has no status to read, so git alone decides there. The forced teardown refuses only
+# a locked worktree, which --force does not override. A refusal exits 1, and the worktree, the
+# entry and the snapshot all stay, so the child stays guarded.
 review_remove_key() {
-  local key=$1 root="" pid="" wt="" common=""
+  local key=$1 no_force=${2:-0} root="" pid="" wt="" common=""
   lock_take "$reviews"
   if [ -r "$reviews" ]; then
     if ! jq -e --arg k "$key" 'has($k)' "$reviews" >/dev/null 2>&1; then
@@ -943,17 +998,33 @@ review_remove_key() {
     wt=$(jq -r --arg k "$key" '.[$k].worktree // ""' "$reviews" 2>/dev/null) || wt=""
     common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
   fi
+  if [ -n "$wt" ] && [ -n "$common" ]; then
+    if [ "$no_force" = 1 ]; then
+      # With the directory gone there is no status to read: git alone decides (it refuses a lock,
+      # and removes an unlocked record), and the entry is dropped only after git has succeeded.
+      if worktree_locked "$common" "$wt" || { [ -e "$wt" ] && ! worktree_clean "$wt"; }; then
+        lock_release
+        die "review worktree $wt is dirty, locked or not removable without --force; it is kept and stays registered, and its snapshot is kept too"
+      fi
+      drop_snapshot "$root" "$pid"
+      if ! drop_worktree "$common" "$wt" 0; then
+        lock_release
+        die "review worktree $wt was refused after its snapshot was deleted; it is kept and stays registered"
+      fi
+      wt=""
+    elif worktree_locked "$common" "$wt"; then
+      lock_release
+      die "review worktree $wt is locked; it is kept and stays registered, and its snapshot is kept too"
+    fi
+  fi
   if ! write_registry "$reviews" "$JQ_KEY_DROP" --arg k "$key"; then
     lock_release
     die "could not update $reviews"
   fi
   lock_release
-  if [ -n "$root" ] && [ -n "$pid" ] && [ -f "$root/.playbook-snapshot" ] \
-    && [ "$(snapshot_package "$root")" = "$pid" ]; then
-    discard "$root"
-  fi
+  drop_snapshot "$root" "$pid"
   if [ -n "$wt" ] && [ -n "$common" ]; then
-    drop_worktree "$common" "$wt"
+    drop_worktree "$common" "$wt" || die "could not remove the review worktree $wt; remove it with git"
   fi
 }
 
@@ -981,24 +1052,28 @@ register_branch_review() {
   return "$status"
 }
 
-# drop_review_branch <common-dir> <branch>: remove the worktree that holds the review
-# branch (T3 Code made it; git refuses a dirty one), then delete the branch when it has
-# no commit beyond origin/<default>. Anything else is kept and named on stderr.
-drop_review_branch() {
-  local common=$1 name=$2 ref default=${PLAYBOOK_DEFAULT_BRANCH:-main} listing main wt ahead
-  ref="refs/heads/$name"
-  listing=$(git --git-dir="$common" worktree list --porcelain) || {
-    echo "playbook-registry: cannot list the worktrees of $common; $ref is kept" >&2
-    return 0
-  }
+# drop_branch_worktree <common-dir> <branch>: remove the worktree that holds the review branch (T3
+# Code made it) without --force, so git refuses a dirty or locked one. A branch that no worktree
+# holds, or that only the main worktree holds, has nothing to remove. Returns git's status, or 1
+# when the worktrees cannot be listed.
+drop_branch_worktree() {
+  local common=$1 name=$2 listing main wt
+  listing=$(git --git-dir="$common" worktree list --porcelain) || return 1
   main=$(sed -n '1s/^worktree //p' <<<"$listing")
-  wt=$(awk -v r="branch $ref" '/^worktree /{p=substr($0, 10)} $0 == r {print p; exit}' <<<"$listing")
-  if [ -n "$wt" ] && [ "$wt" != "$main" ]; then
-    if ! git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove "$wt" >&2; then
-      echo "playbook-registry: review worktree $wt is not clean or not removable; $ref is kept" >&2
-      return 0
-    fi
+  wt=$(awk -v r="branch refs/heads/$name" '/^worktree /{p=substr($0, 10)} $0 == r {print p; exit}' <<<"$listing")
+  if [ -z "$wt" ] || [ "$wt" = "$main" ]; then
+    return 0
   fi
+  git -c core.hooksPath=/dev/null --git-dir="$common" worktree remove "$wt" >&2
+}
+
+# drop_review_branch <common-dir> <branch> [keep]: delete the branch when it has no commit beyond
+# origin/<default>. Anything else is kept and named on stderr. With keep = 1 the branch is never
+# deleted here (review remove --keep-branch). Its worktree was removed by drop_branch_worktree.
+drop_review_branch() {
+  local common=$1 name=$2 keep=${3:-0} ref default=${PLAYBOOK_DEFAULT_BRANCH:-main} ahead
+  ref="refs/heads/$name"
+  [ "$keep" = 1 ] && return 0
   git --git-dir="$common" rev-parse -q --verify "$ref" >/dev/null 2>&1 || return 0
   if ! git --git-dir="$common" rev-parse -q --verify "refs/remotes/origin/$default" >/dev/null 2>&1; then
     echo "playbook-registry: refs/remotes/origin/$default is missing; $ref is kept" >&2
@@ -1012,11 +1087,13 @@ drop_review_branch() {
   git -c core.hooksPath=/dev/null --git-dir="$common" branch -D -- "$name" >&2 || echo "playbook-registry: could not delete $ref" >&2
 }
 
-# review_remove_branch <branch>: the teardown of a branch-keyed review. It unregisters the
-# branch, deletes the snapshot when this review made it, then drops the review worktree
-# and branch (drop_review_branch). The registry entry is read and removed under one lock.
+# review_remove_branch <branch> [keep]: the teardown of a branch-keyed review. The worktree that holds
+# the branch goes first, without --force. If git refuses it (dirty or locked), nothing else changes:
+# the registration, the snapshot and the branch all stay, and the command exits 1. Otherwise the
+# registry entry is read and removed under one lock, the snapshot is deleted when this review made
+# it, and the branch is deleted unless keep = 1 (drop_review_branch).
 review_remove_branch() {
-  local name=$1 key root="" pid="" common=""
+  local name=$1 keep=${2:-0} key root="" pid="" common=""
   key="branch:$name"
   lock_take "$reviews"
   if [ -r "$reviews" ]; then
@@ -1027,32 +1104,51 @@ review_remove_branch() {
     pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
     common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
   fi
+  if [ -n "$common" ] && ! drop_branch_worktree "$common" "$name"; then
+    lock_release
+    die "review worktree of branch $name is dirty, locked or not removable; the branch, its worktree, its registration and its snapshot are kept"
+  fi
   if ! write_registry "$reviews" "$JQ_BRANCH_DROP" --arg k "$key" --arg b "$name"; then
     lock_release
     die "could not update $reviews"
   fi
   lock_release
-  if [ -n "$root" ] && [ -n "$pid" ] && [ -f "$root/.playbook-snapshot" ] \
-    && [ "$(snapshot_package "$root")" = "$pid" ]; then
-    discard "$root"
-  fi
+  drop_snapshot "$root" "$pid"
   if [ -n "$common" ]; then
-    drop_review_branch "$common" "$name"
+    drop_review_branch "$common" "$name" "$keep"
   fi
 }
 
-# review_remove <thread-id> | --path <snapshot-root> | --branch <branch>
+# review_remove <thread-id> | --path <snapshot-root> | --branch <branch> [--keep-branch]
 review_remove() {
-  local key
+  local key a
+  for a in "$@"; do
+    if [ "$a" = --keep-branch ]; then
+      [ $# -eq 3 ] && [ "$1" = --branch ] && [ -n "$2" ] && [ "$3" = --keep-branch ] \
+        || die "--keep-branch goes only after review remove --branch <branch>"
+      review_remove_branch "$2" 1
+      return
+    fi
+    if [ "$a" = --no-force ]; then
+      [ $# -eq 3 ] && [ "$1" = --path ] && [ -n "$2" ] && [ "$3" = --no-force ] \
+        || die "--no-force goes only after review remove --path <snapshot-root>"
+      key=$(realpath -m -- "$2") || die "cannot resolve $2"
+      review_remove_key "$key" 1
+      return
+    fi
+  done
+  # A stray argument is refused: an unrecognised option must not fall through to the forced teardown.
   if [ "$1" = --path ]; then
     [ -n "${2:-}" ] || die "the snapshot root must not be empty"
+    [ $# -eq 2 ] || die "review remove --path takes one snapshot root; --no-force is the only option after it"
     key=$(realpath -m -- "$2") || die "cannot resolve $2"
     review_remove_key "$key"
     return
   fi
   if [ "$1" = --branch ]; then
     [ -n "${2:-}" ] || die "the branch must not be empty"
-    review_remove_branch "$2"
+    [ $# -eq 2 ] || die "review remove --branch takes one branch; --keep-branch is the only option after it"
+    review_remove_branch "$2" 0
     return
   fi
   [ -n "$1" ] || die "the thread id must not be empty"
@@ -1245,7 +1341,9 @@ case $1 in
         review_snapshot "$@"
         ;;
       remove)
-        need $# 3 4
+        if [ "${5:-}" = --keep-branch ]; then need $# 5 5
+        elif [ "${5:-}" = --no-force ]; then need $# 5 5
+        else need $# 3 4; fi
         review_remove "${@:3}"
         ;;
       *) usage ;;

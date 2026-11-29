@@ -1574,6 +1574,143 @@ git -C "$wsrc" worktree prune
 unknown_out=$(wregistry bash "$hooks/playbook-registry.sh" review remove --path "$wwt" 2>&1)
 check "review remove: an unknown key is named, not silently ignored" grep -q 'no review registration' <<<"$unknown_out"
 
+# Non-forcing teardown (safe-cleanup): --no-force checks the worktree first. A dirty worktree is
+# refused before anything is deleted: the worktree and its registration stay and the command
+# exits 1. A clean worktree is then stripped of its snapshot and removed without --force.
+nf_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || nf_out=""
+nf_wt=$(sed -n 1p <<<"$nf_out")
+nf_snap=$(sed -n 2p <<<"$nf_out")
+check "no-force: a review worktree is built for the dirty case" test -n "$nf_wt" -a -d "$nf_snap/tree"
+echo dirty >"$nf_wt/dirty.txt"
+refuses "no-force: a dirty worktree is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$nf_wt" --no-force
+check "no-force: the refusal names the worktree and says it is kept" \
+  grep -q "review worktree $nf_wt is dirty, locked or not removable without --force; it is kept" "$tmp/refuse-err"
+check "no-force: the dirty worktree survives" test -f "$nf_wt/dirty.txt"
+check "no-force: git still lists the dirty worktree" \
+  bash -c "git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $nf_wt'"
+check "no-force: the registration survives the refusal" jq -e --arg k "$nf_wt" 'has($k)' "$wrev"
+rm -f -- "$nf_wt/dirty.txt"
+check "no-force: a clean worktree is removed" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$nf_wt" --no-force
+check "no-force: the clean worktree directory and snapshot are gone" test ! -e "$nf_wt" -a ! -e "$nf_snap"
+check "no-force: git no longer lists the removed worktree" \
+  bash -c "! git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $nf_wt'"
+check "no-force: the registration is gone after the removal" jq -e --arg k "$nf_wt" 'has($k) | not' "$wrev"
+
+# The default teardown is unchanged: it still removes a dirty review worktree with --force.
+df_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || df_out=""
+df_wt=$(sed -n 1p <<<"$df_out")
+echo dirty >"$df_wt/dirty.txt"
+check "default: a dirty review worktree is removed by review remove --path" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$df_wt"
+check "default: the dirty worktree directory is gone" test ! -e "$df_wt"
+check "default: the registration is gone" jq -e --arg k "$df_wt" 'has($k) | not' "$wrev"
+
+# A misspelt or stray option is refused. It must not fall through to the forced teardown.
+st_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || st_out=""
+st_wt=$(sed -n 1p <<<"$st_out")
+refuses "no-force: a misspelt --no-forc is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt" --no-forc
+refuses "no-force: a stray argument after --no-force is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt" --no-force extra
+refuses "no-force: a stray argument after --path is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt" extra
+refuses "no-force: --no-force cannot follow a thread id" wregistry bash "$hooks/playbook-registry.sh" review remove rv-x --no-force
+refuses "no-force: --no-force cannot follow a branch" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --branch review/9-x --no-force
+check "no-force: the refused forms leave the worktree in place" test -d "$st_wt"
+check "no-force: the refused forms leave the registration in place" jq -e --arg k "$st_wt" 'has($k)' "$wrev"
+check "no-force: the worktree is removed by the plain form afterwards" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt"
+
+# The safe-cleanup preflight exempts only the registered snapshot. A clean review worktree holds
+# only .playbook-review/, so the documented pathspec prints nothing and --no-force removes it.
+# One extra untracked file makes the pathspec print it, and git then refuses the removal.
+pf_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || pf_out=""
+pf_wt=$(sed -n 1p <<<"$pf_out")
+check "preflight: a review worktree is built with its snapshot" test -n "$pf_wt" -a -d "$pf_wt/.playbook-review/tree"
+check "preflight: a snapshot-only worktree passes the documented check" \
+  test -z "$(git -C "$pf_wt" status --porcelain -- . ':(exclude).playbook-review')"
+echo extra >"$pf_wt/extra.txt"
+check "preflight: an extra untracked file is reported by the documented check" \
+  test -n "$(git -C "$pf_wt" status --porcelain -- . ':(exclude).playbook-review')"
+refuses "preflight: --no-force refuses a worktree with an extra untracked file" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$pf_wt" --no-force
+check "preflight: the extra-file worktree survives the refusal" test -f "$pf_wt/extra.txt"
+rm -f -- "$pf_wt/extra.txt"
+check "preflight: --no-force removes the snapshot-only worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$pf_wt" --no-force
+check "preflight: the snapshot-only worktree directory is gone" test ! -e "$pf_wt"
+
+# A locked review worktree is clean, so only the lock makes git refuse it. Both teardowns refuse
+# it before anything is changed: the worktree, its registration and its snapshot all stay, and
+# the command exits 1. Nothing is deleted first and then reported as a success.
+lk_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || lk_out=""
+lk_wt=$(sed -n 1p <<<"$lk_out")
+lk_snap=$(sed -n 2p <<<"$lk_out")
+check "locked: a review worktree is built with its snapshot" test -n "$lk_wt" -a -d "$lk_snap/tree"
+git -C "$wsrc" worktree lock "$lk_wt"
+refuses "locked: --no-force refuses a locked worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$lk_wt" --no-force
+check "locked: the no-force refusal names the worktree and says it is kept" \
+  grep -q "review worktree $lk_wt is dirty, locked or not removable without --force; it is kept" "$tmp/refuse-err"
+check "locked: the no-force refusal keeps the snapshot" test -d "$lk_snap/tree"
+check "locked: the no-force refusal keeps the worktree" test -d "$lk_wt"
+check "locked: the no-force refusal keeps the registration" jq -e --arg k "$lk_wt" 'has($k)' "$wrev"
+refuses "locked: the forced teardown refuses a locked worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$lk_wt"
+check "locked: the forced refusal keeps the snapshot" test -d "$lk_snap/tree"
+check "locked: the forced refusal keeps the worktree" test -d "$lk_wt"
+check "locked: the forced refusal keeps the registration" jq -e --arg k "$lk_wt" 'has($k)' "$wrev"
+git -C "$wsrc" worktree unlock "$lk_wt"
+check "locked: once unlocked, --no-force removes the clean worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$lk_wt" --no-force
+check "locked: the unlocked worktree and its snapshot are gone" test ! -e "$lk_wt" -a ! -e "$lk_snap"
+check "locked: the unlocked worktree's registration is gone" jq -e --arg k "$lk_wt" 'has($k) | not' "$wrev"
+
+# An absent review worktree: its directory was removed, but git still has its record. The non-forcing
+# teardown cannot read a status from a missing directory, so git decides: unlocked, git removes the
+# record and the registration goes; locked, git refuses and nothing is unregistered. The snapshot
+# sits in the removed directory, so no in-directory check applies. Each variant gets its own worktree
+# because a removal is one-shot. A read-only snapshot needs chmod before rm -rf.
+abs_mk() {
+  wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err" | sed -n 1p
+}
+abs_nf=$(abs_mk) || abs_nf=""
+check "absent: a review worktree is built for the no-force case" test -n "$abs_nf" -a -d "$abs_nf/.playbook-review/tree"
+chmod -R u+w -- "$abs_nf" && rm -rf -- "$abs_nf"
+check "absent: the directory is gone and git still lists the worktree" \
+  bash -c "test ! -e '$abs_nf' && git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_nf'"
+check "absent: --no-force removes the registration once git accepts the removal" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_nf" --no-force
+check "absent: git no longer lists the removed worktree" \
+  bash -c "! git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_nf'"
+check "absent: the no-force teardown removes the registration" jq -e --arg k "$abs_nf" 'has($k) | not' "$wrev"
+
+abs_fc=$(abs_mk) || abs_fc=""
+check "absent: a review worktree is built for the forced case" test -n "$abs_fc" -a -d "$abs_fc/.playbook-review/tree"
+chmod -R u+w -- "$abs_fc" && rm -rf -- "$abs_fc"
+check "absent: the forced teardown removes the registration" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_fc"
+check "absent: the forced teardown leaves git no record of the worktree" \
+  bash -c "! git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_fc'"
+check "absent: the forced teardown removes the registration entry" jq -e --arg k "$abs_fc" 'has($k) | not' "$wrev"
+
+abs_lk=$(abs_mk) || abs_lk=""
+check "absent locked: a review worktree is built for the lock case" test -n "$abs_lk" -a -d "$abs_lk/.playbook-review/tree"
+git -C "$wsrc" worktree lock "$abs_lk"
+chmod -R u+w -- "$abs_lk" && rm -rf -- "$abs_lk"
+refuses "absent locked: --no-force refuses a locked worktree whose directory is gone" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_lk" --no-force
+check "absent locked: the refusal keeps the registration" jq -e --arg k "$abs_lk" 'has($k)' "$wrev"
+check "absent locked: the refusal keeps git's record of the locked worktree" \
+  bash -c "git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_lk'"
+git -C "$wsrc" worktree unlock "$abs_lk"
+check "absent locked: once unlocked, --no-force removes the registration" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_lk" --no-force
+check "absent locked: the unlocked teardown removes the registration entry" jq -e --arg k "$abs_lk" 'has($k) | not' "$wrev"
+
 # ── Branch keys: a child T3 Code launches on a branch is bound by that branch ──
 # T3 Code creates the child's worktree at launch on the named branch, so the registry
 # keys "branch:<name>" and the guards match the branch of the session directory. A
@@ -1746,6 +1883,100 @@ check "branch teardown: a kept branch is not deleted" git -C "$bkrepo" rev-parse
 check "branch teardown: the kept review's snapshot is deleted" test ! -e "$keep_root"
 check "branch teardown: the kept review's registration is gone" jq -e 'has("branch:review/2-keep") | not' "$bkrev"
 check "branch teardown: the kept branch's stderr names it" grep -q 'review/2-keep' "$tmp/teardown-err"
+# --keep-branch: the registration, the snapshot and the clean worktree go, and the branch stays.
+# origin/main moves to the head first, so review/3-kb has no commit beyond it. The default
+# teardown would then delete it with -D; only --keep-branch can keep it.
+git -C "$bkrepo" update-ref refs/remotes/origin/main "$bkhead"
+git -C "$bkrepo" worktree add -q -b review/3-kb "$bk/wt-kb" "$bkhead"
+kb_root=$(bkreg_run review snapshot --branch review/3-kb "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || kb_root=""
+check "keep-branch: the snapshot is registered" test -n "$kb_root" -a -d "$kb_root/tree"
+check "keep-branch: the teardown succeeds" bkreg_run review remove --branch review/3-kb --keep-branch
+check "keep-branch: the branch is kept, not deleted with -D" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/3-kb
+check "keep-branch: the registration is gone" jq -e 'has("branch:review/3-kb") | not' "$bkrev"
+check "keep-branch: the snapshot is deleted" test ! -e "$kb_root"
+check "keep-branch: the clean worktree is removed" \
+  bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-kb'"
+check "keep-branch: git branch -d, the caller's own rule, deletes it afterwards" \
+  git -C "$bkrepo" branch -d review/3-kb
+# The same setup without --keep-branch deletes the branch, so the case above discriminates.
+git -C "$bkrepo" worktree add -q -b review/4-dflt "$bk/wt-dflt" "$bkhead"
+dflt_root=$(bkreg_run review snapshot --branch review/4-dflt "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || dflt_root=""
+check "default teardown: the snapshot is registered" test -n "$dflt_root" -a -d "$dflt_root/tree"
+check "default teardown: the teardown succeeds" bkreg_run review remove --branch review/4-dflt
+check "default teardown: the branch with no commit beyond origin/main is deleted" \
+  bash -c "! git -C '$bkrepo' rev-parse -q --verify refs/heads/review/4-dflt"
+# A locked review worktree is refused by the branch teardown, with --keep-branch and without it,
+# before anything is unregistered or deleted: the registration, the snapshot, the worktree and the
+# branch all stay, and the command exits 1. The worktree is clean, so only the lock refuses it.
+git -C "$bkrepo" worktree add -q -b review/5-lock "$bk/wt-lock" "$bkhead"
+lock_root=$(bkreg_run review snapshot --branch review/5-lock "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || lock_root=""
+check "locked branch: the snapshot is registered" test -n "$lock_root" -a -d "$lock_root/tree"
+git -C "$bkrepo" worktree lock "$bk/wt-lock"
+refuses "locked branch: --keep-branch refuses a locked worktree" \
+  bkreg_run review remove --branch review/5-lock --keep-branch
+check "locked branch: the keep-branch refusal names the branch" grep -q 'review/5-lock' "$tmp/refuse-err"
+check "locked branch: the keep-branch refusal keeps the registration" jq -e 'has("branch:review/5-lock")' "$bkrev"
+check "locked branch: the keep-branch refusal keeps the snapshot" test -d "$lock_root/tree"
+check "locked branch: the keep-branch refusal keeps the locked worktree" \
+  bash -c "git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-lock'"
+check "locked branch: the keep-branch refusal keeps the branch" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/5-lock
+refuses "locked branch: the default teardown refuses a locked worktree too" \
+  bkreg_run review remove --branch review/5-lock
+check "locked branch: the default refusal keeps the registration" jq -e 'has("branch:review/5-lock")' "$bkrev"
+check "locked branch: the default refusal keeps the snapshot" test -d "$lock_root/tree"
+check "locked branch: the default refusal keeps the branch" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/5-lock
+git -C "$bkrepo" worktree unlock "$bk/wt-lock"
+check "locked branch: once unlocked, --keep-branch tears the review down" \
+  bkreg_run review remove --branch review/5-lock --keep-branch
+check "locked branch: the unlocked teardown keeps the branch" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/5-lock
+check "locked branch: the unlocked teardown deletes the snapshot" test ! -e "$lock_root"
+# An absent branch worktree (its directory removed, git still has the record): the teardown leaves the
+# check to git, which removes the unlocked record. Both --keep-branch and the default teardown
+# unregister, and a locked record is refused before anything is unregistered.
+git -C "$bkrepo" worktree add -q -b review/6-abs "$bk/wt-abs" "$bkhead"
+abs_root=$(bkreg_run review snapshot --branch review/6-abs "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || abs_root=""
+check "absent branch: the snapshot is registered" test -n "$abs_root" -a -d "$abs_root/tree"
+rm -rf -- "$bk/wt-abs"
+check "absent branch: the default teardown succeeds with the directory gone" \
+  bkreg_run review remove --branch review/6-abs
+check "absent branch: the registration is gone" jq -e 'has("branch:review/6-abs") | not' "$bkrev"
+check "absent branch: git no longer lists the removed worktree" \
+  bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-abs'"
+check "absent branch: the snapshot is deleted" test ! -e "$abs_root"
+git -C "$bkrepo" worktree add -q -b review/7-abs-kb "$bk/wt-abs-kb" "$bkhead"
+abs_kb_root=$(bkreg_run review snapshot --branch review/7-abs-kb "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || abs_kb_root=""
+check "absent keep-branch: the snapshot is registered" test -n "$abs_kb_root" -a -d "$abs_kb_root/tree"
+rm -rf -- "$bk/wt-abs-kb"
+check "absent keep-branch: --keep-branch succeeds with the directory gone" \
+  bkreg_run review remove --branch review/7-abs-kb --keep-branch
+check "absent keep-branch: the registration is gone" jq -e 'has("branch:review/7-abs-kb") | not' "$bkrev"
+check "absent keep-branch: git no longer lists the removed worktree" \
+  bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-abs-kb'"
+check "absent keep-branch: the branch is kept" git -C "$bkrepo" rev-parse -q --verify refs/heads/review/7-abs-kb
+git -C "$bkrepo" worktree add -q -b review/8-abs-lock "$bk/wt-abs-lock" "$bkhead"
+abs_lock_root=$(bkreg_run review snapshot --branch review/8-abs-lock "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || abs_lock_root=""
+check "absent locked branch: the snapshot is registered" test -n "$abs_lock_root" -a -d "$abs_lock_root/tree"
+git -C "$bkrepo" worktree lock "$bk/wt-abs-lock"
+rm -rf -- "$bk/wt-abs-lock"
+refuses "absent locked branch: --keep-branch refuses a locked record whose directory is gone" \
+  bkreg_run review remove --branch review/8-abs-lock --keep-branch
+check "absent locked branch: the refusal keeps the registration" jq -e 'has("branch:review/8-abs-lock")' "$bkrev"
+check "absent locked branch: the refusal keeps the branch" git -C "$bkrepo" rev-parse -q --verify refs/heads/review/8-abs-lock
+check "absent locked branch: the refusal keeps git's record" \
+  bash -c "git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-abs-lock'"
+git -C "$bkrepo" worktree unlock "$bk/wt-abs-lock"
+check "absent locked branch: once unlocked, --keep-branch tears the review down" \
+  bkreg_run review remove --branch review/8-abs-lock --keep-branch
+check "absent locked branch: the unlocked teardown removes the registration" jq -e 'has("branch:review/8-abs-lock") | not' "$bkrev"
+refuses "keep-branch: --keep-branch needs --branch" bkreg_run review remove --path "$tmp" --keep-branch
+refuses "keep-branch: --keep-branch cannot follow a thread id" bkreg_run review remove rv-x --keep-branch
+refuses "keep-branch: a bare --keep-branch is refused" bkreg_run review remove --keep-branch
+refuses "keep-branch: a stray argument after --keep-branch is refused" \
+  bkreg_run review remove --branch review/3-x --keep-branch extra
 check "branch teardown: worker remove --branch unregisters" bkreg_run worker remove --branch feature/b1
 GUARD_DIR=$bk/wt-a expect_allow "branch teardown: an unregistered branch is no longer guarded" "$WORKER" \
   "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
@@ -2212,6 +2443,45 @@ check "conv: the REVIEW template carries the Severity bar line and its invalidit
   bash -c "grep -q -F -- '- **Severity bar:**' '$rev' && grep -q -F -- 'without the \`Reviewer:\`, \`Severity bar:\` and \`Read scope:\` lines is invalid' '$rev'"
 check "conv: the orchestrate checklist resolves the Severity bar line into every brief and rejects a mismatched verdict" \
   bash -c "grep -q -F -- 'and the \`Severity bar:\` line from the default-branch policy or a recorded owner decision (\`default\` when neither sets one)' '$skill' && grep -q -F -- 'the returned \`Reviewer:\` and \`Severity bar:\` lines must each equal the one in the brief' '$skill'"
+# ── Safe-cleanup never deletes a branch with -D, directly or through the registry ──
+# Every `review remove --branch` line in the skill keeps the branch with --keep-branch, and
+# the skill names no `branch -D`, so the registry's own -D (for throwaway review branches)
+# is never reached from safe-cleanup.
+safe_skill=$here/../../skills/safe-cleanup/SKILL.md
+check "safe-cleanup: every review remove --branch it documents passes --keep-branch" \
+  bash -c "! grep -o -- 'review remove --branch[^\`]*' '$safe_skill' | grep -v -- '--keep-branch' | grep -q ."
+check "safe-cleanup: the skill documents the keep-branch teardown" \
+  grep -q -F -- 'review remove --branch review/<pr>-<short-head> --keep-branch' "$safe_skill"
+check "safe-cleanup: it names no branch -D or --delete --force" \
+  bash -c "! grep -E -- 'branch (-D|--delete --force)' '$safe_skill'"
+# Standalone and detached worktrees get the same ancestor, live-state and skip checks as branches.
+check "safe-cleanup: worktrees are checked by their actual HEAD" \
+  grep -q -F -- 'git -C <path> rev-parse HEAD' "$safe_skill"
+check "safe-cleanup: a detached worktree's HEAD must pass the ancestor or merged-PR check" \
+  grep -q -F -- 'For a detached worktree, the HEAD replaces the branch tip' "$safe_skill"
+check "safe-cleanup: a worktree whose HEAD fails a check is skipped and reported" \
+  grep -q -F -- 'A worktree whose HEAD fails a check is skipped and reported' "$safe_skill"
+check "safe-cleanup: worktree removal waits for the worktree checks" \
+  grep -q -F -- 'only after the worktree checks above pass' "$safe_skill"
+# A CLI review worktree is removed without --force: every review remove --path the skill names passes --no-force.
+check "safe-cleanup: every review remove --path it documents passes --no-force" \
+  bash -c "! grep -o -- 'review remove --path[^\`]*' '$safe_skill' | grep -v -- '--no-force' | grep -q ."
+check "safe-cleanup: the skill documents the non-forcing worktree teardown" \
+  grep -q -F -- 'review remove --path <worktree root> --no-force' "$safe_skill"
+# The preflight exempts only the registry-owned snapshot, and verifies it against the registry first.
+check "safe-cleanup: the preflight excludes only the .playbook-review snapshot path" \
+  grep -q -F -- "':(exclude).playbook-review'" "$safe_skill"
+check "safe-cleanup: the snapshot exemption is verified against the registry's snapshot_root" \
+  bash -c "grep -q -F -- 'show review' '$safe_skill' && grep -q -F -- 'snapshot_root' '$safe_skill'"
+# Tip binding: ticket-owned items match the lease SHA; items without a lease recheck the tip recorded at inventory.
+check "safe-cleanup: a ticket-owned item must match its recorded lease SHA" \
+  grep -q -F -- 'The tip must equal that recorded SHA' "$safe_skill"
+check "safe-cleanup: an item without a lease records its verified tip at inventory" \
+  grep -q -F -- 'record their verified tip at inventory' "$safe_skill"
+check "safe-cleanup: an item without a lease rechecks its tip right before deletion" \
+  grep -q -F -- 'delete only if it is unchanged' "$safe_skill"
+check "safe-cleanup: the lease binding no longer blocks items that have no ticket" \
+  bash -c "! grep -q -F -- 'recorded under the ticket' '$safe_skill'"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
