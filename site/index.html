@@ -135,7 +135,7 @@
     <div class="cards">
       <article class="card">
         <h3>Long orchestrator threads start coding</h3>
-        <p>After a few compactions, a coordinator forgets its role and starts editing files or debugging tests inline. <strong>Fix:</strong> one-command in-place shift renewal (<code>playbook-registry.sh renew</code>) plus a coordinator guard that blocks repo writes and builds.</p>
+        <p>After a few compactions, a coordinator forgets its role and starts editing files or debugging tests inline. <strong>Fix:</strong> in-place shift renewal recorded in the shift record, plus a coordinator guard that blocks repo writes and builds.</p>
       </article>
       <article class="card">
         <h3>Workers wander outside their worktree</h3>
@@ -233,7 +233,7 @@
         </ul>
         <h3>In-place renewal first, fenced rotation as fallback</h3>
         <ol class="steps">
-          <li><strong>Renew in place (default).</strong> Run <code>playbook-registry.sh renew</code> and refresh the thread in a fresh context (<code>freshContext</code> or <code>/clear</code>). The thread ID, guard, watches, heartbeat and live child callbacks stay intact.</li>
+          <li><strong>Renew in place (default).</strong> Post a pending shift record, then refresh the thread in a fresh context (<code>freshContext</code> or <code>/clear</code>). The thread ID, guard, watches, heartbeat and live child callbacks stay intact.</li>
           <li><strong>Freeze and drain (fallback).</strong> When the thread ID must change, run <code>playbook-registry.sh drain &lt;marker&gt;</code>, wait up to 15 minutes, cancel what is left and record <code>--cancelled</code>. After two forced rotations, escalate to the owner.</li>
           <li><strong>Launch the successor with the packet.</strong> Launch it with the compact handoff packet as its first message. Its first call, <code>coordinator add --marker &lt;handoff-marker&gt;</code>, binds it as a dispatch-disabled candidate while the shift drains.</li>
           <li><strong>Atomic takeover.</strong> After the successor recovers state and attaches its watches, <code>takeover</code> promotes it and sets the predecessor to <code>state: "retired"</code> so its guard keeps running. On failure before takeover, <code>abort</code> resumes the shift.</li>
@@ -513,7 +513,7 @@ done</code></pre>
       <div class="cli-box__head">
         <h3>Registry CLI quick reference</h3>
         <div class="cli-box__tabs" role="tablist" aria-label="Registry workflows">
-          <button type="button" class="pill" role="tab" data-cli-tab="renew" aria-selected="true">In-place renew</button>
+          <button type="button" class="pill" role="tab" data-cli-tab="renew" aria-selected="true">Shift rotation</button>
           <button type="button" class="pill" role="tab" data-cli-tab="rotate" aria-selected="false">New-thread rotation</button>
           <button type="button" class="pill" role="tab" data-cli-tab="review" aria-selected="false">Review snapshot</button>
           <button type="button" class="pill" role="tab" data-cli-tab="worker" aria-selected="false">Worker registry</button>
@@ -521,12 +521,11 @@ done</code></pre>
       </div>
 
       <div class="cli-box__panel" data-cli-panel="renew">
-        <p class="cli-box__desc">Check shift age, bump generation in place, then refresh context (<code>freshContext</code> or <code>/clear</code>) without draining healthy workers.</p>
+        <p class="cli-box__desc">Check the registry and shift age. A rotation is recorded in the shift record, then context is refreshed (<code>freshContext</code> or <code>/clear</code>) without draining healthy workers.</p>
         <div class="code-wrap">
           <button type="button" class="copy-btn" data-copy>Copy</button>
 <pre class="code"><code>hooks/playbook-registry.sh coordinator add &lt;thread-id&gt; [slice] [--marker &lt;handoff-marker&gt;]
-hooks/playbook-registry.sh status
-hooks/playbook-registry.sh renew</code></pre>
+hooks/playbook-registry.sh status</code></pre>
         </div>
       </div>
 

@@ -598,11 +598,19 @@ as_thread "$ren" L-1 renew >"$tmp/packet" 2>&1
 check "renew: prints a recovery packet for the thread" grep -qE 'thread: +L-1' "$tmp/packet"
 check "renew: the recovery packet is at most 10 lines" test "$(wc -l <"$tmp/packet")" -le 10
 check "renew: bumps the generation" jq -e '.["L-1"].generation == 4' "$ren"
-check "renew: resets started_at" jq -e '.["L-1"].started_at != "2020-01-01T00:00:00Z"' "$ren"
+check "renew: keeps started_at, the shift start" jq -e '.["L-1"].started_at == "2020-01-01T00:00:00Z"' "$ren"
 check "renew: keeps cancel_count and slice" jq -e '.["L-1"].cancel_count == 2 and .["L-1"].slice == "wave-9"' "$ren"
 check "renew: keeps the coordinator active" jq -e '.["L-1"].state == "active" and .["L-1"].draining == false' "$ren"
 as_thread "$ren" L-1 status >"$tmp/status-2"
-check "status: a fresh shift is not due for rotation" grep -qx 'ROTATE_DUE: no' "$tmp/status-2"
+check "status: a renew does not hide an overdue shift" grep -qx 'ROTATE_DUE: age>=6h' "$tmp/status-2"
+check "coordinator add: re-registering an enrolled thread succeeds" as_thread "$ren" L-1 coordinator add L-1
+check "coordinator add: re-registering keeps started_at" jq -e '.["L-1"].started_at == "2020-01-01T00:00:00Z"' "$ren"
+# A genuinely fresh registration is a new shift start, so it is not due for rotation.
+fresh=$tmp/fresh-registration.json
+printf '{}\n' >"$fresh"
+check "coordinator add: a fresh registration succeeds" as_thread "$fresh" F-1 coordinator add F-1
+as_thread "$fresh" F-1 status >"$tmp/status-fresh"
+check "status: a fresh registration is not due for rotation" grep -qx 'ROTATE_DUE: no' "$tmp/status-fresh"
 # status_fails <name> <stderr pattern> <registry>: status must exit 1 with that message.
 status_fails() {
   local name=$1 pat=$2 reg=$3 rc=0
@@ -678,6 +686,30 @@ echo '{}' >"$rw"
 echo '{"review/9-abc1234":{"snapshot_root":"/nowhere"}}' >"$rr"
 refuses "retire: refused while a reviewer child is registered" \
   retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '{}' >"$rr"
+# retire_exit <args...>: retire_as must exit 1 (refused), not 0.
+retire_exit() {
+  local rc=0
+  retire_as "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ]
+}
+# An empty or non-object child registry is unknown state, never "no children": retire exits 1
+# and the coordinator stays registered and active.
+: >"$rw"
+check "retire: a zero-byte worker registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '[]' >"$rw"
+check "retire: a JSON array worker registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '{}' >"$rw"
+: >"$rr"
+check "retire: a zero-byte review registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '[]' >"$rr"
+check "retire: a JSON array review registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "retire: the refused retires leave the coordinator registered and active" \
+  jq -e '.["T-1"].state == "active"' "$rt"
 echo '{}' >"$rr"
 check "retire: an active coordinator with no registered children retires" \
   retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
@@ -3016,6 +3048,233 @@ expect_deny_with "coord: a US (0x1f) byte in the command is refused; the reason 
   "control bytes" "$COORD" "$(bash_call "$(printf 'sort x\x1f-o\x1fout in')")" "${COORD_ENV[@]}"
 expect_deny_with "coord: an RS (0x1e) byte in the command is refused" \
   "control bytes" "$COORD" "$(bash_call "$(printf 'uniq a\x1eb')")" "${COORD_ENV[@]}"
+
+# ── Fix round 2 for PR #15: heartbeat gate, renewal fields, rotation result, verdict readback ──
+hb=$here/../../skills/bootstrap-repo/references/heartbeat.template.md
+rot=$here/../../skills/orchestrate/references/rotation.md
+readme=$here/../../README.md
+# f1: the shared gate runs on every scheduled run; a heartbeat is not found by its prompt prefix.
+check "pr15 f1: the template runs the shared stale-prompt gate on every scheduled run, whatever the first line" \
+  grep -q -F -- 'runs on every scheduled run, whatever the first line of the prompt says' "$hb"
+check "pr15 f1: the template's gate names the v2 step names it checks" \
+  grep -q -F -- '"Stale check and shift record", "Rotation first" and "Wakeup pass"' "$hb"
+check "pr15 f1: the shared gate identifies a heartbeat by its scheduled event, not its first line" \
+  grep -q -F -- 'judge it by that event, never by the prompt' "$skill"
+check "pr15 f1: the shared gate no longer identifies heartbeats by the prompt prefix" \
+  bash -c "! grep -q -F -- 'its prompt begins \`Heartbeat for orchestrator thread\`' '$skill'"
+# f2: all three renewal fields are checked before generic validation, on both paths.
+check "pr15 f2: the template checks all three renewal fields before validation" \
+  grep -q -F -- 'no `Generation:` line, no `Generation started:` line or no `Baseline:` line' "$hb"
+check "pr15 f2: the template no longer checks only two renewal fields" \
+  bash -c "! grep -q -F -- 'If the body has no \`Generation started:\` line' '$hb'"
+check "pr15 f2: the rotation pass checks the three renewal fields before validation" \
+  grep -q -F -- 'Check its three renewal fields (`Generation`, `Generation started` and `Baseline`) before any other validation' "$rot"
+# f3: rotation returns PROCEED or STOP, and both callers act only on that result.
+check "pr15 f3: the rotation pass defines the PROCEED and STOP result" \
+  grep -q -F -- '**Result.** Each pass returns exactly one result' "$rot"
+check "pr15 f3: an in-flight renewal under 20 minutes returns STOP, never PROCEED" \
+  grep -q -F -- 'otherwise: return `STOP`. The packet is still in flight' "$rot"
+check "pr15 f3: an unreadable record returns STOP" \
+  grep -q -F -- 'If it is unreadable, return `STOP`' "$rot"
+check "pr15 f3: the heartbeat continues only on PROCEED" \
+  grep -q -F -- 'Only `PROCEED` continues, and a read that failed is never `PROCEED`' "$hb"
+check "pr15 f3: the wakeup pass continues only on PROCEED" \
+  grep -q -F -- 'Only `PROCEED` continues.' "$skill"
+check "pr15 f3: the old retired-or-renewal-sent continue rule is gone from the heartbeat" \
+  bash -c "! grep -q -F -- 'If the pass retired the coordinator or sent a renewal' '$hb'"
+check "pr15 f3: the old retired-or-renewal-sent continue rule is gone from the wakeup pass" \
+  bash -c "! grep -q -F -- 'If it retires the coordinator or sends a renewal' '$skill'"
+# f4: the shared skill names the capability, not a provider's tool; the README maps it with repo and number.
+check "pr15 f4: no skill names a provider tool (mcp__ prefix)" \
+  bash -c "! grep -rq -F -- 'mcp__' '$here/../../skills'"
+check "pr15 f4: the shared skill asks for the PR comment with the repository and PR number" \
+  grep -q -F -- 'through the host'"'"'s PR comment capability, with the repository `<owner>/<repo>` and the PR number `<n>`' "$skill"
+check "pr15 f4: the README host mapping gives the concrete call with repository and number" \
+  grep -q -F -- 'with `repository` `<owner>/<repo>`, `number` the PR number' "$readme"
+# f5: the readback needs a trusted author and the exact verdict lines; the returned comment is verified.
+check "pr15 f5: the readback accepts only a comment by a trusted author" \
+  grep -q -F -- 'a comment by a trusted author (a login on the handbook' "$skill"
+check "pr15 f5: a comment from any other login never counts" \
+  grep -q -F -- 'A comment from any other login never counts' "$skill"
+check "pr15 f5: the readback needs an APPROVE record that publish-pr section 3A accepts for this tuple" \
+  grep -q -F -- 'is an `APPROVE` verdict record for this tuple that `publish-pr` section 3A accepts, checks 2 and 3 (its `Verdict:` and `Tuple:` lines)' "$skill"
+check "pr15 f5: the verdict post and readback use the publish-pr section 3A schema (blind-review section 5)" \
+  grep -q -F -- 'That record schema is the one of `blind-review` section 5, the same schema the post below uses and `publish-pr` section 3A validates' "$skill"
+check "pr15 f5: no skill names the old Reviewed Tuple or VERDICT verdict fields" \
+  bash -c "! grep -rq -F -e 'Reviewed Tuple' -e '**VERDICT:**' -e '\`VERDICT\` line' '$here/../../skills'"
+check "pr15 f5: the returned comment is verified before enqueue" \
+  grep -q -F -- 'verify the returned comment by the same trusted-author and exact-line test' "$skill"
+check "pr15 f5: the old unfiltered tuple-only readback is gone" \
+  bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
+check "pr15 f5: the APPROVE dedup and readback apply newest-verdict precedence (publish-pr section 3A, check 7)" \
+  grep -q -F -- 'The APPROVE must also be the newest verdict for the tuple (`publish-pr` section 3A, check 7)' "$skill"
+
+# ── Fix round 3 for PR #15: legacy schedules, unknown registry state, failed reads ──
+hbref=$here/../../skills/orchestrate/references/heartbeat.md
+shr=$here/../../skills/orchestrate/references/shift-record.md
+# f6: the gate checks the stored prompt before any of its steps runs; a legacy schedule runs none of them.
+check "pr15 f6: the gate checks the stored prompt before any step of that text is read or run" \
+  grep -q -F -- 'before any step of that text is read as an instruction or run, whatever the stored text says' "$skill"
+check "pr15 f6: a legacy scheduled prompt runs none of its own steps, including retire, teardown, post or dispatch" \
+  grep -q -F -- 'It runs none of its own steps, including a step that retires, tears down, posts or dispatches' "$skill"
+check "pr15 f6: the rollout deletes or rewrites every legacy heartbeat before v2 is adopted" \
+  grep -q -F -- 'every legacy heartbeat bound to this thread (one whose prompt lacks `Template version: 2`) is deleted or rewritten' "$skill"
+check "pr15 f6: the startup deletes a legacy heartbeat before the record repair" \
+  grep -q -F -- 'deletes it first, before the record repair' "$skill"
+check "pr15 f6: the migration deletes the legacy heartbeat as its first step" \
+  grep -q -F -- '1. **Delete the legacy heartbeat first.**' "$hbref"
+check "pr15 f6: the migration no longer claims a legacy heartbeat stops itself" \
+  bash -c "! grep -q -F -- 'If the old heartbeat runs before step 1' '$hbref'"
+check "pr15 f6: the startup no longer replaces a legacy heartbeat after the migration" \
+  bash -c "! grep -q -F -- 'replaces it, after the migration' '$skill'"
+# f7: an unknown registry state returns STOP wherever it is read; only a confirmed condition is a refusal.
+check "pr15 f7: a failed retire is unknown and returns STOP, not a refusal" \
+  grep -q -F -- 'Any other failure, including an unreadable registry' "$rot"
+check "pr15 f7: an unreadable registry is no longer listed among the refusals" \
+  bash -c "! grep -q -F -- 'or an unreadable registry): the shift is not over' '$rot'"
+check "pr15 f7: a refused retire is limited to the confirmed conditions" \
+  grep -q -F -- 'with a message that names one of these confirmed conditions' "$rot"
+check "pr15 f7: a confirmed unregistered thread continues the pass" \
+  grep -q -F -- 'A confirmed unregistered thread continues this pass' "$rot"
+check "pr15 f7: an unknown registry state on the pass itself returns STOP" \
+  grep -q -F -- 'An unknown result, including a failed read, returns `STOP`' "$rot"
+check "pr15 f7: a failed completeness read returns STOP" \
+  grep -q -F -- 'A read that fails makes completeness unknown, and the pass returns `STOP`' "$rot"
+check "pr15 f7: only a confirmed incomplete slice lets the pass continue" \
+  grep -q -F -- 'or a confirmed incomplete slice, does not end the pass' "$rot"
+check "pr15 f7: the old incomplete-slice continue rule is gone" \
+  bash -c "! grep -q -F -- 'or a slice that is not complete, does not end the pass' '$rot'"
+check "pr15 f7: a failed final record stops the pass before the retire runs" \
+  grep -q -F -- 'If it cannot be posted, return `STOP` before the retire runs' "$rot"
+check "pr15 f7: a failed correcting record stops the pass" \
+  grep -q -F -- 'If that record cannot be posted, return `STOP`' "$rot"
+check "pr15 f7: a failed post of the pending record stops the pass before the packet" \
+  grep -q -F -- 'A failed post stops the pass before the packet is sent' "$rot"
+check "pr15 f7: a commit record that cannot be posted stops the fresh context" \
+  grep -q -F -- 'If the commit record cannot be posted, stop.' "$rot"
+check "pr15 f7: a failed read is not an unknown count" \
+  grep -q -F -- 'A failed read (a tool error, a timeout or a value that does not parse) is not `unknown`' "$rot"
+check "pr15 f7: a count the host does not report fires nothing, and shift age still applies" \
+  grep -q -F -- 'its trigger fires nothing, and shift age still applies' "$rot"
+check "pr15 f7: PROCEED requires the header and the completeness reads" \
+  grep -q -F -- 'the thread header were all read, the completeness reads succeeded' "$rot"
+check "pr15 f7: a lookup that prints null is no record, and a pass treats it as unreadable" \
+  grep -q -F -- 'a successful lookup that finds no record (it prints `null`), are both unreadable here' "$rot"
+check "pr15 f7: a renewal, takeover or retire that cannot read the registry returns STOP" \
+  grep -q -F -- 'cannot read the registry is unknown, and the pass that sees it returns `STOP`' "$rot"
+check "pr15 f7: the shift record separates a failed lookup from a successful empty one" \
+  grep -q -F -- 'A failed lookup is never read as no record.' "$shr"
+check "pr15 f7: the shift record reads a null lookup as no record" \
+  grep -q -F -- 'prints `null` (jq' "$shr"
+check "pr15 f7: a successor stops when its read-back lookup fails" \
+  grep -q -F -- 'A failed lookup, or a record that does not validate, stops the successor' "$shr"
+check "pr15 f7: a successor schedules no heartbeat blind when the listing fails" \
+  grep -q -F -- 'schedule nothing blind' "$shr"
+check "pr15 f7: the heartbeat template treats a failed lookup or null output as unreadable" \
+  grep -q -F -- 'fails (non-zero exit), or prints nothing or `null`' "$hb"
+check "pr15 f7: the heartbeat template never reads a failed header read as PROCEED" \
+  grep -q -F -- 'a failed header read is a failed read, and it is never `PROCEED`' "$hb"
+check "pr15 f7: the heartbeat template refill launches nothing when the child listing fails" \
+  grep -q -F -- 'so the refill launches nothing in this run' "$hb"
+check "pr15 f7: the heartbeat template reports a failed child listing as unknown, not empty" \
+  grep -q -F -- 'report the child state as unknown, not as empty' "$hb"
+check "pr15 f7: the skill refill needs this run's child listing" \
+  grep -q -F -- 'launch nothing in this run' "$skill"
+
+# ── Fix round 4 (final) for PR #15: one read of each registry, and the legacy-schedule order ──
+# status_unknown <name> <registry>: status must exit 1 with the unreadable message, print nothing
+# on stdout, and never say the thread is not registered.
+status_unknown() {
+  local name=$1 reg=$2 rc=0
+  as_thread "$reg" T-9 status >"$tmp/unknown-out" 2>"$tmp/unknown-err" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -q -F -- 'cannot read or parse the coordinator registry' "$tmp/unknown-err" \
+    && ! grep -q -F -- 'not registered' "$tmp/unknown-err" && [ ! -s "$tmp/unknown-out" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $name -- exit $rc: $(cat "$tmp/unknown-err")"
+  fi
+}
+printf '{"T-9": ' >"$tmp/f8-truncated.json"
+status_unknown "status: a truncated registry is unknown, not not-registered" "$tmp/f8-truncated.json"
+printf '[]\n' >"$tmp/f8-array.json"
+status_unknown "status: a registry that is a JSON array is unknown, not not-registered" "$tmp/f8-array.json"
+printf 'null\n' >"$tmp/f8-null.json"
+status_unknown "status: a registry that is null is unknown, not not-registered" "$tmp/f8-null.json"
+printf '' >"$tmp/f8-empty.json"
+status_unknown "status: an empty registry file is unknown, not not-registered" "$tmp/f8-empty.json"
+printf '{"T-9": "not-an-entry"}\n' >"$tmp/f8-scalar-entry.json"
+status_unknown "status: an entry that is not an object is unknown, with no partial report" "$tmp/f8-scalar-entry.json"
+# A missing key is the only "not registered": the registry is valid and has no T-9.
+as_thread "$ren" T-9 status >/dev/null 2>"$tmp/f8-missing-err" || true
+check "status: a valid registry without the key says not registered" grep -q -F -- 'thread T-9 is not registered' "$tmp/f8-missing-err"
+check "status: a missing key is never reported as unreadable" bash -c "! grep -q -F -- 'cannot read' '$tmp/f8-missing-err'"
+# A review or worker registry that does not parse is refused, and nothing in it changes.
+f8_bad_reviews=$tmp/f8-bad-reviews.json
+printf '{"rev-1": ' >"$f8_bad_reviews"
+cp -- "$f8_bad_reviews" "$tmp/f8-bad-reviews.before"
+rc=0
+env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$ren" PLAYBOOK_REVIEW_REGISTRY="$f8_bad_reviews" \
+  T3CODE_THREAD_ID=L-1 bash "$hooks/playbook-registry.sh" review remove rev-1 >/dev/null 2>"$tmp/f8-review-err" || rc=$?
+check "review remove: a malformed review registry is refused" test "$rc" -ne 0
+check "review remove: a malformed review registry is left as it was" cmp -s -- "$tmp/f8-bad-reviews.before" "$f8_bad_reviews"
+check "review remove: the refusal does not claim the key is absent" bash -c "! grep -q -F -- 'no review registration' '$tmp/f8-review-err'"
+f8_bad_workers=$tmp/f8-bad-workers.json
+printf '{"branch:old": ' >"$f8_bad_workers"
+cp -- "$f8_bad_workers" "$tmp/f8-bad-workers.before"
+rc=0
+env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$ren" PLAYBOOK_WORKER_REGISTRY="$f8_bad_workers" \
+  PLAYBOOK_REVIEW_REGISTRY="$reviews_reg" T3CODE_THREAD_ID=L-1 bash "$hooks/playbook-registry.sh" worker add --branch feature/f8 \
+  >/dev/null 2>"$tmp/f8-worker-err" || rc=$?
+check "worker add --branch: a malformed worker registry is refused" test "$rc" -ne 0
+check "worker add --branch: a malformed worker registry is left as it was" cmp -s -- "$tmp/f8-bad-workers.before" "$f8_bad_workers"
+# Each command reads its registry once: the subcommands name the file only in their one read.
+hreg=$hooks/playbook-registry.sh
+check "f8: status reads the coordinator registry into one copy" \
+  grep -q -F -- 'doc=$(cat -- "$coordinators" 2>/dev/null) || doc=""' "$hreg"
+check "f8: status has no validate-then-read jq call" \
+  bash -c "! sed -n '/^status() {/,/^}/p' '$hreg' | grep -q -F -- 'jq -e'"
+check "f8: review removal reads each registry into one copy" \
+  grep -q -F -- 'doc=$(cat -- "$reviews" 2>/dev/null) || doc=""' "$hreg"
+check "f8: no registry read falls back to an empty value (realpath lookups are not registry reads)" \
+  bash -c "! grep -F -- '|| root=\"\"' '$hreg' | grep -q -v -F -- realpath && ! grep -q -F -- '|| entry_wt=\"\"' '$hreg' && ! grep -q -F -- '|| entry_br=\"\"' '$hreg'"
+check "f8: the own-entry guard refuses an unreadable file instead of skipping it" \
+  bash -c "! grep -q -F -- '[ -r \"\$file\" ]' '$hreg'"
+check "f8: the branch check no longer skips an unreadable registry" \
+  bash -c "! grep -q -F -- 'if [ -r \"\$1\" ] && jq' '$hreg'"
+check "f8: the coordinator retire reads each child registry in one call" \
+  grep -q -F -- 'jq -r -s '"'"'if length == 1 and (.[0] | type) == "object" then .[0] | keys | join(", ") else error("not one object") end'"'"' "$f"' "$hreg"
+# The startup: the legacy-schedule step runs before the shift record, and the record before the heartbeat.
+l5=$(grep -n -F -- '5. **Legacy schedules, before the shift record.**' "$skill" | cut -d: -f1)
+l6=$(grep -n -F -- '6. **Shift record.**' "$skill" | cut -d: -f1)
+l7=$(grep -n -F -- '7. Ensure a **thread-bound 20-minute heartbeat**' "$skill" | cut -d: -f1)
+check "f8 order: the legacy-schedule step is step 5" test -n "$l5"
+check "f8 order: the shift record is step 6, after the legacy step" test -n "$l6" -a -n "$l5" -a "$l5" -lt "$l6"
+check "f8 order: the heartbeat is step 7, after the shift record" test -n "$l7" -a -n "$l6" -a "$l6" -lt "$l7"
+check "f8 order: the legacy step does not read or validate the record until no legacy schedule is left" \
+  grep -q -F -- 'do not read, repair or validate the record, and do not schedule anything, until none is left' "$skill"
+check "f8 order: the legacy step stops the startup when it cannot delete or disable a legacy schedule" \
+  grep -q -F -- 'If it cannot be deleted or disabled, or the listing fails, stop this startup' "$skill"
+check "f8 order: a legacy record is repaired only after step 5" \
+  grep -q -F -- 'repair it only after step 5 has finished' "$skill"
+check "f8 order: the heartbeat step follows the valid record" \
+  grep -q -F -- 'after step 6 so its first run finds a valid record' "$skill"
+check "f8 order: the heartbeat step relies on the startup having removed legacy schedules" \
+  grep -q -F -- 'Step 5 has already removed every legacy heartbeat bound to this thread, so this step schedules only the v2 one.' "$skill"
+check "f8 order: the record reference names step 6" \
+  grep -q -F -- 'section 1, step 6, and section 5, step 4' "$shr"
+check "f8 order: the heartbeat reference names step 7" \
+  grep -q -F -- 'Read this when you schedule the heartbeat (`SKILL.md` section 1, step 7)' "$hbref"
+check "f8 order: the heartbeat migration deletes the legacy schedule in the startup, before the record" \
+  grep -q -F -- 'The startup does this in its step 5' "$hbref"
+check "f8 order: rotation states that a legacy prompt never reaches a pass" \
+  grep -q -F -- 'A legacy scheduled prompt (one without `Template version: 2`) never reaches these passes' "$rot"
+check "f8 order: rotation names the startup's legacy step" \
+  grep -q -F -- 'the startup deletes it before the record is read (`SKILL.md`, section 1, step 5)' "$rot"
+check "f8: rotation says status reads the registry once" \
+  grep -q -F -- '`status` reads the registry once and checks membership and reports from that same copy' "$rot"
+check "f8: rotation says only an explicit missing key is unregistered" \
+  grep -q -F -- 'Only an explicit missing key is unregistered.' "$rot"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

@@ -137,7 +137,7 @@
         label: 'playbook-registry.sh renew',
         cmd: 'Bash: playbook-registry.sh renew',
         allow: true,
-        reason: 'exit 0 — bumps generation, resets started_at, preserves cancel_count and prints the recovery packet.'
+        reason: 'exit 0 — bumps generation, keeps started_at, preserves cancel_count and prints the recovery packet. The shift protocol does not call it.'
       }
     ],
     worker: [

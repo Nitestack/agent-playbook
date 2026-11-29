@@ -27,7 +27,7 @@
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
 #
 # Coordinator lifecycle (entries of coordinator-threads.json):
-#   active     --renew--> active (new generation, started_at reset, cancel_count kept)
+#   active     --renew--> active (new generation, started_at kept, cancel_count kept)
 #   active     --drain <marker>--> draining (15 minute drain deadline)
 #   draining   --coordinator add <tid> --marker <m>--> tid is a candidate bound to the marker
 #                 (without the marker: another slice enrolls as active, the drained slice is refused)
@@ -197,6 +197,30 @@ field() {
   jq -r --arg t "$1" ".[\$t] | $2" "$coordinators"
 }
 
+# registry_membership <doc> <key>: prints "present" or "missing" for the copy of a registry
+# held in <doc>, or "invalid" when that copy is not exactly one JSON object (empty, malformed,
+# an array, a scalar or several values). The slurp (-s) makes the one-object test part of the
+# same read: an empty document has no value to test, so it is never taken for "no entry". Only
+# "missing" comes from a valid registry without the key, so a failed read is never taken for
+# an absent entry. Callers read the file once into <doc> and pass that copy to every check.
+registry_membership() {
+  local m=""
+  m=$(printf '%s' "$1" | jq -r -s --arg k "$2" \
+    'if length != 1 or (.[0] | type) != "object" then "invalid" elif (.[0] | has($k)) then "present" else "missing" end' 2>/dev/null) || m=""
+  case $m in
+    present | missing) printf '%s\n' "$m" ;;
+    *) printf 'invalid\n' ;;
+  esac
+}
+
+# registry_field <doc> <key> <jq expression>: the value of the expression applied to the entry
+# under <key> in the copy held in <doc>. It exits 1 when the copy is not exactly one JSON object,
+# so the caller dies instead of using an empty value.
+registry_field() {
+  printf '%s' "$1" | jq -r -s --arg k "$2" \
+    'if length == 1 and (.[0] | type) == "object" then (.[0] | .[$k] | '"$3"') else error("not one object") end' 2>/dev/null
+}
+
 require_caller() {
   local tid
   tid=$(thread_id)
@@ -342,8 +366,10 @@ coordinator_retire() {
     || die "coordinator retire needs --confirm-no-children and --confirm-no-publishes, after the host task listing and the publish records show nothing open"
   for f in "$workers" "$reviews"; do
     [ -e "$f" ] || continue
-    jq -e 'type == "object"' "$f" >/dev/null 2>&1 || die "cannot read $f; retire refuses until it is readable"
-    keys=$(jq -r 'keys | join(", ")' "$f") || die "cannot read $f"
+    # One read that also checks the shape: empty, malformed, an array or several values are
+    # unknown state, never "no children".
+    keys=$(jq -r -s 'if length == 1 and (.[0] | type) == "object" then .[0] | keys | join(", ") else error("not one object") end' "$f" 2>/dev/null) \
+      || die "cannot read $f; retire refuses until it is readable"
     [ -z "$keys" ] || live+=("$keys")
   done
   [ ${#live[@]} -eq 0 ] || die "coordinator retire refused: registered children are live: ${live[*]}"
@@ -369,16 +395,21 @@ coordinator_retire() {
 #   no coordinator registry at <path>                 the file is absent: confirmed unregistered
 #   thread <id> is not registered                     the file is valid and has no entry: confirmed unregistered
 #   cannot read or parse the coordinator registry ... unknown: stop and report, never unregistered
-# Any other failure (for example, no caller thread id) is unknown as well.
+# Any other failure (for example, no caller thread id) is unknown as well. The file is read
+# once: membership and the report both come from that copy, and nothing is printed on stdout
+# unless the report was built from it.
 status() {
-  local tid=${1:-}
+  local tid=${1:-} doc="" member="" out=""
   [ -n "$tid" ] || tid=$(require_caller)
   [ -e "$coordinators" ] || die "no coordinator registry at $coordinators"
-  jq -e 'type == "object"' "$coordinators" >/dev/null 2>&1 \
-    || die "cannot read or parse the coordinator registry at $coordinators"
-  jq -e --arg t "$tid" 'has($t)' "$coordinators" >/dev/null 2>&1 \
-    || die "thread $tid is not registered"
-  jq -r --arg t "$tid" --arg now "$(now_iso)" "$JQ_STATE"'
+  doc=$(cat -- "$coordinators" 2>/dev/null) || doc=""
+  member=$(registry_membership "$doc" "$tid")
+  case $member in
+    present) ;;
+    missing) die "thread $tid is not registered" ;;
+    *) die "cannot read or parse the coordinator registry at $coordinators" ;;
+  esac
+  out=$(printf '%s' "$doc" | jq -r --arg t "$tid" --arg now "$(now_iso)" "$JQ_STATE"'
     .[$t] as $e
     | ($e.started_at) as $s
     | (if $s then (($now | fromdateiso8601) - ($s | fromdateiso8601)) else null end) as $age
@@ -394,17 +425,20 @@ status() {
       + (if $e.drain_deadline then ["drain_deadline: \($e.drain_deadline)"] else [] end)
       + [(if ($age // -1) >= 21600 then "ROTATE_DUE: age>=6h" else "ROTATE_DUE: no" end)])
     | .[]
-  ' "$coordinators"
+  ') || die "cannot read or parse the coordinator registry at $coordinators"
+  printf '%s\n' "$out"
 }
 
-# renew: a registered active coordinator starts a new generation of its shift.
+# renew: a registered active coordinator starts a new generation of its shift. The shift start
+# (started_at) is kept: a renew is not a new shift, so it never hides an overdue shift from
+# `status`. Only a real rotation (a takeover, or a committed shift record) starts a new shift.
 renew() {
   local tid slice gen cc
   tid=$(require_caller)
   lock_take "$coordinators"
   if ! write_registry "$coordinators" "$JQ_STATE"'
     if has($t) and ((.[$t] | st) == "active") then
-      .[$t] |= (.generation = ((.generation // 1) + 1) | .started_at = $now | .state = "active" | .draining = false)
+      .[$t] |= (.generation = ((.generation // 1) + 1) | .state = "active" | .draining = false)
     else error("renew: \($t) is not a registered active coordinator") end
   ' --arg t "$tid" --arg now "$(now_iso)"; then
     lock_release
@@ -630,9 +664,14 @@ check_branch() {
 
 # branch_registered <file> <branch>: die when the registry already keys <branch>.
 branch_registered() {
-  if [ -r "$1" ] && jq -e --arg k "branch:$2" 'has($k)' "$1" >/dev/null 2>&1; then
-    die "branch $2 is already registered in $1"
-  fi
+  local file=$1 doc=""
+  [ -e "$file" ] || return 0
+  doc=$(cat -- "$file" 2>/dev/null) || doc=""
+  case $(registry_membership "$doc" "branch:$2") in
+    missing) ;;
+    present) die "branch $2 is already registered in $file" ;;
+    *) die "cannot read or parse $file; branch $2 cannot be checked" ;;
+  esac
 }
 
 # worker add --branch <branch>: registers the branch of a worker that T3 Code launches
@@ -987,16 +1026,28 @@ review_snapshot() {
 # a locked worktree, which --force does not override. A refusal exits 1, and the worktree, the
 # entry and the snapshot all stay, so the child stays guarded.
 review_remove_key() {
-  local key=$1 no_force=${2:-0} root="" pid="" wt="" common=""
+  local key=$1 no_force=${2:-0} doc="" member="" root="" pid="" wt="" common=""
   lock_take "$reviews"
-  if [ -r "$reviews" ]; then
-    if ! jq -e --arg k "$key" 'has($k)' "$reviews" >/dev/null 2>&1; then
-      echo "playbook-registry: no review registration for $key; a review worktree is removed by its root" >&2
-    fi
-    root=$(jq -r --arg k "$key" '.[$k].snapshot_root // ""' "$reviews" 2>/dev/null) || root=""
-    pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
-    wt=$(jq -r --arg k "$key" '.[$k].worktree // ""' "$reviews" 2>/dev/null) || wt=""
-    common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
+  if [ -e "$reviews" ]; then
+    # One read of the registry under the lock: the membership and every field come from $doc.
+    doc=$(cat -- "$reviews" 2>/dev/null) || doc=""
+    member=$(registry_membership "$doc" "$key")
+    case $member in
+      present)
+        root=$(registry_field "$doc" "$key" '.snapshot_root // ""') \
+          && pid=$(registry_field "$doc" "$key" '.package_id // ""') \
+          && wt=$(registry_field "$doc" "$key" '.worktree // ""') \
+          && common=$(registry_field "$doc" "$key" '.common_dir // ""') \
+          || { lock_release; die "cannot read the review entry for $key in $reviews; nothing is removed"; }
+        ;;
+      missing)
+        echo "playbook-registry: no review registration for $key; a review worktree is removed by its root" >&2
+        ;;
+      *)
+        lock_release
+        die "cannot read or parse $reviews; nothing is removed"
+        ;;
+    esac
   fi
   if [ -n "$wt" ] && [ -n "$common" ]; then
     if [ "$no_force" = 1 ]; then
@@ -1093,16 +1144,28 @@ drop_review_branch() {
 # registry entry is read and removed under one lock, the snapshot is deleted when this review made
 # it, and the branch is deleted unless keep = 1 (drop_review_branch).
 review_remove_branch() {
-  local name=$1 keep=${2:-0} key root="" pid="" common=""
+  local name=$1 keep=${2:-0} key doc="" member="" root="" pid="" common=""
   key="branch:$name"
   lock_take "$reviews"
-  if [ -r "$reviews" ]; then
-    if ! jq -e --arg k "$key" 'has($k)' "$reviews" >/dev/null 2>&1; then
-      echo "playbook-registry: no review registration for branch $name" >&2
-    fi
-    root=$(jq -r --arg k "$key" '.[$k].snapshot_root // ""' "$reviews" 2>/dev/null) || root=""
-    pid=$(jq -r --arg k "$key" '.[$k].package_id // ""' "$reviews" 2>/dev/null) || pid=""
-    common=$(jq -r --arg k "$key" '.[$k].common_dir // ""' "$reviews" 2>/dev/null) || common=""
+  if [ -e "$reviews" ]; then
+    # One read of the registry under the lock: the membership and every field come from $doc.
+    doc=$(cat -- "$reviews" 2>/dev/null) || doc=""
+    member=$(registry_membership "$doc" "$key")
+    case $member in
+      present)
+        root=$(registry_field "$doc" "$key" '.snapshot_root // ""') \
+          && pid=$(registry_field "$doc" "$key" '.package_id // ""') \
+          && common=$(registry_field "$doc" "$key" '.common_dir // ""') \
+          || { lock_release; die "cannot read the review entry for branch $name in $reviews; nothing is removed"; }
+        ;;
+      missing)
+        echo "playbook-registry: no review registration for branch $name" >&2
+        ;;
+      *)
+        lock_release
+        die "cannot read or parse $reviews; nothing is removed"
+        ;;
+    esac
   fi
   if [ -n "$common" ] && ! drop_branch_worktree "$common" "$name"; then
     lock_release
@@ -1194,7 +1257,7 @@ toplevel_or_self() {
 # session's directories are $PWD and $PLAYBOOK_WORKER_WORKTREE. Refused when one of them lies
 # inside the target, or, for a branch, when a session directory is on that branch.
 refuse_own_target() {
-  local kind=$1 mode=${3:-} val=${4:-} file="" tid="" target="" branch="" entry_wt="" entry_br="" cand own cur
+  local kind=$1 mode=${3:-} val=${4:-} file="" tid="" target="" branch="" entry_wt="" entry_br="" cand own cur doc=""
   case $kind in
     worker) file=$workers ;;
     review) file=$reviews ;;
@@ -1204,9 +1267,19 @@ refuse_own_target() {
     --branch) branch=$val ;;
     *)
       tid=$mode
-      if [ -n "$tid" ] && [ -r "$file" ]; then
-        entry_wt=$(jq -r --arg t "$tid" '.[$t].worktree // .[$t].snapshot_root // ""' "$file" 2>/dev/null) || entry_wt=""
-        entry_br=$(jq -r --arg t "$tid" '.[$t].branch // ""' "$file" 2>/dev/null) || entry_br=""
+      if [ -n "$tid" ] && [ -e "$file" ]; then
+        # A file that cannot be read is refused, never taken as "no entry": the caller could
+        # then remove its own worktree. One read of the file feeds both fields.
+        doc=$(cat -- "$file" 2>/dev/null) || doc=""
+        case $(registry_membership "$doc" "$tid") in
+          present)
+            entry_wt=$(registry_field "$doc" "$tid" '.worktree // .snapshot_root // ""') \
+              && entry_br=$(registry_field "$doc" "$tid" '.branch // ""') \
+              || die "cannot read the entry for $tid in $file; this session's own entry cannot be checked"
+            ;;
+          missing) ;;
+          *) die "cannot read or parse $file; this session's own entry cannot be checked" ;;
+        esac
       fi
       if [ -n "$entry_wt" ]; then target=$(toplevel_or_self "$entry_wt"); fi
       branch=$entry_br
