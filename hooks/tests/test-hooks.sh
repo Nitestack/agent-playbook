@@ -2543,6 +2543,61 @@ check "conv: NIT never blocks, whatever the threshold" \
 check "conv: the REVIEW template states that a LOW blocks only at a LOW bar and a NIT never blocks" \
   bash -c "grep -q -F -- 'A \`LOW\` needs no evidence and blocks only when the bar is \`LOW\`' '$rev' && grep -q -F -- 'A \`NIT\` never blocks' '$rev'"
 
+# ── Council review: cycle count, precedence and the cap escalation ─────
+cr=$here/../../skills/council-review/SKILL.md
+check "council: the judge owns the cycle count and records it in the council record" \
+  grep -q -F -- 'The judge owns the count and records it in the council record' "$cr"
+check "council: the cycle count is cumulative per proposal across revisions and delta reviews" \
+  grep -q -F -- 'cumulative for one proposal across all its revisions and delta reviews' "$cr"
+check "council: a changed-sections review never restarts the count at cycle 1" \
+  grep -q -F -- 'A changed-sections review never restarts at cycle 1, and a seat cannot set or reset the count' "$cr"
+check "council: a changed-sections board is still a cycle (item 4 points to the count)" \
+  grep -q -F -- 'but a changed-sections board is still a cycle and is counted under item 5' "$cr"
+check "council: an owner decision overrides the review policy for the severity bar" \
+  grep -q -F -- 'A recorded owner decision overrides the review policy' "$cr"
+check "council: the default MED bar applies only when neither the decision nor the policy sets one" \
+  grep -q -F -- 'the default `MED` applies only when neither sets one' "$cr"
+check "council: an owner decision (E-id) overrides the policy cap, and 3 applies only when neither sets one" \
+  grep -q -F -- 'the default 3 applies only when neither sets one' "$cr"
+check "council: the cap escalation is a numbered list with one item per open finding" \
+  grep -q -F -- 'a numbered decision list with one item per open finding at or above the bar' "$cr"
+check "council: each cap-escalation item carries a fix, follow-up issue or accept disposition" \
+  grep -q -F -- '`fix`, `follow-up issue` or `accept` (with a recorded reason)' "$cr"
+check "council: a cap escalation holds when unanswered, also without a scope trade-off" \
+  grep -q -F -- 'The default when unanswered is **HOLD**, also when no scope trade-off is involved' "$cr"
+check "council: a cycle past the cap cites its owner decision id before it launches" \
+  grep -q -F -- 'Any answer that launches a cycle past the cap cites its E-id, recorded before that cycle launches' "$cr"
+check "council: the trade-off escalation is numbered and holds until answered" \
+  grep -q -F -- 'with a `(Recommended)` default for each item. **HOLD** until the owner answers' "$cr"
+check "council: the seat-failure escalation is a numbered owner decision that holds" \
+  grep -q -F -- '1. replace the seat, 2. accept a reduced quorum' "$cr"
+check "council: the summary records the cumulative cycle count and the open E-ids or HOLD" \
+  grep -q -F -- 'the cumulative cycle count and the cap (as recorded in the council record)' "$cr"
+check "council: a HIGH cap disposition is fix, remove the affected scope or HOLD/close, never accept or follow-up issue" \
+  grep -q -F -- 'For a HIGH finding it is `fix`, `remove the affected scope` or `HOLD/close` the proposal. The judge never recommends `accept` or `follow-up issue` for a HIGH.' "$cr"
+check "council: the MED and LOW cap dispositions keep fix, follow-up issue or accept with a recorded reason" \
+  grep -q -F -- 'For a MED or LOW finding the disposition is `fix`, `follow-up issue` or `accept` (with a recorded reason).' "$cr"
+check "council: a HIGH closes only by a fresh cycle that verifies it or an E-id that accepts or defers it" \
+  grep -q -F -- 'A HIGH closes only in one of two ways: (a) a fresh cycle (item 4) verifies its fix or its scope removal; (b) an explicit recorded owner decision id (E-id) accepts the named risk or defers it to a named follow-up issue.' "$cr"
+check "council: an E-id that orders a fix or a scope cut keeps the HIGH open until verified" \
+  grep -q -F -- 'An E-id that orders a fix or a scope cut does not close the HIGH: it stays open until a fresh cycle verifies the result under (a).' "$cr"
+check "council: a HIGH stays open until route (a) or (b) applies" \
+  grep -q -F -- 'Until (a) or (b) applies, a HIGH stays open.' "$cr"
+check "council: a HIGH is kept as a known open risk only when accepted or deferred" \
+  grep -q -F -- 'The record keeps an accepted or deferred HIGH as a known open risk, listed in the PR or proposal.' "$cr"
+check "council: silence or a general sounds-good does not close a HIGH" \
+  grep -q -F -- 'Silence, and a general "sounds good" to the list, do not close a HIGH.' "$cr"
+check "council: a scope removal for a HIGH is a scope cut with its E-id recorded before the revision" \
+  grep -q -F -- 'A scope removal is a scope cut, so its E-id is recorded before the revision, and the revision is verified by a new cycle (item 4).' "$cr"
+check "council: a HIGH is never rejected as out of scope or speculative without refuting evidence" \
+  grep -q -F -- 'A HIGH is never rejected as speculative or out of scope' "$cr"
+check "council: a HIGH accepted or deferred by an E-id is excluded from consensus but still listed as a known open risk" \
+  grep -q -F -- 'A HIGH that an E-id accepts or defers (section 3.5, item 5, route b) is closed for consensus and stays listed as a known open risk in the summary.' "$cr"
+check "council: an E-id that only orders a fix or scope cut does not close consensus for a HIGH" \
+  grep -q -F -- 'An E-id that only orders a fix or a scope cut does not close it: the HIGH blocks consensus until a fresh cycle verifies the result (route a).' "$cr"
+check "council: the summary lists each accepted or deferred HIGH with its E-id, and every open HIGH" \
+  grep -q -F -- 'the known open risks (each HIGH accepted or deferred by an E-id, with that id and any named follow-up issue, plus every HIGH still open)' "$cr"
+
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
 # passes after the fix. Fixtures are fresh per group; the round 1 worktrees are reused.
