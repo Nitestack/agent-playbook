@@ -1,12 +1,12 @@
 # PR Merge Reference
 
-Read this when `publish-pr` section 4 checks the rules, when a publish calls `gh pr merge` (sections 2 and 3 below), or when bootstrap chooses the merge method (section 1). Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6.1, equal to `<expected_base_oid>`), `<landed>` (the `mergeCommit.oid` after the merge). `<host>` is the PR's forge host (`publish-pr` section 1), and every `gh` call here runs under that binding: `GH_HOST=<host>` for each `gh pr` call and `--hostname <host>` for each `gh api` call.
+Read this when `publish-pr` section 4 checks the rules, when a publish calls `gh pr merge` (sections 2 and 3 below), or when bootstrap chooses the merge method (section 1). Placeholders: `<owner>/<repo>`, `<default>`, `<pr>`, `<method>`, `<expected_base_oid>`, `<expected_head_oid>`, `<worktree>`, `<pre_merge_tip>` (recorded in `publish-pr` 6.1, equal to `<expected_base_oid>`), `<landed>` (the `mergeCommit.oid` after the merge). `<host>` and `<owner>/<repo>` come from one URL. When a PR exists, that is the PR's URL, `https://<host>/<owner>/<repo>/pull/<pr>` (`publish-pr` section 1). When bootstrap runs before any PR exists, it is the target repository URL, `https://<host>/<owner>/<repo>`. In both cases every `gh` call here runs under that binding: `GH_HOST=<host>` for each `gh pr` call and `--hostname <host>` for each `gh api` call.
 
 ## 1. Rules and qualifying merge methods
 
 **Rule read.** `gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>` must succeed and return an array of `{type, parameters}` objects. Any other result is a failed read and stops the publish. A `merge_queue` type also stops it.
 
-**Qualifying merge methods (bootstrap only).** The method that bootstrap writes into `docs/orchestration.md` must qualify. A method qualifies only when all three hold:
+**Qualifying merge methods (bootstrap only).** The method that bootstrap writes into `docs/orchestration.md` must qualify. Bootstrap has no PR URL, so the reads below take `<host>` and `<owner>/<repo>` from the target repository URL `https://<host>/<owner>/<repo>` (header above). A method qualifies only when all three hold:
 1. The repository enables it (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`):
    ```bash
    gh api repos/<owner>/<repo> --jq '{merge: .allow_merge_commit, squash: .allow_squash_merge, rebase: .allow_rebase_merge}' --hostname <host>

@@ -5591,6 +5591,24 @@ check "host32: pr-merge-path defines <host> and binds every gh call under publis
 check "host32: safe-cleanup reads the PR with GH_HOST set to the PR URL host" \
   all_in 'Run that call with `GH_HOST=<host>` set, where `<host>` is the host of the item'"'"'s PR URL' "$am_sc"
 
+# ── Host source (#17 round 4): <host> comes from the PR URL when a PR exists, else from the target repository URL ──
+check "host33: pr-merge-path header takes <host> from the PR URL when a PR exists" \
+  all_in 'When a PR exists, that is the PR'"'"'s URL, `https://<host>/<owner>/<repo>/pull/<pr>`' "$cd_pr_merge"
+check "host33: pr-merge-path header takes <host> from the target repository URL before any PR exists" \
+  all_in 'When bootstrap runs before any PR exists, it is the target repository URL, `https://<host>/<owner>/<repo>`.' "$cd_pr_merge"
+check "host33: pr-merge-path section 1 says the bootstrap reads take <host> from the target repository URL" \
+  all_in 'Bootstrap has no PR URL, so the reads below take `<host>` and `<owner>/<repo>` from the target repository URL `https://<host>/<owner>/<repo>`' "$cd_pr_merge"
+check "host33: publish-pr section 1 keeps the PR URL as the publish source of <host>" \
+  all_in 'A publish always has a PR, so its source is that PR URL.' "$cd_pub"
+check "host33: publish-pr section 1 names the target repository URL as the bootstrap source" \
+  all_in 'there `<host>` and `<owner>/<repo>` come from the target repository URL `https://<host>/<owner>/<repo>` instead' "$cd_pub"
+check "host33: bootstrap-repo step 7 defines the host of its gh reads from the target repository URL" \
+  all_in 'take `<host>` and `<owner>/<repo>` from the target repository URL `https://<host>/<owner>/<repo>`, with `--hostname <host>` on each `gh api` call' "$cd_bs"
+check "host33: safe-cleanup defines the host of an item without a PR from the target repository URL" \
+  all_in 'any host it needs is the target repository URL `https://<host>/<owner>/<repo>`' "$am_sc"
+check "host33: the unchanged verdict-comment read in publish-pr 3A binds GH_HOST and -R inline" \
+  all_in 'GH_HOST=<host> gh pr view <pr> -R <owner>/<repo> --json comments' "$cd_pub"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
