@@ -4491,8 +4491,8 @@ check "s26: Generation started is the record time, not a copy of the shift id" \
 check "s26: the owner-decision example id carries the token, not a timestamp" \
   bash -c "grep -q -F -- 'Example: \`E-3f9a0c71b2e4-3\`' '$cd_dec' && ! grep -q -E -- 'E-2026-11-29T14' '$cd_dec'"
 # 2. Seat self-check: a council seat runs no shell (reviewer guard) and checks the values its judge passed in the brief.
-check "seat26: a council seat checks its row without a shell on entry and on every resume" \
-  grep -q -F -- '**Seat self-check, without a shell.** A seat runs under the reviewer guard' "$cd_council"
+check "seat26: a council seat checks its row without a shell on entry and on every launch" \
+  grep -q -F -- '**Seat self-check, without a shell.** A seat runs under the reviewer guard, which allows only Read, Grep and Glob inside the snapshot. So a seat runs no git command and no other shell command, on entry, on every launch (including a relaunch after a pause or a blocked seat) and at every other step.' "$cd_council"
 check "seat26: a seat that mismatches returns BLOCKED and reviews nothing" \
   grep -q -F -- 'returns `BLOCKED <seat>: lane mismatch` and reviews nothing' "$cd_council"
 check "seat26: a seat cannot re-read the default branch under the guard, so the judge's verified read is the authority" \
@@ -4506,7 +4506,7 @@ check "seat26: a fixer repeats the Implementer row check on entry and on every r
 check "seat26: the reviewer does not self-validate its policy line; the publisher does (blind-review)" \
   grep -q -F -- 'The reviewer cannot re-read the policy from its snapshot, so it does not validate this line itself' "$cd_bb"
 check "seat26: the policy template says each seat checks its brief with Read, Grep and Glob only" \
-  grep -q -F -- 'Each seat checks the row, model and effort its judge passed in the brief, with Read, Grep and Glob only and no shell' "$cd_pol"
+  grep -q -F -- 'Each seat checks the row, model and effort its judge passed in the brief, with Read, Grep and Glob only and no shell, on entry and on every launch (`council-review`, section 1, item 0). A paused seat is relaunched with a fresh judge brief, never resumed.' "$cd_pol"
 # 3. Content rule (date-free carry-forward): one rule, stated verbatim in five places, with no commit date or createdAt in it.
 cr_rule='Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple'"'"'s base, the target tuple'"'"'s base and the current default branch, and the source verdict'"'"'s `Severity bar` line names that same bar. Otherwise the target tuple needs a fresh review. If any of these reads fails, refuse carry-forward.'
 # count_in <text> <file> <n>: true when the text occurs at least n times in the file.
@@ -6147,6 +6147,60 @@ check "seat-shell: orchestrate's worker recipe is no longer run by a seat" \
   grep -q -F -- 'A council seat runs under the reviewer guard with no shell, so it never runs this recipe' "$cd_skill"
 check "seat-shell: the orchestrate worker recipe lists a fixer, a publisher and a judge only" \
   grep -q -F -- 'A child (a fixer, a publisher, or a judge outside a coordinator thread) uses the worker recipe' "$cd_skill"
+
+# ── Fix round of #31 review: Codex keeps its shell, freshness at every launch, one expected record ──
+# Text-match cases. Each phrase is the exact wording of its rule, so a rule that is reworded fails here.
+# 1. The no-shell rule binds a guard-bound reviewer. A Codex reviewer on a label-keyed snapshot keeps its read-only sandbox shell, scoped to the snapshot.
+check "codex31: blind-review section 0 scopes the no-shell rule to a guard-bound reviewer" \
+  grep -q -F -- 'Every step of a guard-bound reviewer (a Claude Code reviewer on a registered snapshot), this section included, uses Read, Grep and Glob inside the snapshot and runs no shell command' "$cd_bb"
+check "codex31: blind-review section 0 names the Codex reviewer's read-only sandbox shell, scoped to the snapshot" \
+  grep -q -F -- 'A Codex reviewer on a label-keyed snapshot (section 2) is not guard-bound. It runs these same steps through its read-only sandbox shell, scoped to the snapshot root by the brief, and it writes nothing.' "$cd_bb"
+check "codex31: blind-review item 1 lets a Codex reviewer check the snapshot with one read-only shell command" \
+  grep -q -F -- 'or, for a Codex reviewer, with one read-only shell command rooted at the snapshot root.' "$cd_bb"
+check "codex31: blind-review section 5 names the Codex reviewer's shell in Verified Scope" \
+  grep -q -F -- 'or, for a Codex reviewer, with its read-only sandbox shell scoped to the snapshot root' "$cd_bb"
+check "codex31: the Codex launch path keeps its read-only sandbox shell (blind-review section 2)" \
+  grep -q -F -- 'start Codex in its read-only sandbox with the snapshot root as its working directory' "$cd_bb"
+check "codex31: the detector passes the Codex sandbox sentence (control)" \
+  no_shell_hits <<<'It runs these same steps through its read-only sandbox shell, scoped to the snapshot root by the brief, and it writes nothing.'
+check "codex31: the detector passes the Codex item 1 wording (control)" \
+  no_shell_hits <<<'or, for a Codex reviewer, with one read-only shell command rooted at the snapshot root.'
+check "codex31: a reviewer is never resumed (blind-review section 0, item 3)" \
+  grep -q -F -- 'A reviewer that paused, for example at a usage limit, is never resumed.' "$cd_bb"
+# 2. Freshness at every launch: a paused seat is relaunched with a fresh judge brief, never resumed.
+check "fresh33: a paused council seat is never resumed, because its brief may be stale" \
+  grep -q -F -- 'A seat that paused, for example at a usage limit, is never resumed, because its brief describes a default-branch read that may now be stale. The judge relaunches it with a fresh brief.' "$cd_council"
+check "fresh33: the judge runs the refresh and the two-OID read again before every seat launch, including a relaunch" \
+  grep -q -F -- 'Before every seat launch, including a relaunch after a pause or a blocked seat, the judge runs the refresh and the two-OID read of this item again, validates the seat against that new read, and writes the new `<oid>`, the verified row and the record locator into the brief.' "$cd_council"
+check "fresh33: the judge never launches or relaunches a seat from an earlier read" \
+  grep -q -F -- 'A judge that stays active while the default branch moves therefore never launches or relaunches a seat from an earlier read.' "$cd_council"
+check "fresh33: the seat self-check runs on every launch, including a relaunch, and at every other step" \
+  grep -q -F -- 'on entry, on every launch (including a relaunch after a pause or a blocked seat) and at every other step.' "$cd_council"
+check "fresh33: orchestrate relaunches a paused council seat with a fresh judge brief, never resumed" \
+  grep -q -F -- 'A paused council seat is relaunched with a fresh judge brief and never resumed (`council-review`, section 1, item 0).' "$cd_skill"
+check "fresh33: the policy template relaunches a paused seat, never resumes it" \
+  grep -q -F -- 'A paused seat is relaunched with a fresh judge brief, never resumed.' "$cd_pol"
+# 3. One expected record per seat or fixer: a row, an owner E-id that replaces it, or the confirmed legacy lane.
+check "single33: council selects the expected record from exactly one of the row, the owner E-id or the legacy lanes" \
+  grep -q -F -- 'That row is the seat' "$cd_council"
+check "single33: an owner E-id that names the seat replaces its row" \
+  grep -q -F -- 'unless an owner E-id names the seat' "$cd_council"
+check "single33: the owner E-id replaces the row for that seat" \
+  grep -q -F -- 'which replaces the row for that seat.' "$cd_council"
+check "single33: the judge never names two expected records for one seat" \
+  grep -q -F -- 'The judge never names two records for one seat.' "$cd_council"
+check "single33: a seat with an E-id compares against that record only, so a row that differs does not block it" \
+  grep -q -F -- 'a row that differs from it does not block the seat.' "$cd_council"
+check "single33: a row mismatch with no owner E-id still returns lane mismatch (seat)" \
+  grep -q -F -- 'On a mismatch it returns `BLOCKED <seat>: lane mismatch` and reviews nothing.' "$cd_council"
+check "single33: the fixer's expected record is the row or the E-id, and an E-id replaces the Implementer row" \
+  grep -q -F -- 'replaces the `Implementer` row as the expected value, so a row that differs from that E-id does not block the fixer.' "$cd_rf"
+check "single33: the fixer compares its launch with exactly one record" \
+  grep -q -F -- 'Exactly one record sets the fixer' "$cd_rf"
+check "single33: orchestrate's expected model and effort come from exactly one record, an E-id replacing the row" \
+  grep -q -F -- 'The expected model and effort come from exactly one of those records: the row, an owner E-id that names the child (which replaces the row for that child), or the confirmed legacy lane.' "$cd_skill"
+check "single33: orchestrate's judge validates each seat against one expected record" \
+  grep -q -F -- 'validates each seat against its one expected record before launch (its row, or the owner E-id that replaces the row for that seat).' "$cd_skill"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
