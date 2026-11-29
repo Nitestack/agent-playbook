@@ -1,6 +1,6 @@
 # Automatic Rotation
 
-Read this when the heartbeat or the wakeup pass checks rotation (`SKILL.md` section 4, step 1), when a trigger fires, or when a slice completes. Every pass works from the shift record and the thread's own header, so renewal needs no registry. Rotation runs first on every wakeup, before any other step.
+Read this when the heartbeat or the wakeup pass checks rotation (`SKILL.md` section 4, step 1), when a trigger fires, or when a slice completes. Every pass works from the shift record and the thread's own header, so renewal needs no registry. Rotation runs first on every wakeup, before any other step. A legacy scheduled prompt (one without `Template version: 2`) never reaches these passes: the startup deletes it before the record is read (`SKILL.md`, section 1, step 5), and the stale-prompt gate (`SKILL.md`, section 4, step 1) stops it otherwise.
 
 ## Triggers
 
@@ -53,7 +53,7 @@ A repeated or late packet finds no matching pending record and is ignored. The t
 
 A slice is complete when no PR for it is open, no child is live, no publish is open, no E-id is open and the tracking issue has no open item for it. Nothing is deleted until the registry accepts the retire. Any read or write that fails in this procedure returns `STOP`, and no later step runs. Only a refusal named in step 3b is a refusal.
 
-1. **Registry state.** Run `playbook-registry.sh status` and read its exit code and stderr. This comes first, so a retired shift never depends on a host count:
+1. **Registry state.** Run `playbook-registry.sh status` and read its exit code and stderr. `status` reads the registry once and checks membership and reports from that same copy, so a registry that breaks during the command cannot turn a failed read into `not registered`. Only an explicit missing key is unregistered. This comes first, so a retired shift never depends on a host count:
    - exit 0 and `state: retired`: the retire already happened. Go to step 4, and run no check in step 2.
    - exit 0 with any other state: the thread is registered. Go to step 2. A draining or candidate entry is refused at step 3b.
    - exit 1 and `no coordinator registry at <path>`: the registry file is absent, so the thread is confirmed unregistered. Go to step 2.

@@ -1,6 +1,6 @@
 # Shift Record
 
-Read this when you post, read, validate or repair a shift record (`SKILL.md` section 1, step 5, and section 5, step 4). The coordinator, the heartbeat, the side chat and every successor use the same lookup and the same validation, so they all read one record.
+Read this when you post, read, validate or repair a shift record (`SKILL.md` section 1, step 6, and section 5, step 4). The coordinator, the heartbeat, the side chat and every successor use the same lookup and the same validation, so they all read one record.
 
 ## Trusted authors
 
@@ -21,7 +21,7 @@ The lookup must see the full comment list. Do not use a host issue-read tool for
 The lookup has three outcomes, and every reader keeps them apart. Check the command's exit status, not only its output, because a command substitution hides a failure:
 
 1. **A record body.** Validate it below.
-2. **No record.** The command exits 0 and prints `null` (jq's `last` of an empty list) or nothing. Only the first record of a shift may follow this outcome, at Generation 1 startup (`SKILL.md`, section 1, step 5). Everywhere else it is unreadable.
+2. **No record.** The command exits 0 and prints `null` (jq's `last` of an empty list) or nothing. Only the first record of a shift may follow this outcome, at Generation 1 startup (`SKILL.md`, section 1, step 6). Everywhere else it is unreadable.
 3. **A failed lookup.** The command exits non-zero, times out or prints an error. A failed lookup is never read as no record. The caller returns `STOP`, or reports `shift record unreadable`.
 
 ## Validation
@@ -74,7 +74,7 @@ Records are never edited. A stale record names a predecessor or a retired thread
 
 ## Legacy repair
 
-A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, after the legacy heartbeat is deleted (`references/heartbeat.md`, "Migration", step 1):
+A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, and only after the startup's legacy-schedule step has deleted the legacy heartbeat (`SKILL.md`, section 1, step 5; `references/heartbeat.md`, "Migration", step 1):
 
 - Post one record. Copy `Shift`, `Active coordinator`, `Side chat` and `Predecessor` unchanged from the newest trusted record, and copy any renewal line that record already has unchanged.
 - Add only the missing renewal lines. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.

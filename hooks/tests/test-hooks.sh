@@ -3096,6 +3096,101 @@ check "pr15 f7: the heartbeat template reports a failed child listing as unknown
 check "pr15 f7: the skill refill needs this run's child listing" \
   grep -q -F -- 'launch nothing in this run' "$skill"
 
+# ── Fix round 4 (final) for PR #15: one read of each registry, and the legacy-schedule order ──
+# status_unknown <name> <registry>: status must exit 1 with the unreadable message, print nothing
+# on stdout, and never say the thread is not registered.
+status_unknown() {
+  local name=$1 reg=$2 rc=0
+  as_thread "$reg" T-9 status >"$tmp/unknown-out" 2>"$tmp/unknown-err" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -q -F -- 'cannot read or parse the coordinator registry' "$tmp/unknown-err" \
+    && ! grep -q -F -- 'not registered' "$tmp/unknown-err" && [ ! -s "$tmp/unknown-out" ]; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $name -- exit $rc: $(cat "$tmp/unknown-err")"
+  fi
+}
+printf '{"T-9": ' >"$tmp/f8-truncated.json"
+status_unknown "status: a truncated registry is unknown, not not-registered" "$tmp/f8-truncated.json"
+printf '[]\n' >"$tmp/f8-array.json"
+status_unknown "status: a registry that is a JSON array is unknown, not not-registered" "$tmp/f8-array.json"
+printf 'null\n' >"$tmp/f8-null.json"
+status_unknown "status: a registry that is null is unknown, not not-registered" "$tmp/f8-null.json"
+printf '' >"$tmp/f8-empty.json"
+status_unknown "status: an empty registry file is unknown, not not-registered" "$tmp/f8-empty.json"
+printf '{"T-9": "not-an-entry"}\n' >"$tmp/f8-scalar-entry.json"
+status_unknown "status: an entry that is not an object is unknown, with no partial report" "$tmp/f8-scalar-entry.json"
+# A missing key is the only "not registered": the registry is valid and has no T-9.
+as_thread "$ren" T-9 status >/dev/null 2>"$tmp/f8-missing-err" || true
+check "status: a valid registry without the key says not registered" grep -q -F -- 'thread T-9 is not registered' "$tmp/f8-missing-err"
+check "status: a missing key is never reported as unreadable" bash -c "! grep -q -F -- 'cannot read' '$tmp/f8-missing-err'"
+# A review or worker registry that does not parse is refused, and nothing in it changes.
+f8_bad_reviews=$tmp/f8-bad-reviews.json
+printf '{"rev-1": ' >"$f8_bad_reviews"
+cp -- "$f8_bad_reviews" "$tmp/f8-bad-reviews.before"
+rc=0
+env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$ren" PLAYBOOK_REVIEW_REGISTRY="$f8_bad_reviews" \
+  T3CODE_THREAD_ID=L-1 bash "$hooks/playbook-registry.sh" review remove rev-1 >/dev/null 2>"$tmp/f8-review-err" || rc=$?
+check "review remove: a malformed review registry is refused" test "$rc" -ne 0
+check "review remove: a malformed review registry is left as it was" cmp -s -- "$tmp/f8-bad-reviews.before" "$f8_bad_reviews"
+check "review remove: the refusal does not claim the key is absent" bash -c "! grep -q -F -- 'no review registration' '$tmp/f8-review-err'"
+f8_bad_workers=$tmp/f8-bad-workers.json
+printf '{"branch:old": ' >"$f8_bad_workers"
+cp -- "$f8_bad_workers" "$tmp/f8-bad-workers.before"
+rc=0
+env -i PATH="$PATH" HOME="$home" PLAYBOOK_COORDINATOR_REGISTRY="$ren" PLAYBOOK_WORKER_REGISTRY="$f8_bad_workers" \
+  PLAYBOOK_REVIEW_REGISTRY="$reviews_reg" T3CODE_THREAD_ID=L-1 bash "$hooks/playbook-registry.sh" worker add --branch feature/f8 \
+  >/dev/null 2>"$tmp/f8-worker-err" || rc=$?
+check "worker add --branch: a malformed worker registry is refused" test "$rc" -ne 0
+check "worker add --branch: a malformed worker registry is left as it was" cmp -s -- "$tmp/f8-bad-workers.before" "$f8_bad_workers"
+# Each command reads its registry once: the subcommands name the file only in their one read.
+hreg=$hooks/playbook-registry.sh
+check "f8: status reads the coordinator registry into one copy" \
+  grep -q -F -- 'doc=$(cat -- "$coordinators" 2>/dev/null) || doc=""' "$hreg"
+check "f8: status has no validate-then-read jq call" \
+  bash -c "! sed -n '/^status() {/,/^}/p' '$hreg' | grep -q -F -- 'jq -e'"
+check "f8: review removal reads each registry into one copy" \
+  grep -q -F -- 'doc=$(cat -- "$reviews" 2>/dev/null) || doc=""' "$hreg"
+check "f8: no registry read falls back to an empty value (realpath lookups are not registry reads)" \
+  bash -c "! grep -F -- '|| root=\"\"' '$hreg' | grep -q -v -F -- realpath && ! grep -q -F -- '|| entry_wt=\"\"' '$hreg' && ! grep -q -F -- '|| entry_br=\"\"' '$hreg'"
+check "f8: the own-entry guard refuses an unreadable file instead of skipping it" \
+  bash -c "! grep -q -F -- '[ -r \"\$file\" ]' '$hreg'"
+check "f8: the branch check no longer skips an unreadable registry" \
+  bash -c "! grep -q -F -- 'if [ -r \"\$1\" ] && jq' '$hreg'"
+check "f8: the coordinator retire reads each child registry in one call" \
+  grep -q -F -- 'if type == "object" then keys | join(", ") else error("not an object") end' "$hreg"
+# The startup: the legacy-schedule step runs before the shift record, and the record before the heartbeat.
+l5=$(grep -n -F -- '5. **Legacy schedules, before the shift record.**' "$skill" | cut -d: -f1)
+l6=$(grep -n -F -- '6. **Shift record.**' "$skill" | cut -d: -f1)
+l7=$(grep -n -F -- '7. Ensure a **thread-bound 20-minute heartbeat**' "$skill" | cut -d: -f1)
+check "f8 order: the legacy-schedule step is step 5" test -n "$l5"
+check "f8 order: the shift record is step 6, after the legacy step" test -n "$l6" -a -n "$l5" -a "$l5" -lt "$l6"
+check "f8 order: the heartbeat is step 7, after the shift record" test -n "$l7" -a -n "$l6" -a "$l6" -lt "$l7"
+check "f8 order: the legacy step does not read or validate the record until no legacy schedule is left" \
+  grep -q -F -- 'do not read, repair or validate the record, and do not schedule anything, until none is left' "$skill"
+check "f8 order: the legacy step stops the startup when it cannot delete or disable a legacy schedule" \
+  grep -q -F -- 'If it cannot be deleted or disabled, or the listing fails, stop this startup' "$skill"
+check "f8 order: a legacy record is repaired only after step 5" \
+  grep -q -F -- 'repair it only after step 5 has finished' "$skill"
+check "f8 order: the heartbeat step follows the valid record" \
+  grep -q -F -- 'after step 6 so its first run finds a valid record' "$skill"
+check "f8 order: the heartbeat step relies on the startup having removed legacy schedules" \
+  grep -q -F -- 'Step 5 has already removed every legacy heartbeat bound to this thread, so this step schedules only the v2 one.' "$skill"
+check "f8 order: the record reference names step 6" \
+  grep -q -F -- 'section 1, step 6, and section 5, step 4' "$shr"
+check "f8 order: the heartbeat reference names step 7" \
+  grep -q -F -- 'Read this when you schedule the heartbeat (`SKILL.md` section 1, step 7)' "$hbref"
+check "f8 order: the heartbeat migration deletes the legacy schedule in the startup, before the record" \
+  grep -q -F -- 'The startup does this in its step 5' "$hbref"
+check "f8 order: rotation states that a legacy prompt never reaches a pass" \
+  grep -q -F -- 'A legacy scheduled prompt (one without `Template version: 2`) never reaches these passes' "$rot"
+check "f8 order: rotation names the startup's legacy step" \
+  grep -q -F -- 'the startup deletes it before the record is read (`SKILL.md`, section 1, step 5)' "$rot"
+check "f8: rotation says status reads the registry once" \
+  grep -q -F -- '`status` reads the registry once and checks membership and reports from that same copy' "$rot"
+check "f8: rotation says only an explicit missing key is unregistered" \
+  grep -q -F -- 'Only an explicit missing key is unregistered.' "$rot"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
