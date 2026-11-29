@@ -3024,6 +3024,78 @@ check "pr15 f5: the returned comment is verified before enqueue" \
 check "pr15 f5: the old unfiltered tuple-only readback is gone" \
   bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
 
+# ── Fix round 3 for PR #15: legacy schedules, unknown registry state, failed reads ──
+hbref=$here/../../skills/orchestrate/references/heartbeat.md
+shr=$here/../../skills/orchestrate/references/shift-record.md
+# f6: the gate checks the stored prompt before any of its steps runs; a legacy schedule runs none of them.
+check "pr15 f6: the gate checks the stored prompt before any step of that text is read or run" \
+  grep -q -F -- 'before any step of that text is read as an instruction or run, whatever the stored text says' "$skill"
+check "pr15 f6: a legacy scheduled prompt runs none of its own steps, including retire, teardown, post or dispatch" \
+  grep -q -F -- 'It runs none of its own steps, including a step that retires, tears down, posts or dispatches' "$skill"
+check "pr15 f6: the rollout deletes or rewrites every legacy heartbeat before v2 is adopted" \
+  grep -q -F -- 'every legacy heartbeat bound to this thread (one whose prompt lacks `Template version: 2`) is deleted or rewritten' "$skill"
+check "pr15 f6: the startup deletes a legacy heartbeat before the record repair" \
+  grep -q -F -- 'deletes it first, before the record repair' "$skill"
+check "pr15 f6: the migration deletes the legacy heartbeat as its first step" \
+  grep -q -F -- '1. **Delete the legacy heartbeat first.**' "$hbref"
+check "pr15 f6: the migration no longer claims a legacy heartbeat stops itself" \
+  bash -c "! grep -q -F -- 'If the old heartbeat runs before step 1' '$hbref'"
+check "pr15 f6: the startup no longer replaces a legacy heartbeat after the migration" \
+  bash -c "! grep -q -F -- 'replaces it, after the migration' '$skill'"
+# f7: an unknown registry state returns STOP wherever it is read; only a confirmed condition is a refusal.
+check "pr15 f7: a failed retire is unknown and returns STOP, not a refusal" \
+  grep -q -F -- 'Any other failure, including an unreadable registry' "$rot"
+check "pr15 f7: an unreadable registry is no longer listed among the refusals" \
+  bash -c "! grep -q -F -- 'or an unreadable registry): the shift is not over' '$rot'"
+check "pr15 f7: a refused retire is limited to the confirmed conditions" \
+  grep -q -F -- 'with a message that names one of these confirmed conditions' "$rot"
+check "pr15 f7: a confirmed unregistered thread continues the pass" \
+  grep -q -F -- 'A confirmed unregistered thread continues this pass' "$rot"
+check "pr15 f7: an unknown registry state on the pass itself returns STOP" \
+  grep -q -F -- 'An unknown result, including a failed read, returns `STOP`' "$rot"
+check "pr15 f7: a failed completeness read returns STOP" \
+  grep -q -F -- 'A read that fails makes completeness unknown, and the pass returns `STOP`' "$rot"
+check "pr15 f7: only a confirmed incomplete slice lets the pass continue" \
+  grep -q -F -- 'or a confirmed incomplete slice, does not end the pass' "$rot"
+check "pr15 f7: the old incomplete-slice continue rule is gone" \
+  bash -c "! grep -q -F -- 'or a slice that is not complete, does not end the pass' '$rot'"
+check "pr15 f7: a failed final record stops the pass before the retire runs" \
+  grep -q -F -- 'If it cannot be posted, return `STOP` before the retire runs' "$rot"
+check "pr15 f7: a failed correcting record stops the pass" \
+  grep -q -F -- 'If that record cannot be posted, return `STOP`' "$rot"
+check "pr15 f7: a failed post of the pending record stops the pass before the packet" \
+  grep -q -F -- 'A failed post stops the pass before the packet is sent' "$rot"
+check "pr15 f7: a commit record that cannot be posted stops the fresh context" \
+  grep -q -F -- 'If the commit record cannot be posted, stop.' "$rot"
+check "pr15 f7: a failed read is not an unknown count" \
+  grep -q -F -- 'A failed read (a tool error, a timeout or a value that does not parse) is not `unknown`' "$rot"
+check "pr15 f7: a count the host does not report fires nothing, and shift age still applies" \
+  grep -q -F -- 'its trigger fires nothing, and shift age still applies' "$rot"
+check "pr15 f7: PROCEED requires the header and the completeness reads" \
+  grep -q -F -- 'the thread header were all read, the completeness reads succeeded' "$rot"
+check "pr15 f7: a lookup that prints null is no record, and a pass treats it as unreadable" \
+  grep -q -F -- 'a successful lookup that finds no record (it prints `null`), are both unreadable here' "$rot"
+check "pr15 f7: a renewal, takeover or retire that cannot read the registry returns STOP" \
+  grep -q -F -- 'cannot read the registry is unknown, and the pass that sees it returns `STOP`' "$rot"
+check "pr15 f7: the shift record separates a failed lookup from a successful empty one" \
+  grep -q -F -- 'A failed lookup is never read as no record.' "$shr"
+check "pr15 f7: the shift record reads a null lookup as no record" \
+  grep -q -F -- 'prints `null` (jq' "$shr"
+check "pr15 f7: a successor stops when its read-back lookup fails" \
+  grep -q -F -- 'A failed lookup, or a record that does not validate, stops the successor' "$shr"
+check "pr15 f7: a successor schedules no heartbeat blind when the listing fails" \
+  grep -q -F -- 'schedule nothing blind' "$shr"
+check "pr15 f7: the heartbeat template treats a failed lookup or null output as unreadable" \
+  grep -q -F -- 'fails (non-zero exit), or prints nothing or `null`' "$hb"
+check "pr15 f7: the heartbeat template never reads a failed header read as PROCEED" \
+  grep -q -F -- 'a failed header read is a failed read, and it is never `PROCEED`' "$hb"
+check "pr15 f7: the heartbeat template refill launches nothing when the child listing fails" \
+  grep -q -F -- 'so the refill launches nothing in this run' "$hb"
+check "pr15 f7: the heartbeat template reports a failed child listing as unknown, not empty" \
+  grep -q -F -- 'report the child state as unknown, not as empty' "$hb"
+check "pr15 f7: the skill refill needs this run's child listing" \
+  grep -q -F -- 'launch nothing in this run' "$skill"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

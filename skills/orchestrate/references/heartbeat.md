@@ -6,16 +6,17 @@ Read this when you schedule the heartbeat (`SKILL.md` section 1, step 6), or whe
 
 - Schedule one 20-minute heartbeat bound to the coordinator thread, with the host's scheduled-task capability (`schedule_task` in the README host mapping), after the shift record exists (`SKILL.md` section 1, step 5). Delete it on retire (`delete_scheduled_task`).
 - The prompt holds no state: each run reads the shift record, so neither a later side chat nor a rotation edits the prompt.
-- Each run evaluates rotation first (`rotation.md`), from the record's `Generation started` and `Baseline` and the thread's own header, so the heartbeat renews the shift without the registry. A prompt that does not match the v2 skeleton is stale: `SKILL.md` section 4, step 1 gates it before any rotation, and `heartbeat.template.md`, step 1 checks a record without renewal fields. A stale run reports `STALE HEARTBEAT` and dispatches nothing.
+- Each run evaluates rotation first (`rotation.md`), from the record's `Generation started` and `Baseline` and the thread's own header, so the heartbeat renews the shift without the registry. A prompt that does not match the v2 skeleton is stale: `SKILL.md` section 4, step 1 gates it before any of its steps run, and `heartbeat.template.md`, step 1 checks a record without renewal fields. A stale run reports `STALE HEARTBEAT` and dispatches nothing.
 
 ## Migration
 
-A heartbeat scheduled before `Template version: 2` has no version line, and its shift may have a record without renewal fields. Migrate each live shift once, in this order, before that heartbeat's next run:
+A heartbeat scheduled before `Template version: 2` has no version line, and its shift may have a record without renewal fields. Its steps are not gated by anything in the shift: they run as written, before any check in the shift's record, so a legacy heartbeat can retire or tear down a shift whatever the record says. Migrate each live shift once, in this order, and delete the legacy schedule before anything else:
 
-1. The active coordinator posts the legacy repair record in its own thread (`shift-record.md`, "Legacy repair") and reads it back with the lookup.
-2. The operator deletes the old heartbeat (`delete_scheduled_task`) and schedules a new one from the v2 template, with the six placeholders filled.
+1. **Delete the legacy heartbeat first.** The operator deletes it (`delete_scheduled_task`), or the active coordinator does if the host gives it that capability. If the host can only disable it, disable it and confirm it cannot fire before step 3. Nothing in steps 2 and 3 runs while the legacy schedule can still fire.
+2. The active coordinator posts the legacy repair record in its own thread (`shift-record.md`, "Legacy repair") and reads it back with the lookup. It must validate.
+3. The operator schedules a new heartbeat from the v2 template, with the six placeholders filled.
 
-If the old heartbeat runs before step 1, it reports `shift record unreadable` or `STALE HEARTBEAT` and dispatches nothing, and no rotation runs. The shift's start, its generation and its PR watches are not changed by the migration.
+With no heartbeat between steps 1 and 3, no rotation runs from a schedule, so keep that window short. The shift's start, its generation and its PR watches are not changed by the migration.
 - A new shift writes a new heartbeat; an in-place renewal keeps it. A successor checks its own heartbeat after takeover (`shift-record.md`, "Successor checks after takeover").
 
 ## Placeholders

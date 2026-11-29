@@ -16,6 +16,14 @@ Replace the two logins with the handbook's list. `--jq` is `gh`'s own filter, so
 
 The lookup must see the full comment list. Do not use a host issue-read tool for it: `read_issue` returns only recent comments, so an older trusted record could be missed. If you use the REST route instead, page through every comment (`gh api repos/<owner>/<repo>/issues/<shift-issue>/comments --paginate`) and filter on `.user.login`, which REST uses in place of `.author.login`.
 
+### Outcomes
+
+The lookup has three outcomes, and every reader keeps them apart. Check the command's exit status, not only its output, because a command substitution hides a failure:
+
+1. **A record body.** Validate it below.
+2. **No record.** The command exits 0 and prints `null` (jq's `last` of an empty list) or nothing. Only the first record of a shift may follow this outcome, at Generation 1 startup (`SKILL.md`, section 1, step 5). Everywhere else it is unreadable.
+3. **A failed lookup.** The command exits non-zero, times out or prints an error. A failed lookup is never read as no record. The caller returns `STOP`, or reports `shift record unreadable`.
+
 ## Validation
 
 The body is valid only when all of these hold:
@@ -66,18 +74,18 @@ Records are never edited. A stale record names a predecessor or a retired thread
 
 ## Legacy repair
 
-A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, before the shift's legacy heartbeat is replaced (`references/heartbeat.md`, "Migration"):
+A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, after the legacy heartbeat is deleted (`references/heartbeat.md`, "Migration", step 1):
 
 - Post one record. Copy `Shift`, `Active coordinator`, `Side chat` and `Predecessor` unchanged from the newest trusted record, and copy any renewal line that record already has unchanged.
 - Add only the missing renewal lines. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.
 - A record that names a `Generation` above 1 with no `Generation started` is not guessed. The coordinator reports it and posts nothing.
-- Read the repair back with the lookup. It must validate. Then the heartbeat is replaced.
+- Read the repair back with the lookup. It must validate. Then the v2 heartbeat is scheduled (`references/heartbeat.md`, "Migration", step 3).
 
 ## Successor checks after takeover
 
 Right after `playbook-registry.sh takeover`, the successor runs these checks, in order:
 
 1. **Post the record.** Write a new record with `Shift:` copied unchanged from the predecessor's record, `Active coordinator:` set to its own thread id, `Side chat:` set to the side chat's id (or `none`), `Predecessor:` set to the retired thread id, and the renewal fields set as the takeover record in "Renewal fields" says (generation 1, started now, baseline from its own header, no pending). This repairs any stale record.
-2. **Read it back.** Run the lookup. It must validate and name the successor. If the newest trusted record names a different thread, stop and report it in the shift report, because the record is contested.
-3. **Check the heartbeat.** A heartbeat bound to the successor's own thread id must exist. The predecessor's heartbeat stops on its next run, because its record no longer names that thread, and the predecessor deletes it at retirement. If no heartbeat is bound to the successor, schedule one now (`heartbeat.md`).
+2. **Read it back.** Run the lookup. It must validate and name the successor. A failed lookup, or a record that does not validate, stops the successor's checks and is reported. If the newest trusted record names a different thread, stop and report it in the shift report, because the record is contested.
+3. **Check the heartbeat.** A heartbeat bound to the successor's own thread id must exist. The predecessor's heartbeat stops on its next run, because its record no longer names that thread, and the predecessor deletes it at retirement. If the scheduled-task listing cannot be read, the check is unknown: stop and report it, and schedule nothing blind. If no heartbeat is bound to the successor, schedule one now (`heartbeat.md`).
 4. **Notify the side chat.** Queue `Relay target is now <successor-thread-id>; resolve it from the newest Shift record.` The side chat re-sends any unacknowledged answers when it runs (`decisions-chat.md`, Acknowledgement).
