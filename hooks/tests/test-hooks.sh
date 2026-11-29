@@ -2970,6 +2970,60 @@ expect_deny_with "coord: a US (0x1f) byte in the command is refused; the reason 
 expect_deny_with "coord: an RS (0x1e) byte in the command is refused" \
   "control bytes" "$COORD" "$(bash_call "$(printf 'uniq a\x1eb')")" "${COORD_ENV[@]}"
 
+# ── Fix round 2 for PR #15: heartbeat gate, renewal fields, rotation result, verdict readback ──
+hb=$here/../../skills/bootstrap-repo/references/heartbeat.template.md
+rot=$here/../../skills/orchestrate/references/rotation.md
+readme=$here/../../README.md
+# f1: the shared gate runs on every scheduled run; a heartbeat is not found by its prompt prefix.
+check "pr15 f1: the template runs the shared stale-prompt gate on every scheduled run, whatever the first line" \
+  grep -q -F -- 'runs on every scheduled run, whatever the first line of the prompt says' "$hb"
+check "pr15 f1: the template's gate names the v2 step names it checks" \
+  grep -q -F -- '"Stale check and shift record", "Rotation first" and "Wakeup pass"' "$hb"
+check "pr15 f1: the shared gate identifies a heartbeat by its scheduled event, not its first line" \
+  grep -q -F -- 'judge it by that event, never by the prompt' "$skill"
+check "pr15 f1: the shared gate no longer identifies heartbeats by the prompt prefix" \
+  bash -c "! grep -q -F -- 'its prompt begins \`Heartbeat for orchestrator thread\`' '$skill'"
+# f2: all three renewal fields are checked before generic validation, on both paths.
+check "pr15 f2: the template checks all three renewal fields before validation" \
+  grep -q -F -- 'no `Generation:` line, no `Generation started:` line or no `Baseline:` line' "$hb"
+check "pr15 f2: the template no longer checks only two renewal fields" \
+  bash -c "! grep -q -F -- 'If the body has no \`Generation started:\` line' '$hb'"
+check "pr15 f2: the rotation pass checks the three renewal fields before validation" \
+  grep -q -F -- 'Check its three renewal fields (`Generation`, `Generation started` and `Baseline`) before any other validation' "$rot"
+# f3: rotation returns PROCEED or STOP, and both callers act only on that result.
+check "pr15 f3: the rotation pass defines the PROCEED and STOP result" \
+  grep -q -F -- '**Result.** Each pass returns exactly one result' "$rot"
+check "pr15 f3: an in-flight renewal under 20 minutes returns STOP, never PROCEED" \
+  grep -q -F -- 'otherwise: return `STOP`. The packet is still in flight' "$rot"
+check "pr15 f3: an unreadable record returns STOP" \
+  grep -q -F -- 'If it is unreadable, return `STOP`' "$rot"
+check "pr15 f3: the heartbeat continues only on PROCEED" \
+  grep -q -F -- 'Only `PROCEED` continues, and a read that failed is never `PROCEED`' "$hb"
+check "pr15 f3: the wakeup pass continues only on PROCEED" \
+  grep -q -F -- 'Only `PROCEED` continues.' "$skill"
+check "pr15 f3: the old retired-or-renewal-sent continue rule is gone from the heartbeat" \
+  bash -c "! grep -q -F -- 'If the pass retired the coordinator or sent a renewal' '$hb'"
+check "pr15 f3: the old retired-or-renewal-sent continue rule is gone from the wakeup pass" \
+  bash -c "! grep -q -F -- 'If it retires the coordinator or sends a renewal' '$skill'"
+# f4: the shared skill names the capability, not a provider's tool; the README maps it with repo and number.
+check "pr15 f4: no skill names a provider tool (mcp__ prefix)" \
+  bash -c "! grep -rq -F -- 'mcp__' '$here/../../skills'"
+check "pr15 f4: the shared skill asks for the PR comment with the repository and PR number" \
+  grep -q -F -- 'through the host'"'"'s PR comment capability, with the repository `<owner>/<repo>` and the PR number `<n>`' "$skill"
+check "pr15 f4: the README host mapping gives the concrete call with repository and number" \
+  grep -q -F -- 'with `repository` `<owner>/<repo>`, `number` the PR number' "$readme"
+# f5: the readback needs a trusted author and the exact verdict lines; the returned comment is verified.
+check "pr15 f5: the readback accepts only a comment by a trusted author" \
+  grep -q -F -- 'a comment by a trusted author (a login on the handbook' "$skill"
+check "pr15 f5: a comment from any other login never counts" \
+  grep -q -F -- 'A comment from any other login never counts' "$skill"
+check "pr15 f5: the Reviewed Tuple and VERDICT lines are both required" \
+  grep -q -F -- 'the `Reviewed Tuple` line naming `PR #<n> | base <base_oid> | head <head_oid>`, and the `VERDICT` line reading `APPROVE`' "$skill"
+check "pr15 f5: the returned comment is verified before enqueue" \
+  grep -q -F -- 'verify the returned comment by the same trusted-author and exact-line test' "$skill"
+check "pr15 f5: the old unfiltered tuple-only readback is gone" \
+  bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

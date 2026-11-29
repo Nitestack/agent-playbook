@@ -18,14 +18,18 @@ A fact the host cannot read is `unknown` and fires nothing. Shift age always rea
 
 ## Each pass
 
-1. Read the newest trusted record. If it is unreadable, stop (`shift-record.md`).
-2. **Shift end, before renewal or dispatch.** If it has `Shift ended`, or `playbook-registry.sh status` reports `state: retired`, the shift is ending: run "Slice complete: retire" from its step 1, and stop. That step goes straight to teardown when the registry already reports `retired`, so an interrupted teardown never reaches normal work. A registry read that fails is unknown, and that step stops the pass.
-3. **A newly complete slice enters retirement.** If the slice is complete (see below), run "Slice complete: retire" from its step 1. A successful retire is terminal: stop after its teardown. A refused retire, or a slice that is not complete, does not end the pass: continue.
+1. Read the newest trusted record. Check its three renewal fields (`Generation`, `Generation started` and `Baseline`) before any other validation. If any is missing, report `STALE HEARTBEAT: shift record has no renewal fields` and return `STOP`. Otherwise validate it (`shift-record.md`). If it is unreadable, return `STOP`.
+2. **Shift end, before renewal or dispatch.** If it has `Shift ended`, or `playbook-registry.sh status` reports `state: retired`, the shift is ending: run "Slice complete: retire" from its step 1, and return `STOP`. That step goes straight to teardown when the registry already reports `retired`, so an interrupted teardown never reaches normal work. A registry read that fails is unknown, and that step stops the pass.
+3. **A newly complete slice enters retirement.** If the slice is complete (see below), run "Slice complete: retire" from its step 1. A successful retire is terminal: return `STOP` after its teardown. A retire that is deferred (its step 2) returns `STOP`. A refused retire (its step 3b), or a slice that is not complete, does not end the pass: continue.
 4. **Resume a pending renewal first, whether or not a trigger fires.** If it has `Rotation pending` for generation `g+1`, measure from its `since` time:
-   - pending for 60 minutes or more: report `renewal stuck` and use the fenced rotation (`SKILL.md` section 5). Stop.
-   - pending for 20 minutes or more: send the packet again, built from current reads. Do not change `since`.
-   - otherwise: stop. The packet is still in flight.
-5. Without a pending record, evaluate the triggers. If one fires, post the pending record, then send the packet.
+   - pending for 60 minutes or more: report `renewal stuck`, use the fenced rotation (`SKILL.md` section 5), and return `STOP`.
+   - pending for 20 minutes or more: send the packet again, built from current reads. Do not change `since`. Return `STOP`.
+   - otherwise: return `STOP`. The packet is still in flight, and an in-flight renewal under 20 minutes never lets normal work run.
+5. Without a pending record, evaluate the triggers. If one fires, post the pending record, then send the packet, and return `STOP`. If none fires, return `PROCEED`.
+
+**Result.** Each pass returns exactly one result, and both callers act only on it: the heartbeat (`heartbeat.template.md`, step 2) and the wakeup pass (`SKILL.md` section 4, step 1).
+- `PROCEED`: normal work may run in this wake. It is returned only when the record and the registry were both read, no renewal is pending or was sent, and no retire ended or was deferred. A refused retire does not stop the pass (step 3), so it leads to `PROCEED` unless a later step returns `STOP`.
+- `STOP`: the turn ends now, with no later step. It is returned for every other outcome: an unreadable record, a missing renewal field, an unknown registry read, a shift end or teardown, a deferred retire, a renewal in flight or sent, and a stuck renewal. A pass that returns no result is `STOP`.
 
 **Pending record.** Copy every renewal field of the newest record unchanged, and add `Rotation pending: generation <g+1> since <ISO 8601 with offset>; triggers <list>; state <one line>`. `since` is the time this pending record is posted. It starts the 20-minute and 60-minute clocks, and every later copy keeps it unchanged, whatever its own `written` time. No pass posts a second pending record for the same generation.
 
