@@ -1574,6 +1574,56 @@ git -C "$wsrc" worktree prune
 unknown_out=$(wregistry bash "$hooks/playbook-registry.sh" review remove --path "$wwt" 2>&1)
 check "review remove: an unknown key is named, not silently ignored" grep -q 'no review registration' <<<"$unknown_out"
 
+# Non-forcing teardown (safe-cleanup): --no-force deletes the snapshot, then lets git refuse a
+# dirty worktree. A refusal keeps the worktree and its registration and exits 1. A clean
+# worktree is removed as the default removes it, which needs the snapshot deleted first.
+nf_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || nf_out=""
+nf_wt=$(sed -n 1p <<<"$nf_out")
+nf_snap=$(sed -n 2p <<<"$nf_out")
+check "no-force: a review worktree is built for the dirty case" test -n "$nf_wt" -a -d "$nf_snap/tree"
+echo dirty >"$nf_wt/dirty.txt"
+refuses "no-force: a dirty worktree is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$nf_wt" --no-force
+check "no-force: the refusal names the worktree and says it is kept" \
+  grep -q "review worktree $nf_wt is dirty, locked or not removable without --force; it is kept" "$tmp/refuse-err"
+check "no-force: the dirty worktree survives" test -f "$nf_wt/dirty.txt"
+check "no-force: git still lists the dirty worktree" \
+  bash -c "git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $nf_wt'"
+check "no-force: the registration survives the refusal" jq -e --arg k "$nf_wt" 'has($k)' "$wrev"
+rm -f -- "$nf_wt/dirty.txt"
+check "no-force: a clean worktree is removed" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$nf_wt" --no-force
+check "no-force: the clean worktree directory and snapshot are gone" test ! -e "$nf_wt" -a ! -e "$nf_snap"
+check "no-force: git no longer lists the removed worktree" \
+  bash -c "! git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $nf_wt'"
+check "no-force: the registration is gone after the removal" jq -e --arg k "$nf_wt" 'has($k) | not' "$wrev"
+
+# The default teardown is unchanged: it still removes a dirty review worktree with --force.
+df_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || df_out=""
+df_wt=$(sed -n 1p <<<"$df_out")
+echo dirty >"$df_wt/dirty.txt"
+check "default: a dirty review worktree is removed by review remove --path" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$df_wt"
+check "default: the dirty worktree directory is gone" test ! -e "$df_wt"
+check "default: the registration is gone" jq -e --arg k "$df_wt" 'has($k) | not' "$wrev"
+
+# A misspelt or stray option is refused. It must not fall through to the forced teardown.
+st_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || st_out=""
+st_wt=$(sed -n 1p <<<"$st_out")
+refuses "no-force: a misspelt --no-forc is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt" --no-forc
+refuses "no-force: a stray argument after --no-force is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt" --no-force extra
+refuses "no-force: a stray argument after --path is refused" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt" extra
+refuses "no-force: --no-force cannot follow a thread id" wregistry bash "$hooks/playbook-registry.sh" review remove rv-x --no-force
+refuses "no-force: --no-force cannot follow a branch" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --branch review/9-x --no-force
+check "no-force: the refused forms leave the worktree in place" test -d "$st_wt"
+check "no-force: the refused forms leave the registration in place" jq -e --arg k "$st_wt" 'has($k)' "$wrev"
+check "no-force: the worktree is removed by the plain form afterwards" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$st_wt"
+
 # ── Branch keys: a child T3 Code launches on a branch is bound by that branch ──
 # T3 Code creates the child's worktree at launch on the named branch, so the registry
 # keys "branch:<name>" and the guards match the branch of the session directory. A
@@ -2260,6 +2310,20 @@ check "safe-cleanup: a worktree whose HEAD fails a check is skipped and reported
   grep -q -F -- 'A worktree whose HEAD fails a check is skipped and reported' "$safe_skill"
 check "safe-cleanup: worktree removal waits for the worktree checks" \
   grep -q -F -- 'only after the worktree checks above pass' "$safe_skill"
+# A CLI review worktree is removed without --force: every review remove --path the skill names passes --no-force.
+check "safe-cleanup: every review remove --path it documents passes --no-force" \
+  bash -c "! grep -o -- 'review remove --path[^\`]*' '$safe_skill' | grep -v -- '--no-force' | grep -q ."
+check "safe-cleanup: the skill documents the non-forcing worktree teardown" \
+  grep -q -F -- 'review remove --path <worktree root> --no-force' "$safe_skill"
+# Tip binding: ticket-owned items match the lease SHA; items without a lease recheck the tip recorded at inventory.
+check "safe-cleanup: a ticket-owned item must match its recorded lease SHA" \
+  grep -q -F -- 'The tip must equal that recorded SHA' "$safe_skill"
+check "safe-cleanup: an item without a lease records its verified tip at inventory" \
+  grep -q -F -- 'record their verified tip at inventory' "$safe_skill"
+check "safe-cleanup: an item without a lease rechecks its tip right before deletion" \
+  grep -q -F -- 'delete only if it is unchanged' "$safe_skill"
+check "safe-cleanup: the lease binding no longer blocks items that have no ticket" \
+  bash -c "! grep -q -F -- 'recorded under the ticket' '$safe_skill'"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
