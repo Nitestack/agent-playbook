@@ -31,6 +31,12 @@ out=$tmp/outside
 mkdir -p "$home" "$out"
 echo secret >"$out/secret.txt"
 
+# Glob fixtures: two harmless files, so an unquoted *.txt expands to two operands in this directory.
+glob=$tmp/glob
+mkdir -p "$glob"
+echo one >"$glob/a.txt"
+echo two >"$glob/b.txt"
+
 # Coordinator registry: one live, one draining with a handoff marker.
 cat >"$tmp/coordinators.json" <<'JSON'
 {
@@ -2380,6 +2386,35 @@ GUARD_DIR=$rl/wt-c expect_deny_with "f7: a second worktree while the branch is s
   "use a new branch name" "$WORKER" "$(tool_call Edit "{\"file_path\":\"$rl/wt-c/a.rs\"}")" \
   PLAYBOOK_WORKER_REGISTRY="$rlreg" T3CODE_THREAD_ID=child-rl3
 
-# ── Summary ────────────────────────────────────────────────────────────
+# ── Unquoted expansion in the screened text tools ──────────────────────
+# The shell expands an unquoted glob, brace, ~ or $ before the program runs, so the argv can
+# differ from the words the guard read. The screened tools refuse such an argument. Quoted and
+# backslash-escaped characters are literal and stay allowed.
+check "expansion fixture: unquoted *.txt expands to two operands in the fixture directory" \
+  bash -c 'cd "$1" && set -- *.txt && [ "$#" -eq 2 ]' _ "$glob"
+EXP_REASON="unquoted expansion; quote the argument or list files explicitly"
+for c in 'uniq *.txt' 'uniq -c a.txt b*' 'sort *.txt' 'sort $X' 'sort "$X"' 'sort $OPT a.txt' \
+  'diff {a.txt,b.txt}' 'diff a.txt {b,c}.txt' 'date -d ~ +%F' 'date -d ~/x +%F' \
+  'test -f *' '[ -d src* ]' 'grep -n [ab].txt' 'sed -n 1p *.txt' 'sed -n 1p f?.txt' 'tr a-z A-Z $X'; do
+  GUARD_DIR=$glob expect_deny_with "coord: unquoted expansion is refused: $c" "$EXP_REASON" \
+    "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in "uniq '*.txt'" 'uniq "*.txt"' 'uniq \*.txt' "sort 'a{b,c}'" "date -d '~' +%F" \
+  "test -f 'a*'" "[ -d '\$HOME' ]" "echo abc | tr '[:lower:]' '[:upper:]'" 'sort "a b" a.txt' \
+  "sed -n '1,3p' 'a*.txt'" 'uniq -c "a.txt"' '[ -f a.txt ]'; do
+  GUARD_DIR=$glob expect_allow "coord: quoted or escaped literal is allowed: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny "coord: a backtick in a screened tool is refused by the parser" "$COORD" \
+  "$(bash_call 'sort `echo a`')" "${COORD_ENV[@]}"
+expect_deny "coord: process substitution in a screened tool is refused by the parser" "$COORD" \
+  "$(bash_call 'diff <(echo a) b')" "${COORD_ENV[@]}"
+# A control byte would split a word differently in the guard than in the shell.
+expect_deny_with "coord: a US (0x1f) byte in the command is refused; the reason names the bytes" \
+  "control bytes" "$COORD" "$(bash_call "$(printf 'sort x\x1f-o\x1fout in')")" "${COORD_ENV[@]}"
+expect_deny_with "coord: an RS (0x1e) byte in the command is refused" \
+  "control bytes" "$COORD" "$(bash_call "$(printf 'uniq a\x1eb')")" "${COORD_ENV[@]}"
+
+# ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

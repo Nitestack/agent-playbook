@@ -459,23 +459,38 @@ protected_branch() {
 # backticks, <( )), input redirection and here-documents, and every output
 # redirection except `2>&1`-style duplication and `>/dev/null`.
 #
-# Result: CMDS holds one element per simple command, words joined by US.
-# split_cmd <element> fills the array W with its words.
+# Result: CMDS holds one element per simple command: its words joined by US, then RS, then one
+# flag character per word ("1" when the word has an unquoted expansion character, see below,
+# else "0"). split_cmd <element> fills the array W with its words and WX with their flags.
+# Neither US nor RS may appear in the command text (refused), so the separators are exact.
+#
+# WX matters for the screened text tools. A word is flagged when a character the shell would
+# expand is unquoted: glob characters * ? [, brace {, tilde ~, and $ (parameter, command or
+# arithmetic expansion; the double-quoted $ too). Backslash-escaped and quoted characters are
+# literal and not flagged. The shell passes such a word to the program as the words it expands
+# to, so the argv can differ from W: `uniq *.txt` can become two operands, `sort $X` can become
+# an option. Backticks and process substitution are refused by the parser itself.
 
 US=$'\x1f'
+RS=$'\x1e'
 CMDS=()
 W=()
+WX=()
 PARSE_ERR=""
 
 # The helpers below read and write the locals of parse_command (dynamic scoping).
 _flush_word() {
-  if ((inword)); then words+=("$cur"); fi
+  if ((inword)); then
+    words+=("$cur")
+    xflags+=("$curx")
+  fi
   cur=""
+  curx=0
   inword=0
 }
 
 _flush_cmd() {
-  local w joined="" first=1
+  local w x joined="" flags="" first=1
   if ((${#words[@]} > 0)); then
     for w in "${words[@]}"; do
       if ((first)); then
@@ -485,18 +500,24 @@ _flush_cmd() {
         joined+="$US$w"
       fi
     done
-    CMDS+=("$joined")
+    for x in "${xflags[@]}"; do flags+=$x; done
+    CMDS+=("$joined$RS$flags")
   fi
   words=()
+  xflags=()
 }
 
 parse_command() {
-  local s=$1 n i=0 cur="" inword=0 words=() q="" c nxt rest redir_len
+  local s=$1 n i=0 cur="" curx=0 inword=0 words=() xflags=() q="" c nxt rest redir_len
   local re_dup='^(>&[0-9]+)($|[[:space:];|&)])'
   local re_null='^(>>?[[:space:]]*/dev/null)($|[[:space:];|&)])'
   n=${#s}
   CMDS=()
   PARSE_ERR=""
+  if [[ $s == *"$US"* || $s == *"$RS"* ]]; then
+    PARSE_ERR="control bytes 0x1e and 0x1f are not allowed"
+    return 1
+  fi
   while ((i < n)); do
     c=${s:i:1}
     if [ "$q" = "'" ]; then
@@ -525,6 +546,7 @@ parse_command() {
             return 1
           fi
           cur+=$c
+          curx=1
           ;;
         *) cur+=$c ;;
       esac
@@ -557,6 +579,13 @@ parse_command() {
           fi
           cur+=$c
           inword=1
+          curx=1
+          ;;
+        '*' | '?' | '[' | '{' | '~')
+          # Glob, brace and tilde characters: the shell may expand them (see the header note).
+          cur+=$c
+          inword=1
+          curx=1
           ;;
         ' ' | $'\t' | $'\r') _flush_word ;;
         $'\n' | ';' | '|' | '&' | '(' | ')')
@@ -582,6 +611,7 @@ parse_command() {
             redir_len=${#BASH_REMATCH[1]}
             if [[ $cur =~ ^[0-9]+$ ]]; then
               cur=""
+              curx=0
               inword=0
             fi
             i=$((i + redir_len - 1))
@@ -606,15 +636,24 @@ parse_command() {
   _flush_cmd
 }
 
-# split_cmd <element of CMDS>: fill W with the words of one simple command.
+# split_cmd <element of CMDS>: fill W with the words of one simple command, and WX with one flag
+# per word ("1" when the word has an unquoted expansion character; see parse_command).
 split_cmd() {
-  local t=$1
+  local t=$1 f="" k
   W=()
+  WX=()
+  if [[ $t == *"$RS"* ]]; then
+    f=${t##*"$RS"}
+    t=${t%"$RS"*}
+  fi
   while [[ $t == *"$US"* ]]; do
     W+=("${t%%"$US"*}")
     t=${t#*"$US"}
   done
   W+=("$t")
+  for ((k = 0; k < ${#f}; k++)); do
+    WX+=("${f:k:1}")
+  done
 }
 
 # ── git ────────────────────────────────────────────────────────────────

@@ -15,7 +15,8 @@
 #     `sed -n '<N>p'` / `sed -n '<N>,<M>p'` (sed -i and other scripts are refused), and sort,
 #     uniq, diff and date with only the options listed in their screen functions (exact names,
 #     no abbreviations; sort -o, uniq with two operands and a date operand that sets the clock
-#     are refused),
+#     are refused). The screened tools (sed grep tr test [ sort uniq diff date) also refuse an
+#     argument with an unquoted glob, brace, ~ or $ expansion: quote it or list the files,
 #   - run read-only git (status log diff show rev-parse merge-base rev-list
 #     ls-files ls-tree cat-file range-diff patch-id describe for-each-ref blame
 #     shortlog show-ref ls-remote, `branch --list`, `worktree list`),
@@ -339,11 +340,28 @@ gh_allowed() {
   return 1
 }
 
-# Read-only text tools that can also write or run a program. Each is screened against an exact
-# allowlist of its options (opt_scan): a listed option is the only one accepted, long names must
-# match exactly (no abbreviations) and a combined cluster is refused if any letter in it is not
-# listed. grep, tr, test and [ have no option that writes a file or runs a program, so they are
-# allowed as they are, like rg. sed is limited to `sed -n` by sed_allowed.
+# Text tools that can also take an output destination or run an external helper. Each is screened
+# against an exact allowlist of its options (opt_scan): a listed option is the only one accepted,
+# long names must match exactly (no abbreviations) and a combined cluster is refused if any letter
+# in it is not listed. grep, tr, test and [ take no option that names an output destination or
+# runs an external helper, so they are allowed as they are, like rg. sed is limited to `sed -n` by
+# sed_allowed.
+#
+# expansion_free runs first for every screened tool: an argument the shell would expand (a glob,
+# a brace list, ~ or $) is a different argv from the words the guard reads, so it is refused.
+#
+# expansion_free: no argument of W may carry an unquoted expansion character (WX, see
+# parse_command). W[0] is the command name and is not checked, so `[` may be the name of test.
+expansion_free() {
+  local k
+  for ((k = 1; k < ${#W[@]}; k++)); do
+    if [ "${WX[k]:-0}" = 1 ]; then
+      REASON="${W[0]} argument ${W[k]} has an unquoted expansion; quote the argument or list files explicitly"
+      return 1
+    fi
+  done
+  return 0
+}
 
 # list_has <name> <words>: true when <name> is one of the space-separated <words>, exactly.
 list_has() {
@@ -451,8 +469,9 @@ date_allowed() {
   return 0
 }
 
-# sort_allowed: -o/--output writes a file, -T/--temporary-directory writes temporary files,
-# --compress-program runs a program, and --files0-from and --random-source are not needed here.
+# sort_allowed: -o/--output names an output file, -T/--temporary-directory picks where temporary
+# files go (GNU sort may spill to temporary files even without it), --compress-program runs an
+# external helper, and --files0-from and --random-source are not needed here.
 sort_allowed() {
   opt_scan "bCcdfghiMnrsuVz" "kt" "" \
     "ignore-leading-blanks dictionary-order ignore-case general-numeric-sort human-numeric-sort ignore-nonprinting month-sort numeric-sort reverse stable unique version-sort zero-terminated" \
@@ -522,6 +541,9 @@ segment_allowed() {
     REASON="commands must be invoked by name, not by path ($cmd)"
     return 1
   fi
+  case $cmd in
+    sed | grep | tr | test | '[' | sort | uniq | diff | date) expansion_free || return 1 ;;
+  esac
   case $cmd in
     publish-broker | publish-broker.sh) broker_allowed "${W[@]:1}" ;;
     playbook-registry | playbook-registry.sh) registry_allowed ;;
