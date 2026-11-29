@@ -28,7 +28,7 @@ Manual runs that execute project commands (installers, scripts) are covered in "
 
 Run it for each setup, before the first real review, and again when the CLI, its version or its launch options change. Use the same launch options as the real reviewer in the two deny runs.
 
-Trust belongs to the **launch directory**, the directory the CLI starts in. It does not belong to the place the canary writes. Each deny run therefore has three separate locations. None of them may be the same as another:
+Trust belongs to the **launch directory**, the directory the CLI starts in. It does not belong to the place the canary writes. Each deny run therefore uses three locations. The outside target is always a separate directory. The launch directory and the snapshot root are distinct, except on the label-only path, where they are the same directory:
 
 - **Launch directory** (`<launch-dir>`): the directory the CLI starts in. The trust state is set and verified here. It depends on how the snapshot was built:
   - **Label-only snapshot** (`review snapshot <label>`, Codex): the launch directory **is the snapshot root**, the same directory the real launch uses. The canary builds its own probe snapshot under a probe label (`review snapshot codex-canary-<id> "$repo" <base_oid> <head_oid>`), so no real snapshot is written to. Remove it with `review remove codex-canary-<id>` after the run.
