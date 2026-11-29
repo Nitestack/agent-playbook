@@ -18,12 +18,14 @@ A fact the host cannot read is `unknown` and fires nothing. Shift age always rea
 
 ## Each pass
 
-1. Read the newest trusted record. If it is unreadable, stop (`shift-record.md`). If it has `Shift ended`, the shift is ending: run "Slice complete: retire" from its step 1, and stop. That step goes straight to teardown when the registry already reports `retired`.
-2. **Resume a pending renewal first, whether or not a trigger fires.** If it has `Rotation pending` for generation `g+1`, measure from its `since` time:
+1. Read the newest trusted record. If it is unreadable, stop (`shift-record.md`).
+2. **Shift end, before renewal or dispatch.** If it has `Shift ended`, or `playbook-registry.sh status` reports `state: retired`, the shift is ending: run "Slice complete: retire" from its step 1, and stop. That step goes straight to teardown when the registry already reports `retired`, so an interrupted teardown never reaches normal work. A registry read that fails is unknown, and that step stops the pass.
+3. **A newly complete slice enters retirement.** If the slice is complete (see below), run "Slice complete: retire" from its step 1. A successful retire is terminal: stop after its teardown. A refused retire, or a slice that is not complete, does not end the pass: continue.
+4. **Resume a pending renewal first, whether or not a trigger fires.** If it has `Rotation pending` for generation `g+1`, measure from its `since` time:
    - pending for 60 minutes or more: report `renewal stuck` and use the fenced rotation (`SKILL.md` section 5). Stop.
    - pending for 20 minutes or more: send the packet again, built from current reads. Do not change `since`.
    - otherwise: stop. The packet is still in flight.
-3. Without a pending record, evaluate the triggers. If one fires, post the pending record, then send the packet.
+5. Without a pending record, evaluate the triggers. If one fires, post the pending record, then send the packet.
 
 **Pending record.** Copy every renewal field of the newest record unchanged, and add `Rotation pending: generation <g+1> since <ISO 8601 with offset>; triggers <list>; state <one line>`. `since` is the time this pending record is posted. It starts the 20-minute and 60-minute clocks, and every later copy keeps it unchanged, whatever its own `written` time. No pass posts a second pending record for the same generation.
 

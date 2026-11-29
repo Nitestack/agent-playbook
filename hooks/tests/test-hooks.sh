@@ -605,6 +605,12 @@ as_thread "$ren" L-1 status >"$tmp/status-2"
 check "status: a renew does not hide an overdue shift" grep -qx 'ROTATE_DUE: age>=6h' "$tmp/status-2"
 check "coordinator add: re-registering an enrolled thread succeeds" as_thread "$ren" L-1 coordinator add L-1
 check "coordinator add: re-registering keeps started_at" jq -e '.["L-1"].started_at == "2020-01-01T00:00:00Z"' "$ren"
+# A genuinely fresh registration is a new shift start, so it is not due for rotation.
+fresh=$tmp/fresh-registration.json
+printf '{}\n' >"$fresh"
+check "coordinator add: a fresh registration succeeds" as_thread "$fresh" F-1 coordinator add F-1
+as_thread "$fresh" F-1 status >"$tmp/status-fresh"
+check "status: a fresh registration is not due for rotation" grep -qx 'ROTATE_DUE: no' "$tmp/status-fresh"
 # status_fails <name> <stderr pattern> <registry>: status must exit 1 with that message.
 status_fails() {
   local name=$1 pat=$2 reg=$3 rc=0

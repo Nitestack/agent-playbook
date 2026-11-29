@@ -27,7 +27,7 @@
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
 #
 # Coordinator lifecycle (entries of coordinator-threads.json):
-#   active     --renew--> active (new generation, started_at reset, cancel_count kept)
+#   active     --renew--> active (new generation, started_at kept, cancel_count kept)
 #   active     --drain <marker>--> draining (15 minute drain deadline)
 #   draining   --coordinator add <tid> --marker <m>--> tid is a candidate bound to the marker
 #                 (without the marker: another slice enrolls as active, the drained slice is refused)

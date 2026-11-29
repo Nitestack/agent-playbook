@@ -64,6 +64,15 @@ The newest trusted record decides, even when it is invalid. Never fall back to a
 
 Records are never edited. A stale record names a predecessor or a retired thread as the active coordinator. To repair it, post a new record that names the right thread. Readers take the newest trusted record, so the new one supersedes the stale one.
 
+## Legacy repair
+
+A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, before the shift's legacy heartbeat is replaced (`references/heartbeat.md`, "Migration"):
+
+- Post one record. Copy `Shift`, `Active coordinator`, `Side chat` and `Predecessor` unchanged from the newest trusted record, and copy any renewal line that record already has unchanged.
+- Add only the missing renewal lines. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.
+- A record that names a `Generation` above 1 with no `Generation started` is not guessed. The coordinator reports it and posts nothing.
+- Read the repair back with the lookup. It must validate. Then the heartbeat is replaced.
+
 ## Successor checks after takeover
 
 Right after `playbook-registry.sh takeover`, the successor runs these checks, in order:
