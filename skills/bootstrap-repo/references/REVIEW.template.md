@@ -30,7 +30,8 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the adversarial probes requested for the touched areas (`unmeasured`) or run.
 - **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
-- **Findings (defects only, numbered):** `[HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix`. Severity scale: `blind-review` section 4b.
+- **Class checklist:** each defect class of the brief, as `clean (<citation>)` or the finding IDs in it. Walk: `blind-review` section 4.
+- **Findings (defects only, numbered):** `F<n> [HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix, evidence`. A `HIGH` or `MED` blocks only with evidence; otherwise it is a question `[Q, suspected ...]`, and `pre-existing` code outside a changed hunk does not block. Severity scale and proof gate: `blind-review` section 4b.
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
 
 A verdict without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid. A verdict counts only for the tuple it names.

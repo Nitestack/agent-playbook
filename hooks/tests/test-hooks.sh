@@ -2213,6 +2213,40 @@ check "conv: the REVIEW template carries the Severity bar line and its invalidit
 check "conv: the orchestrate checklist resolves the Severity bar line into every brief and rejects a mismatched verdict" \
   bash -c "grep -q -F -- 'and the \`Severity bar:\` line from the default-branch policy or a recorded owner decision (\`default\` when neither sets one)' '$skill' && grep -q -F -- 'the returned \`Reviewer:\` and \`Severity bar:\` lines must each equal the one in the brief' '$skill'"
 
+# ── Review convergence: the class walk, the proof gate, the trend stop and the sweep ──
+# The default class list is written once in blind-review and once in the policy template. Both must match.
+classes='data loss, secret or credential leak, fail-open guard, race or ordering, error handling, input validation and injection, interface or contract break, test weakening, acceptance-criteria gap'
+check "conv: the default defect class list is the same in blind-review and the policy template" \
+  bash -c "grep -q -F -- '$classes' '$bb' && grep -q -F -- '$classes' '$pol'"
+check "conv: the policy template has a Defect classes line" \
+  grep -q -F -- '- **Defect classes.**' "$pol"
+check "conv: the brief carries the Defect classes line with its source" \
+  grep -q -F -- 'Defect classes: <list> (source: <policy path@default-branch sha | default>)' "$bb"
+check "conv: every full review walks each class, and a clean class needs a citation" \
+  grep -q -F -- 'A `clean` without a citation is invalid' "$bb"
+check "conv: the blind-review output has a class checklist line" \
+  grep -q -F -- '- **Class checklist:**' "$bb"
+check "conv: a HIGH or MED blocks only with evidence" \
+  grep -q -F -- 'A `HIGH` or `MED` blocks only with evidence' "$bb"
+check "conv: inferred is never evidence on its own" \
+  grep -q -F -- '`inferred` is never evidence on its own' "$bb"
+check "conv: an unproven finding is a non-blocking question that keeps its suspected severity" \
+  grep -q -F -- 'A question never blocks and has no severity of its own' "$bb"
+check "conv: pre-existing code outside a changed hunk never blocks" \
+  grep -q -F -- 'A `pre-existing` finding never blocks, at any severity, unless its location is inside a changed hunk' "$bb"
+check "conv: a defect the PR causes is not pre-existing" \
+  grep -q -F -- 'A defect the PR causes is not pre-existing' "$bb"
+check "conv: the REVIEW template states the proof gate and the question label" \
+  grep -q -F -- 'A `HIGH` or `MED` blocks only with evidence' "$rev"
+check "conv: a fix sweeps the whole tree, not only the cited instance" \
+  grep -q -F -- 'sweep the whole tree, not only the cited instance' "$rf"
+check "conv: a sibling hit outside the PR is listed as SWEPT, not fixed here" \
+  grep -q -F -- 'do not fix it in this PR' "$rf"
+check "conv: a class recurring across 3 PRs is proposed to the owner, never added silently" \
+  grep -q -F -- 'No check is added without that decision' "$rf"
+check "conv: the trend stop sets HOLD when the last two verdicts share one defect class" \
+  grep -q -F -- 'When the blocking findings of both fall in one and the same defect class, launch no fix pass and set **HOLD**' "$rf"
+
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
 # passes after the fix. Fixtures are fresh per group; the round 1 worktrees are reused.
