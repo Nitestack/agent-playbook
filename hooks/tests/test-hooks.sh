@@ -1746,6 +1746,24 @@ check "branch teardown: a kept branch is not deleted" git -C "$bkrepo" rev-parse
 check "branch teardown: the kept review's snapshot is deleted" test ! -e "$keep_root"
 check "branch teardown: the kept review's registration is gone" jq -e 'has("branch:review/2-keep") | not' "$bkrev"
 check "branch teardown: the kept branch's stderr names it" grep -q 'review/2-keep' "$tmp/teardown-err"
+# --keep-branch: the registration, the snapshot and the clean worktree go, and the branch stays
+# even with no commit beyond origin/main, which the default teardown would delete with -D.
+git -C "$bkrepo" worktree add -q -b review/3-kb "$bk/wt-kb" "$bkhead"
+kb_root=$(bkreg_run review snapshot --branch review/3-kb "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || kb_root=""
+check "keep-branch: the snapshot is registered" test -n "$kb_root" -a -d "$kb_root/tree"
+bkreg_run review remove --branch review/3-kb --keep-branch >/dev/null 2>"$tmp/keep-err" || true
+check "keep-branch: the registration is gone" jq -e 'has("branch:review/3-kb") | not' "$bkrev"
+check "keep-branch: the snapshot is deleted" test ! -e "$kb_root"
+check "keep-branch: the clean worktree is removed" \
+  bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-kb'"
+check "keep-branch: the branch is kept, not deleted with -D" git -C "$bkrepo" rev-parse -q --verify refs/heads/review/3-kb
+check "keep-branch: git branch -d, the caller's own rule, deletes it afterwards" \
+  git -C "$bkrepo" branch -d review/3-kb
+refuses "keep-branch: --keep-branch needs --branch" bkreg_run review remove --path "$tmp" --keep-branch
+refuses "keep-branch: --keep-branch cannot follow a thread id" bkreg_run review remove rv-x --keep-branch
+refuses "keep-branch: a bare --keep-branch is refused" bkreg_run review remove --keep-branch
+refuses "keep-branch: a stray argument after --keep-branch is refused" \
+  bkreg_run review remove --branch review/3-x --keep-branch extra
 check "branch teardown: worker remove --branch unregisters" bkreg_run worker remove --branch feature/b1
 GUARD_DIR=$bk/wt-a expect_allow "branch teardown: an unregistered branch is no longer guarded" "$WORKER" \
   "$(tool_call Edit "{\"file_path\":\"$out/x\"}")" "${BKW[@]}"
@@ -2212,6 +2230,17 @@ check "conv: the REVIEW template carries the Severity bar line and its invalidit
   bash -c "grep -q -F -- '- **Severity bar:**' '$rev' && grep -q -F -- 'without the \`Reviewer:\`, \`Severity bar:\` and \`Read scope:\` lines is invalid' '$rev'"
 check "conv: the orchestrate checklist resolves the Severity bar line into every brief and rejects a mismatched verdict" \
   bash -c "grep -q -F -- 'and the \`Severity bar:\` line from the default-branch policy or a recorded owner decision (\`default\` when neither sets one)' '$skill' && grep -q -F -- 'the returned \`Reviewer:\` and \`Severity bar:\` lines must each equal the one in the brief' '$skill'"
+# ── Safe-cleanup never deletes a branch with -D, directly or through the registry ──
+# Every `review remove --branch` line in the skill keeps the branch with --keep-branch, and
+# the skill names no `branch -D`, so the registry's own -D (for throwaway review branches)
+# is never reached from safe-cleanup.
+safe_skill=$here/../../skills/safe-cleanup/SKILL.md
+check "safe-cleanup: every review remove --branch it documents passes --keep-branch" \
+  bash -c "! grep -o -- 'review remove --branch[^\`]*' '$safe_skill' | grep -v -- '--keep-branch' | grep -q ."
+check "safe-cleanup: the skill documents the keep-branch teardown" \
+  grep -q -F -- 'review remove --branch review/<pr>-<short-head> --keep-branch' "$safe_skill"
+check "safe-cleanup: it names no branch -D or --delete --force" \
+  bash -c "! grep -E -- 'branch (-D|--delete --force)' '$safe_skill'"
 
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and

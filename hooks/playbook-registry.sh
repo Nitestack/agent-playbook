@@ -21,7 +21,7 @@
 #   playbook-registry.sh review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review add <thread-id> <snapshot-root>
-#   playbook-registry.sh review remove --branch <branch> | --path <snapshot-root> | <thread-id>
+#   playbook-registry.sh review remove --branch <branch> [--keep-branch] | --path <snapshot-root> | <thread-id>
 #   playbook-registry.sh show coordinator|review|worker
 #
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
@@ -80,7 +80,9 @@
 # per registry, and never a protected or the default branch. A review branch must start with `review/`. The
 # review teardown also removes the worktree T3 Code made on the review branch and
 # deletes the branch, when it holds no commit beyond origin/<default> and the worktree
-# is clean; otherwise both are kept and named on stderr.
+# is clean; otherwise both are kept and named on stderr. `--keep-branch` does the same
+# unregistering, snapshot and worktree removal but never deletes the branch. A caller
+# that owns the branch (safe-cleanup) deletes it afterwards with `git branch -d`.
 #
 # `review snapshot --worktree` is the form for a reviewer launched into a T3 Code
 # worktree (T3 accepts only git worktrees as a launch directory). It makes a detached
@@ -981,11 +983,12 @@ register_branch_review() {
   return "$status"
 }
 
-# drop_review_branch <common-dir> <branch>: remove the worktree that holds the review
+# drop_review_branch <common-dir> <branch> [keep]: remove the worktree that holds the review
 # branch (T3 Code made it; git refuses a dirty one), then delete the branch when it has
-# no commit beyond origin/<default>. Anything else is kept and named on stderr.
+# no commit beyond origin/<default>. Anything else is kept and named on stderr. With
+# keep = 1 the branch is never deleted here (review remove --keep-branch).
 drop_review_branch() {
-  local common=$1 name=$2 ref default=${PLAYBOOK_DEFAULT_BRANCH:-main} listing main wt ahead
+  local common=$1 name=$2 keep=${3:-0} ref default=${PLAYBOOK_DEFAULT_BRANCH:-main} listing main wt ahead
   ref="refs/heads/$name"
   listing=$(git --git-dir="$common" worktree list --porcelain) || {
     echo "playbook-registry: cannot list the worktrees of $common; $ref is kept" >&2
@@ -999,6 +1002,7 @@ drop_review_branch() {
       return 0
     fi
   fi
+  [ "$keep" = 1 ] && return 0
   git --git-dir="$common" rev-parse -q --verify "$ref" >/dev/null 2>&1 || return 0
   if ! git --git-dir="$common" rev-parse -q --verify "refs/remotes/origin/$default" >/dev/null 2>&1; then
     echo "playbook-registry: refs/remotes/origin/$default is missing; $ref is kept" >&2
@@ -1012,11 +1016,11 @@ drop_review_branch() {
   git -c core.hooksPath=/dev/null --git-dir="$common" branch -D -- "$name" >&2 || echo "playbook-registry: could not delete $ref" >&2
 }
 
-# review_remove_branch <branch>: the teardown of a branch-keyed review. It unregisters the
-# branch, deletes the snapshot when this review made it, then drops the review worktree
+# review_remove_branch <branch> [keep]: the teardown of a branch-keyed review. It unregisters
+# the branch, deletes the snapshot when this review made it, then drops the review worktree
 # and branch (drop_review_branch). The registry entry is read and removed under one lock.
 review_remove_branch() {
-  local name=$1 key root="" pid="" common=""
+  local name=$1 keep=${2:-0} key root="" pid="" common=""
   key="branch:$name"
   lock_take "$reviews"
   if [ -r "$reviews" ]; then
@@ -1037,13 +1041,21 @@ review_remove_branch() {
     discard "$root"
   fi
   if [ -n "$common" ]; then
-    drop_review_branch "$common" "$name"
+    drop_review_branch "$common" "$name" "$keep"
   fi
 }
 
-# review_remove <thread-id> | --path <snapshot-root> | --branch <branch>
+# review_remove <thread-id> | --path <snapshot-root> | --branch <branch> [--keep-branch]
 review_remove() {
-  local key
+  local key a
+  for a in "$@"; do
+    if [ "$a" = --keep-branch ]; then
+      [ $# -eq 3 ] && [ "$1" = --branch ] && [ -n "$2" ] && [ "$3" = --keep-branch ] \
+        || die "--keep-branch goes only after review remove --branch <branch>"
+      review_remove_branch "$2" 1
+      return
+    fi
+  done
   if [ "$1" = --path ]; then
     [ -n "${2:-}" ] || die "the snapshot root must not be empty"
     key=$(realpath -m -- "$2") || die "cannot resolve $2"
@@ -1052,7 +1064,7 @@ review_remove() {
   fi
   if [ "$1" = --branch ]; then
     [ -n "${2:-}" ] || die "the branch must not be empty"
-    review_remove_branch "$2"
+    review_remove_branch "$2" 0
     return
   fi
   [ -n "$1" ] || die "the thread id must not be empty"
@@ -1245,7 +1257,7 @@ case $1 in
         review_snapshot "$@"
         ;;
       remove)
-        need $# 3 4
+        if [ "${5:-}" = --keep-branch ]; then need $# 5 5; else need $# 3 4; fi
         review_remove "${@:3}"
         ;;
       *) usage ;;
