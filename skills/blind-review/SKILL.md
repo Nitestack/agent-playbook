@@ -38,7 +38,7 @@ Details, the canary procedure and the hash command: `references/readonly-enforce
 - **Enforce read-only at the launch.** Use the CLI's read-only or sandbox option on the command line, or the host's launch options. Never rely only on settings or config files inside the snapshot: a CLI may ignore them in an untrusted directory.
 - **Never bypass.** No approval or sandbox bypass flag in a review launch or a probe spec. If the intended mode is refused, stop and report `BLOCKED` with the exact error. Do not retry in a looser mode.
 - **Canary check before use.** A canary write to the snapshot and to a directory outside it must be refused, in both a trusted and an untrusted launch-directory run, and a control run must succeed. Record the refusal output. Writes that are merely disabled do not test the deny rule.
-- **Tree hash.** Hash the snapshot before each reviewer run on the tuple and again after its verdict, including a final verdict issued after probes (section 4a). Any change, or a hash that prints no digest, discards the verdict.
+- **Digests.** When the snapshot is built, before any launch, record the tree digest (root `<snapshot>/tree`) and the snapshot digest (root `<snapshot>`). Compute the snapshot digest before each reviewer run on the tuple and again after its verdict, including a final verdict issued after probes (section 4a). Any change, or a digest that prints nothing, discards the verdict. Probes check their scratch copy against the tree digest. Command and details: `references/readonly-enforcement.md`, "Snapshot and tree digests".
 - **Scratch user config.** A manual run that executes project commands sets `HOME` and `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` to scratch directories first, so nothing lands in the operator's real user config (see the reference).
 
 ## 3. Untrusted Input Rule
@@ -65,7 +65,7 @@ A verdict that requests probes is **provisional**. Keep the snapshot. Once the p
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
-- **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree hash equals the snapshot's pre-review tree hash. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
+- **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Findings (defects only, numbered):** `[SEVERITY] file:line: defect, impact, minimal fix`.
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
 

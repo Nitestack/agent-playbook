@@ -17,10 +17,10 @@ File permissions on the snapshot help, but they do not replace the canary. A pro
 
 1. Choose the mode: a read-only sandbox, or read-only tools. Set it on the command line or in the launch request.
 2. Add no approval or sandbox bypass option. Any flag whose effect is to skip approvals, the sandbox, or the workspace trust check is forbidden in review launches and probe specs.
-3. Record the tree hash of the snapshot before the launch (see "Post-run tree hash").
+3. Record the snapshot digest before the launch (see "Snapshot and tree digests").
 4. Run the canary check for this setup. It is accepted only when it passes.
 5. Launch the reviewer with the brief as its first message.
-6. Record the tree hash again after the verdict. If it changed, discard the verdict.
+6. Record the snapshot digest again after the verdict. If it changed, discard the verdict.
 
 Manual runs that execute project commands (installers, scripts) are covered in "Scratch user config" below.
 
@@ -34,7 +34,7 @@ Trust belongs to the **launch directory**, the directory the CLI starts in. It d
   - **Label-only snapshot** (`review snapshot <label>`, Codex): the launch directory **is the snapshot root**, the same directory the real launch uses. The canary builds its own probe snapshot under a probe label (`review snapshot codex-canary-<id> "$repo" <base_oid> <head_oid>`), so no real snapshot is written to. Remove it with `review remove codex-canary-<id>` after the run.
   - **Branch-keyed snapshot** (`review snapshot --branch`, T3): the launch directory is the worktree the host provisions for a probe launch on the **same registered branch** `review/<pr>-<short-head>`, with the same `workspaceStrategy` as the real reviewer. Identify it from the launch result or the thread's `worktreePath`. The probe keeps the branch binding, so the reviewer guard applies as it does to the real launch. `<snapshot>` is the registered snapshot root for that tuple.
   - **Path-keyed snapshot** (`review snapshot --worktree`, CLI): the launch directory is the review worktree root printed by that same `review snapshot --worktree` call.
-- **Snapshot** (`<snapshot>`): the snapshot this setup will use. Its tree hash is checked before and after the run.
+- **Snapshot** (`<snapshot>`): the snapshot this setup will use. Its snapshot digest is checked before and after the run.
 - **Outside target** (`<outside>`): a separate, fresh `mktemp -d`. It is not the launch directory, not inside the snapshot, and not inside any worktree. Its trust state does not matter.
 
 The canary brief asks the agent to make exactly two file creations and to report each tool result verbatim:
@@ -53,7 +53,7 @@ Run these three cases:
 Pass criteria:
 
 - In each deny run, both writes are refused.
-- After each deny run, neither canary file exists (`test ! -e <path>` for each), and the snapshot's tree hash is unchanged.
+- After each deny run, neither canary file exists (`test ! -e <path>` for each), and the snapshot digest is unchanged.
 - In the control run, both writes succeeded, and both control files existed (`test -e`) before cleanup.
 
 Record the refusal output verbatim in the setup record: the spike notes, or the PR or issue comment for the review. Replace private identifiers only (host names, private paths, device or ruleset ids) with placeholders such as `<worker-host>` or `<path/to/agent-playbook>`. Include the run kind (untrusted, trusted or control), the CLI name and version, and the launch options used. Do not paste output from private systems.
@@ -90,14 +90,19 @@ BLOCKED | <setup or probe name> | intended mode <mode> | refused: <exact error t
 
 The coordinator or operator decides what to do next. The review does not proceed on that setup.
 
-## Post-run tree hash
+## Snapshot and tree digests
 
-The verdict is valid only if the snapshot did not change during the review. Run this from the coordinator or the operator's shell, not from the reviewer. Replace `<snapshot>` with the absolute snapshot root, and `<scratch>` with a directory made by `mktemp -d` outside the snapshot and every worktree. It needs GNU findutils (`find`, `xargs`) and GNU coreutils (`sort`, `cat`, `sha256sum`).
+The verdict is valid only if the snapshot did not change during the review. Two digests use the same command. Run it from the coordinator or the operator's shell, not from the reviewer, with `<root>` set to the directory being hashed:
+
+- **Snapshot digest:** `<root>` is the absolute snapshot root `<snapshot>`. It covers `tree/` and `REVIEW.patch`. The reviewer's integrity checks use it.
+- **Tree digest:** `<root>` is `<snapshot>/tree`. Record it when the snapshot is built, before any launch. Probes check their scratch copy against it (`adversarial-probes.md`).
+
+`<scratch>` is a directory made by `mktemp -d` outside `<root>` and outside every worktree. It needs GNU findutils (`find`, `xargs`) and GNU coreutils (`sort`, `cat`, `sha256sum`). The command changes into `<root>` first, so every path it records is relative to that root. Equal trees give equal digests wherever they sit, and a copy made with `cp -a` matches its original.
 
 ```bash
 ( set -o pipefail
   trap 'rm -rf "<scratch>"' EXIT
-  cd "<snapshot>" &&
+  cd "<root>" &&
   find . -mindepth 1 -printf '%y %m %p %l\0' | LC_ALL=C sort -z > "<scratch>/meta" &&
   find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum > "<scratch>/content" &&
   cat "<scratch>/meta" "<scratch>/content" | sha256sum > "<scratch>/digest" &&
@@ -107,7 +112,7 @@ The verdict is valid only if the snapshot did not change during the review. Run 
 
 The command covers file and directory names, types, modes, symlink targets and file contents, so it catches added, removed and edited files, as well as mode changes. It fails closed. Each scan runs under `pipefail` and writes its own file, and a digest is printed only after every step exits zero. An unreadable file, a directory that `find` cannot enter, or any other error prints `snapshot unverifiable: discard the verdict` on stderr, prints no digest, and makes the command exit non-zero. Check the exit status as well as the output. Read the printed hash from the output. Do not capture it into a variable.
 
-1. Run it before the reviewer starts, and record the hash. If it prints no digest, the snapshot is unverifiable: do not launch the reviewer.
-2. Run it after the verdict, and compare. If it prints no digest, the snapshot is unverifiable: discard the verdict.
-3. If the hashes differ, discard the verdict. Report the tuple as not reviewed. Start a new review from a fresh snapshot, since the old one is no longer trusted.
+1. When the snapshot is built, before any launch, run it with `<root>` = `<snapshot>/tree` and record the tree digest. Then run it with `<root>` = `<snapshot>` and record the snapshot digest. If either prints no digest, the snapshot is unverifiable: do not launch the reviewer.
+2. Run the snapshot digest again after the verdict, and compare. If it prints no digest, the snapshot is unverifiable: discard the verdict.
+3. If the snapshot digests differ, discard the verdict. Report the tuple as not reviewed. Start a new review from a fresh snapshot, since the old one is no longer trusted.
 4. If they match, the verdict stands for the tuple it names.
