@@ -24,10 +24,13 @@ Keep the scope to the ticket's ACs and the findings. No unrelated refactoring.
 - **Sweep the defect class.** For each finding, search the PR for sibling sites of the same defect class (same pattern, helper or file family). Fix them in the same round, and name the sweep in the report: the search and each site fixed or ruled out.
 
 ## 2b. Convergence (Round Caps)
-A round is one `REQUEST_CHANGES` verdict and the fix pass that answers it. Count rounds per PR from the first verdict. Pick the lane first: **doc** when the diff changes only prose (Markdown) and no code, test, build, lint, CI or gate file; otherwise **code**.
-- **Doc lane.** After round 3, if the open findings are still wording, a fix round may only delete or downgrade a claim. It may not add a claim or new wording. The next review checks only the open questions from the last verdict, plus any `HIGH` or `MED` defect the fix itself introduced.
-- **Code lane.** From round 3, the fix brief names the whole defect class and the sweep in section 2 covers the whole PR, not only the cited instance.
-- **Cap.** After round 5, or the cap the repo's reviewer policy sets, start no round. Escalate to the owner through the side chat (`orchestrate` section 4a) with the round count, the findings per round by severity, the trend (converging, flat or diverging), and the options with their consequences: accept the remaining `LOW` and `NIT` items, descope, split the PR, change the bar, or close it. The default when unanswered is **HOLD**: the PR stays open and unmerged, with no new round. Never default to continue.
+A round is one `REQUEST_CHANGES` verdict and the fix pass that answers it. Count rounds per PR from the first `REQUEST_CHANGES`. A standalone rebase (`NEEDS_REBASE` with no `REQUEST_CHANGES`) is not a round and does not count toward the cap.
+
+**Lane (pick first, per PR).** The PR is **doc** lane only when every changed file is descriptive prose: READMEs, research or spike notes, ADR context sections, and guides. One file outside that list makes the whole PR **code** lane. The code lane covers code, tests, build, lint, CI, ignore, lockfile, toolchain and migration files, and every normative instruction whatever its extension: `SKILL.md` and references read as instructions, `AGENTS.md`, `CLAUDE.md`, policy templates, and hook docs that define behaviour. An ADR's decision text is normative, so only its context sections are prose.
+
+- **Doc lane.** After round 3, if the open findings are still wording, a fix round may only delete or downgrade a claim. It may not add a claim or new wording. Its re-review is DELTA-style: the reviewer checks the fix delta and the open questions from the last verdict, not the whole head. An APPROVE needs all prior blocking findings resolved (`blind-review` section 4b) and no new blocking finding in the delta. The precedence rule in section 4 says when this applies.
+- **Code lane.** From round 3, the fix brief names the whole defect class and the sweep in section 2 covers the whole PR, not only the cited instance. Rounds keep the section 4 classification, which is `FULL_HEAD_RE_REVIEW` after any content change.
+- **Cap.** The cap is 5 rounds, or the value the repo's reviewer policy sets (its "Round cap" line). Check it **before** launching a fix pass: a fix pass answers a verdict only while that verdict's round number is at or below the cap. Past the cap, launch no fix pass and start no round. Escalate to the owner through the side chat (`orchestrate` section 4a) with the round count, the findings per round by severity, the trend (converging, flat or diverging), and the options with their consequences: accept the remaining `LOW` and `NIT` items, descope, split the PR, change the bar, or close it. The default when unanswered is **HOLD**: the PR stays open and unmerged, with no new round. Never default to continue.
 - **Owner decision ids.** A scope cut, a PR split or a bar change needs an owner decision id (E-id), quoted verbatim and recorded on the PR before the round that applies it. A fix round never makes that call, and never relaxes a severity to end a loop.
 
 ## 3. Rebase and Resolve
@@ -44,7 +47,7 @@ Compare the old and new series with patch IDs in verbatim mode, and classify. Ap
    - a conflict was resolved by hand,
    - `git patch-id --verbatim` differs for any commit pair (`git patch-id --verbatim` treats whitespace as significant, so this catches real content changes),
    - the base delta `B` touches a file the PR touches (`B ∩ P ≠ ∅`),
-   - the change touches a **gate-defining path**: CI, build, lint, ignore, lockfile, toolchain, agent-instruction or policy files, or the migration directory.
+   - the change touches a **gate-defining path**: CI, build, lint, ignore, lockfile, toolchain, agent-instruction (the code lane's normative instructions, section 2b) or policy files, or the migration directory.
 2. **`MECHANICAL_CARRY_FORWARD`**: all of these hold.
    - The project **explicitly declares** its docs-only paths. If it declares none, automatic carry-forward is disabled: fall back to `DELTA_RE_REVIEW`, or `FULL_HEAD_RE_REVIEW` if check 1 applies.
    - The rebase was clean.
@@ -52,12 +55,14 @@ Compare the old and new series with patch IDs in verbatim mode, and classify. Ap
    - The ordered per-commit `git patch-id --verbatim` values of the old and new series match, commit for commit (`git -C "<worktree>" show <commit> | git patch-id --verbatim`).
 3. **`DELTA_RE_REVIEW`**: anything else. A fresh read-only reviewer checks the base delta `B` against the PR's interfaces.
 
+**Precedence with the doc lane (section 2b).** Evaluate checks 1 to 3 as above. One override applies: a **doc-lane** fix round after round 3 whose change is prose only is re-reviewed DELTA-style (the fix delta and the open questions, section 2b), even though check 1 matched on the content change. The override never applies to a code-lane PR or to a non-prose change, which keep `FULL_HEAD_RE_REVIEW` whenever check 1 matches. A hand-resolved conflict or `B ∩ P ≠ ∅` is not overridden, because those concern the base, not the fix.
+
 Green CI on the new head is required in **all three** outcomes. Each outcome also needs approval evidence for the new tuple `(pr, new_base_oid, new_head_oid)`, because `publish-pr` accepts nothing else:
 
 | Outcome | Approval evidence for the new tuple | Who produces it |
 |---|---|---|
 | `FULL_HEAD_RE_REVIEW` | a new `APPROVE` from a full `blind-review` of the new head | a fresh reviewer |
-| `DELTA_RE_REVIEW` | an `APPROVE` from a fresh reviewer who checked the base delta `B` against the PR's interfaces, naming the new tuple | a fresh reviewer |
+| `DELTA_RE_REVIEW` | an `APPROVE` from a fresh reviewer who checked the base delta `B` against the PR's interfaces, naming the new tuple. A doc-lane round after round 3 (precedence above) uses the narrowed APPROVE of section 2b instead: all prior blocking findings resolved and no new blocking finding in the fix delta | a fresh reviewer |
 | `MECHANICAL_CARRY_FORWARD` | a carry-forward record: the old tuple and its `APPROVE`, the new tuple, the paired patch IDs and the list of base-delta paths | this worker writes it into the handoff; the publisher re-verifies every item itself |
 
 If any carry-forward item cannot be verified, the outcome is `FULL_HEAD_RE_REVIEW`.

@@ -2170,6 +2170,26 @@ check "f9: the fix round removes, re-adds, then relaunches, in that order" \
 check "f9: the orchestrate skill passes the handoff marker to the successor's enrollment" \
   grep -q -F -- 'coordinator add <its-own-thread-id> --marker <handoff-marker>' "$skill"
 
+# ── Review convergence: the severity bar, the lanes and the round cap ──
+# The verdict rule reads the policy's threshold, and no skill or template hard-codes "HIGH or MED".
+bb=$here/../../skills/blind-review/SKILL.md
+rf=$here/../../skills/rebase-and-fix/SKILL.md
+pol=$here/../../skills/bootstrap-repo/references/review-policy.template.md
+check "conv: the blocking threshold comes from the policy, with MED as the default" \
+  grep -q -F -- 'is the lowest blocking severity' "$bb"
+check "conv: the verdict rule no longer hard-codes HIGH or MED" \
+  bash -c "! grep -q -F -- 'needs at least one \`HIGH\` or \`MED\`' '$bb' && ! grep -q -F -- 'needs a \`HIGH\` or \`MED\`' '$pol'"
+check "conv: the policy template has a Severity bar line that names the threshold values" \
+  grep -q -F -- 'Lowest blocking severity: `<HIGH|MED|LOW>`' "$pol"
+check "conv: the doc-lane precedence over FULL_HEAD_RE_REVIEW is written out" \
+  grep -q -F -- 'Precedence with the doc lane' "$rf"
+check "conv: the code lane covers normative instructions whatever their extension" \
+  grep -q -F -- 'whatever its extension' "$rf"
+check "conv: a standalone NEEDS_REBASE is excluded from the round count" \
+  grep -q -F -- 'A standalone rebase (`NEEDS_REBASE` with no `REQUEST_CHANGES`) is not a round' "$rf"
+check "conv: the orchestrate skill checks the round cap before launching a fix child" \
+  awk '/REQUEST_CHANGES` or `NEEDS_REBASE`/ { i = index($0, "check the round cap **before** launching"); j = index($0, "A standalone `NEEDS_REBASE`"); if (i > 0 && j > i) { ok = 1 } exit } END { exit (ok ? 0 : 1) }' "$skill"
+
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
 # passes after the fix. Fixtures are fresh per group; the round 1 worktrees are reused.

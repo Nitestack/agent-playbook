@@ -60,12 +60,12 @@ When the diff touches filesystem writes, an idempotence claim, a behaviour sente
 A verdict that requests probes is **provisional**. Keep the snapshot. Once the probe child has finished, a read-only reviewer (the same one, or a fresh one on the same tuple) reads the attached results and issues the **final** verdict. Only the final verdict counts for handoff, and the snapshot is removed after it. A probe that cannot run stays `unmeasured` with a one-line reason, and the final verdict says so.
 
 ## 4b. Severity and Verdict Bar
-Every finding carries exactly one severity. The repo's reviewer policy (`docs/review-policy.md`, "Severity bar") sets the blocking threshold, and this section is its default.
+Every finding carries exactly one severity. A finding is **blocking** when its severity is at or above the blocking threshold. The threshold is the lowest blocking severity (`HIGH`, `MED` or `LOW`) on the "Severity bar" line of the repo's reviewer policy (`docs/review-policy.md`). That line is authoritative. When the policy sets none, the default is `MED`: `HIGH` and `MED` block.
 - `HIGH`: breaks an acceptance criterion, a security boundary, data integrity or an invariant.
 - `MED`: a wrong or missing behaviour a user or caller would hit. A regression of existing behaviour is at least `MED`, even when the change looks cosmetic.
 - `LOW`: a real defect with limited impact and no regression.
-- `NIT`: wording, naming or presentation with no behavioural effect.
-- **Verdict.** `REQUEST_CHANGES` needs at least one `HIGH` or `MED` finding with `file:line`. Otherwise the verdict is `APPROVE`, and any `LOW` or `NIT` findings are listed as non-blocking. A finding without `file:line` cannot block: locate it or drop it.
+- `NIT`: wording, naming or presentation with no behavioural effect. `NIT` never blocks, whatever the threshold.
+- **Verdict.** `REQUEST_CHANGES` needs at least one blocking finding with `file:line`. Otherwise the verdict is `APPROVE`, and every non-blocking finding is listed as non-blocking. A finding without `file:line` cannot block: locate it or drop it.
 - **Fixed bar.** The reviewer applies the bar as the policy and the owner set it. The reviewer does not lower a severity to close a round, and the coordinator never changes the bar during a PR's review rounds. A change to the bar is an owner decision (`rebase-and-fix` section 2b).
 
 ## 5. Output Format
