@@ -8,7 +8,8 @@ description: Run an independent, anti-anchored code review of one exact (PR, bas
 A reviewer checks one exact tuple and reports defects only. It works from a fresh context, reads a read-only snapshot, and never sees the author's self-assessment.
 
 ## 1. Reviewer Policy and Independence
-- **Reviewer policy.** The reviewer's provider, model and effort come from the project's reviewer policy, `docs/review-policy.md` (template: `review-policy.template.md` in the `bootstrap-repo` skill). The row that matches the diff sets them. The coordinator reads that file and never edits it, and it never picks a reviewer of its own.
+- **Reviewer policy.** The reviewer's provider, model and effort come from the project's reviewer policy, `docs/review-policy.md` (template: `review-policy.template.md` in the `bootstrap-repo` skill). The row that matches the diff sets them. The coordinator reads that file from the default branch, never from the snapshot (a PR can change it), never edits it, and never picks a reviewer of its own.
+- **Reviewer line.** Before launch, the coordinator resolves the `Reviewer:` line (the row on the default branch, or the owner's recorded substitute) and writes it into the brief. The reviewer copies that line verbatim and never looks it up. A verdict whose line differs from the brief is rejected, and the gate stays closed.
 - **Unavailable reviewer.** If the listed reviewer cannot run (quota, outage, refused launch), the gate stays closed: no enqueue, no publish. Report `BLOCKED` to the owner. A substitute needs the owner's explicit approval, recorded on the PR before launch. Without that record, the tuple is not reviewed.
 - **Independence.** A reviewer is independent when it starts with no author transcript, it has no write tools, and it reads only the snapshot. Do not require a second vendor or model family. Cross-family review is opt-in through the policy, and a project with one subscription must still get full review.
 
@@ -54,14 +55,14 @@ Read only:
 Focus on correctness, security boundaries, data integrity and AC coverage. Skip style and formatting. Respect documented Assumptions unless they break an AC, a security boundary or an invariant.
 
 ## 4a. Adversarial Probes
-When the diff touches filesystem writes, an idempotence claim, a behaviour sentence in the docs, or a config or isolation rule, run the probes in `references/adversarial-probes.md` for that area. Run them against the snapshot at the exact head.
+When the diff touches filesystem writes, an idempotence claim, a behaviour sentence in the docs, or a config or isolation rule, list the probes in `references/adversarial-probes.md` for that area. The reviewer is read-only and does not run them: the coordinator runs them in a probe child at the exact head, and their output comes back as evidence.
 
 ## 5. Output Format
 - **Reviewed Tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
-- **Reviewer:** `<provider> / <model> / <effort>`, from the reviewer policy row or the recorded substitute (section 1).
+- **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief (section 1).
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
-- **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran.
+- **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
 - **Evidence labels:** each evidence claim is `observed` (a command you ran, with its exit code and a freshness check), `inferred` (reasoned from code you read, with the reasoning named), or `unmeasured` (not checked). A freshness check means the command ran in this review, against this snapshot, at the named head. `observed` without a freshness check is a finding.
 - **Findings (defects only, numbered):** `[SEVERITY] file:line: defect, impact, minimal fix`.
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.

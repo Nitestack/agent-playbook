@@ -12,4 +12,4 @@ The coordinator reads this file and never edits it. The `blind-review` skill tak
 
 - **Unavailable reviewer.** If the listed reviewer cannot run (quota, outage, or a refused launch), the gate stays closed: no enqueue, no publish. Report `BLOCKED` to the owner with the exact error.
 - **Substitute.** Only the owner can approve one. The owner gives the approval as an E-id answer in the owner decisions side chat, and the approval is recorded on the PR before the launch. The record names the substitute's provider, model and effort. A coordinator never substitutes on its own, even when the substitute looks equivalent.
-- **Verdict line.** Each verdict carries `Reviewer: <provider> / <model> / <effort>`, matching the row or the recorded substitute. A verdict without that line, or with a different one, is invalid.
+- **Verdict line.** Each verdict carries `Reviewer: <provider> / <model> / <effort>`, matching the row or the recorded substitute. The coordinator writes that line into the brief before launch and rejects a verdict that differs from it, and a verdict without it is invalid.
