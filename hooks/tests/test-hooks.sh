@@ -4028,6 +4028,85 @@ check "round2 abort: the abort record drops any Rotation pending line" \
 check "round2 abort: the record rules list the abort record's removals" \
   grep -q -F -- 'An **abort record** (`handoff.md`, Abort, step 3) removes the `Handoff` line and any `Rotation pending` line' "$sr"
 
+# ── Fix round of #26: shift tokens, seat self-check, carry-forward after a bar change, dedup ──
+# Text-match cases for the four gaps that #25's review left open. Each phrase is the exact wording
+# of its rule, so a rule that is reworded fails here until its case is updated on purpose.
+cd_blueprint=$here/../../docs/universal-blueprint.md
+# 1. Shift id: a short token derived from the Generation 1 thread id, never the start time.
+check "s26: the shift id is 12 lowercase hex characters derived from the thread id with sha256sum" \
+  grep -q -F -- 'the first 12 lowercase hex characters of the SHA-256 of that thread id' "$cd_sr"
+check "s26: the derivation command is sha256sum cut to 12 characters" \
+  grep -q -F -- 'sha256sum | cut -c1-12' "$cd_sr"
+check "s26: the start time is Generation started, not part of the shift id" \
+  grep -q -F -- 'The start time is not in the id. It is `Generation started`' "$cd_sr"
+check "s26: two shifts that start at the same moment get different tokens" \
+  grep -q -F -- 'two shifts that start at the same moment get different tokens' "$cd_sr"
+check "s26: the shift id is no longer the written timestamp of the first record" \
+  lacks 'The \*\*shift id\*\* is the `written` timestamp' "$cd_sr"
+check "s26: a reader validates the shift id by its form, with the legacy timestamp id still valid" \
+  grep -q -F -- 'A reader validates the shift id by its form: 12 lowercase hex characters, or a legacy id' "$cd_sr"
+check "s26: a legacy id is the written timestamp of a shift started before the change, unchanged" \
+  grep -q -F -- 'a legacy id, which is the `written` timestamp of a shift started before this change and stays valid unchanged' "$cd_sr"
+check "s26: the validation rule for the shift id names the two valid forms" \
+  grep -q -F -- 'the shift id is either 12 lowercase hex characters or a legacy timestamp' "$cd_sr"
+check "s26: the startup writes the token into the Shift line, not the record time" \
+  grep -q -F -- 'Shift: <shift id: 12 lowercase hex characters derived from this thread' "$cd_skill"
+check "s26: the startup no longer sets the shift id to the Generation 1 record time" \
+  lacks 'written time on Generation 1' "$cd_skill"
+check "s26: Generation started is the record time, not a copy of the shift id" \
+  bash -c "grep -q -F -- 'Generation started: <this record' '$cd_skill' && ! grep -q -F -- 'the same as the shift id' '$cd_skill'"
+check "s26: the owner-decision example id carries the token, not a timestamp" \
+  bash -c "grep -q -F -- 'Example: \`E-3f9a0c71b2e4-3\`' '$cd_dec' && ! grep -q -E -- 'E-2026-11-29T14' '$cd_dec'"
+# 2. Seat self-check: a council seat repeats its own role-lane read on entry and on every resume.
+check "seat26: a council seat repeats its own row check on entry and on every resume" \
+  grep -q -F -- '**Seat self-check.** Each seat repeats that read itself on entry and on every resume' "$cd_council"
+check "seat26: a seat that mismatches returns BLOCKED and reviews nothing" \
+  grep -q -F -- 'returns `BLOCKED <seat>: lane mismatch` and reviews nothing' "$cd_council"
+check "seat26: a seat never relies on the judge's launch check" \
+  grep -q -F -- 'so a seat never relies on it' "$cd_council"
+check "seat26: the judge's brief names the seat's row and the model and effort it was launched with" \
+  grep -q -F -- 'the seat'"'"'s row name' "$cd_council"
+check "seat26: the orchestrate launch rule names the seat and fixer self-checks" \
+  grep -q -F -- 'a council seat (`council-review`, section 1, item 0) and a fixer (`rebase-and-fix`, section 1, item 5) repeat the read themselves on entry and on every resume' "$cd_skill"
+check "seat26: a fixer repeats the Implementer row check on entry and on every resume (rebase-and-fix)" \
+  bash -c "grep -q -F -- '**Role check, on entry and on every resume.**' '$cd_rf' && grep -q -F -- 'report \`BLOCKED fixer: lane mismatch\`' '$cd_rf'"
+check "seat26: the reviewer does not self-validate its policy line; the publisher does (blind-review)" \
+  grep -q -F -- 'The reviewer cannot re-read the policy from its snapshot, so it does not validate this line itself' "$cd_bb"
+check "seat26: the policy template says each seat repeats its own row check" \
+  grep -q -F -- 'Each seat repeats its own row check on entry and on every resume' "$cd_pol"
+# 3. Carry-forward after a bar change: never a substitute; a fresh APPROVE on the current tuple is required.
+check "carry26: rebase-and-fix routes a bar change since the source approval to a full review" \
+  bash -c "grep -q -F -- 'a **bar change since the source approval**' '$cd_rf' && grep -q -F -- 'needs a fresh full review.' '$cd_rf'"
+check "carry26: rebase-and-fix says a carry-forward is never a substitute for the bar-change approval" \
+  grep -q -F -- 'A carry-forward is never a substitute for that approval.' "$cd_rf"
+check "carry26: publish-pr item 7 refuses a carry-forward refused by the bar-change rule" \
+  grep -q -F -- 'and is not refused by the bar-change rule of section 3A, check 5.' "$cd_pub"
+check "carry26: publish-pr check 5 requires the bar value and source to equal the bar resolved now" \
+  grep -q -F -- 'Its `Severity bar:` value and source must equal the bar resolved now' "$cd_pub"
+check "carry26: publish-pr check 5 requires the approval to postdate the bar change" \
+  grep -q -F -- 'its comment must be created after the decision comment or the policy commit that changed the bar' "$cd_pub"
+check "carry26: publish-pr check 5 refuses every carry-forward after a bar change" \
+  grep -q -F -- 'every `Verdict: CARRY_FORWARD` is refused, for any tuple' "$cd_pub"
+check "carry26: publish-pr refuses a carry-forward when a bar change came after its source approval" \
+  grep -q -F -- 'The carry-forward is refused when any bar change happened after the source approval was created' "$cd_pub"
+check "carry26: blind-review posts no carry-forward record after a bar change" \
+  grep -q -F -- 'and only when no bar change has happened since the old tuple' "$cd_bb"
+check "carry26: orchestrate never routes a bar-changed tuple as MECHANICAL_CARRY_FORWARD" \
+  grep -q -F -- 'After any bar change the outcome is never `MECHANICAL_CARRY_FORWARD`' "$cd_skill"
+check "carry26: the blueprint classifier requires a full review after a bar change" \
+  grep -q -F -- 'or a severity-bar change happened since the source approval, it requires a full review' "$cd_blueprint"
+# 4. Dedup: the coordinator applies the publisher's bar and timing checks before it reuses an APPROVE.
+check "dedup26: the coordinator reuses an APPROVE only after publish-pr checks 1 to 7 against the bar now" \
+  grep -q -F -- 'must also pass `publish-pr` section 3A checks 1 to 7 against the bar and timing the publisher resolves now' "$cd_skill"
+check "dedup26: the reused APPROVE must name the bar's value and source (check 5)" \
+  grep -q -F -- 'its `Severity bar:` value and source equal that bar (check 5)' "$cd_skill"
+check "dedup26: an APPROVE issued under an older bar is never reused" \
+  grep -q -F -- 'An APPROVE issued under an older bar is never reused' "$cd_skill"
+check "dedup26: the replacement is checked by the same bar and timing test after posting" \
+  grep -q -F -- 'by the same bar and timing test' "$cd_skill"
+check "dedup26: the bar and timing test runs before any reuse, not only the tuple and verdict lines" \
+  grep -q -F -- 'Before any reuse it must also pass' "$cd_skill"
+
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

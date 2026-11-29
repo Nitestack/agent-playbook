@@ -22,7 +22,7 @@ Read this before you ask the owner a decision, relay an owner's answer, or assig
 
 ## 4. E-ids are namespaced by shift
 
-- Each shift's owner decisions side chat allocates ids only in its own namespace: `E-<shift>-<n>`. `<shift>` is the shift id from the shift record, and `<n>` counts from 1 within that chat. Example: `E-2026-11-29T14:20:00+01:00-3` is the third id of the shift that started at that time. Parse `<n>` as the digits after the last hyphen.
+- Each shift's owner decisions side chat allocates ids only in its own namespace: `E-<shift>-<n>`. `<shift>` is the shift id from the shift record, and `<n>` counts from 1 within that chat. Example: `E-3f9a0c71b2e4-3` is the third id of the shift whose token is `3f9a0c71b2e4` (`shift-record.md`, "The shift id"). Parse `<n>` as the digits after the last hyphen.
 - Two chats never share a namespace, so two chats can never produce the same id and no cross-chat lock is needed. Within one chat, requests are served one at a time.
 - Bare `E<n>` ids assigned before this change are legacy ids. They stay valid and keep their meaning, and no new bare id is assigned.
 - The project's decision ledger, the issue named by the `Decision ledger:` line of the handbook (`bootstrap-repo`, `orchestration.template.md`), lists the ids of every namespace, legacy ids included. Each side chat writes only the lines of its own namespace.

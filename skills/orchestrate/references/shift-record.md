@@ -57,9 +57,9 @@ The body is valid only when all of these hold:
    - `Shift ended: <ISO 8601 with offset>`
 
    A record with this line means the shift is ending: readers run "Slice complete: retire" from step 1, and tear down only once the registry shows `retired`. A refused retire is followed by a record without this line. It is invalid if it also has a `Rotation pending` line.
-7. Every thread id and the shift id is a non-empty token with no spaces.
+7. Every thread id is a non-empty token with no spaces, and the shift id is either 12 lowercase hex characters or a legacy timestamp (see "The shift id" below).
 
-The **shift id** is the `written` timestamp of the shift's first record, the one Generation 1 posts. Every later record of that shift copies it unchanged, and a new shift gets a new id. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`). A namespaced E-id already carries its shift (`owner-decisions.md`, section 4), and a legacy bare `E<n>` from an older shift never matches this one.
+The **shift id** is a short token, not a time. Generation 1 derives it once from its own thread id, the thread that posts the shift's first record: the first 12 lowercase hex characters of the SHA-256 of that thread id, `printf '%s' '<thread-id>' | sha256sum | cut -c1-12`. The start time is not in the id. It is `Generation started`, which Generation 1 sets to its record's `written` time. Thread ids are unique, so two shifts that start at the same moment get different tokens, and they share one only through a 48-bit prefix collision. A reader validates the shift id by its form: 12 lowercase hex characters, or a legacy id, which is the `written` timestamp of a shift started before this change and stays valid unchanged. Every later record of that shift copies the token unchanged, and a new shift gets a new token. Owner decisions are keyed `<shift-id>/<E-id>` (`decisions-chat.md`). A namespaced E-id already carries its shift (`owner-decisions.md`, section 4), and a legacy bare `E<n>` from an older shift never matches this one.
 
 ## Renewal fields
 
@@ -134,7 +134,7 @@ Records are never edited. A stale record names a predecessor or a retired thread
 A live shift whose newest record predates the renewal fields has no `Generation`, `Generation started` or `Baseline` line, so it is unreadable and the heartbeat reports `STALE HEARTBEAT`. Its active coordinator repairs it once, and only after the startup's legacy-schedule step has deleted the legacy heartbeat (`SKILL.md`, section 1, step 5; `references/heartbeat.md`, "Migration", step 1):
 
 - Post one record. Copy `Shift`, `Active coordinator`, `Side chat` and `Predecessor` unchanged from the newest trusted record, and copy any renewal line that record already has unchanged.
-- Add only the missing renewal lines. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.
+- Add only the missing renewal lines. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. A repair only meets a legacy record, whose shift id is its start timestamp, so that value is the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.
 - A record that names a `Generation` above 1 with no `Generation started` is not guessed. The coordinator reports it and posts nothing.
 - Read the repair back with the lookup. It must validate. Then the v3 heartbeat is scheduled (`references/heartbeat.md`, "Migration", step 3).
 
