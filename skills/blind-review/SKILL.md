@@ -20,6 +20,7 @@ Every run starts here, including a resumed one:
 - **Severity bar line.** Before launch, the coordinator resolves the effective bar from two sources only: the `Severity bar` line of the policy on the default branch (`docs/review-policy.md`, read from the default branch and never from the PR's own copy, which the PR may change), and any owner decision that changes the bar and is recorded on the PR before this round. A recorded owner decision overrides the policy line. It writes this line into the brief:
   `Severity bar: <HIGH|MED|LOW> (source: <policy path@default-branch sha | owner decision id | default>)`
   The source is the policy path with the default-branch sha when the policy line sets the value, the owner decision id when a decision sets it, and `default` when neither does (`MED`). The reviewer applies the brief's value, never looks the bar up, and copies the line into its verdict. A verdict whose `Severity bar:` line differs from the brief is rejected, and the gate stays closed.
+- **Defect classes line.** Before launch, the coordinator copies the `Defect classes:` line of the policy on the default branch, with the same source rule as the severity bar, and writes it into the brief as `Defect classes: <list> (source: <policy path@default-branch sha | default>)`. Without that line the default list of section 4 applies.
 - **Unavailable reviewer.** If the listed reviewer cannot run (quota, outage, refused launch), the gate stays closed: no enqueue, no publish. Report `BLOCKED` to the owner. A substitute needs the owner's explicit approval, recorded on the PR before launch. Without that record, the tuple is not reviewed. A reviewer that paused mid-run is relaunched, never resumed (section 0).
 - **Independence.** A reviewer is independent when it starts with no author transcript, it has no write tools, and it reads only the snapshot. Do not require a second vendor or model family. Cross-family review is opt-in through the policy, and a project with one subscription must still get full review.
 
@@ -64,19 +65,35 @@ Read only:
 
 Focus on correctness, security boundaries, data integrity and AC coverage. Skip style and formatting. Respect documented Assumptions unless they break an AC, a security boundary or an invariant.
 
+**Class walk.** Every full review (round 1 and each `FULL_HEAD_RE_REVIEW`) walks each class of the brief's `Defect classes:` line, in order, over the changed hunks and their callers. The default list, used when the brief has no such line, is:
+`data loss, secret or credential leak, fail-open guard, race or ordering, error handling, input validation and injection, interface or contract break, test weakening, acceptance-criteria gap`
+
+Each class ends in one state, which section 5 reports:
+- `clean (<file:line or command>)`: one citation that shows the class was checked, such as the line that guards the path, or the command with its exit code. A `clean` without a citation is invalid.
+- the IDs of its findings.
+
+A review of a delta (`DELTA_RE_REVIEW`) walks the classes over that delta only.
+
 ## 4a. Adversarial Probes
 When the diff touches filesystem writes, an idempotence claim, a behaviour sentence in the docs, or a config or isolation rule, list the probes in `references/adversarial-probes.md` for that area. The reviewer is read-only and does not run them: the coordinator runs them in a probe child at the exact head, and their output comes back as evidence.
 
 A verdict that requests probes is **provisional**. Keep the snapshot. Once the probe child has finished, a read-only reviewer (the same one, or a fresh one on the same tuple) reads the attached results and issues the **final** verdict. Only the final verdict counts for handoff, and the snapshot is removed after it. A probe that cannot run stays `unmeasured` with a one-line reason, and the final verdict says so.
 
 ## 4b. Severity and Verdict Bar
-Every finding carries exactly one severity. A finding is **blocking** when its severity is at or above the blocking threshold. The threshold is the lowest blocking severity (`HIGH`, `MED` or `LOW`) in the brief's `Severity bar:` line (section 1), which the coordinator resolved from the default-branch policy or a recorded owner decision. When neither sets one, the default is `MED`: `HIGH` and `MED` block.
+Every finding carries exactly one severity, or it is a question (below). A finding is **blocking** when its severity is at or above the blocking threshold. The threshold is the lowest blocking severity (`HIGH`, `MED` or `LOW`) in the brief's `Severity bar:` line (section 1), which the coordinator resolved from the default-branch policy or a recorded owner decision. When neither sets one, the default is `MED`: `HIGH` and `MED` block.
 - `HIGH`: breaks an acceptance criterion, a security boundary, data integrity or an invariant.
 - `MED`: a wrong or missing behaviour a user or caller would hit. A regression of existing behaviour is at least `MED`, even when the change looks cosmetic.
 - `LOW`: a real defect with limited impact and no regression.
 - `NIT`: wording, naming or presentation with no behavioural effect. `NIT` never blocks, whatever the threshold.
-- **Verdict.** `REQUEST_CHANGES` needs at least one blocking finding with `file:line`. Otherwise the verdict is `APPROVE`, and every non-blocking finding is listed as non-blocking. A finding without `file:line` cannot block: locate it or drop it.
-- **Fixed bar.** The reviewer applies the brief's bar, which is the policy and owner value (section 1). The reviewer does not lower a severity to close a round, and the coordinator never changes the bar during a PR's review rounds. A change to the bar is an owner decision (`rebase-and-fix` section 2b).
+- **Proof gate.** A `HIGH` or `MED` blocks only with evidence, which is one of:
+  1. an `observed` probe result (section 4a);
+  2. an `observed` failing test, with its command and exit code;
+  3. a named call-path scenario: concrete inputs, the path through `file:line` locations, and the wrong result.
+  `inferred` is never evidence on its own. It satisfies the gate only through item 3. Without evidence, the reviewer records the finding as a question, `[Q, suspected <HIGH|MED>] file:line: question, suspected impact, and the probe or test that would settle it`. A question never blocks and has no severity of its own. The reviewer may request the probe that would settle it (section 4a).
+  The gate covers only `HIGH` and `MED`. A `LOW` needs no evidence: it has `file:line` and a stated impact, and it blocks only when the effective bar is `LOW`.
+- **Pre-existing.** Label a finding `pre-existing` when its location is not in a changed hunk of `REVIEW.patch`. A `pre-existing` finding never blocks, at any severity, unless its location is inside a changed hunk. A defect the PR causes is not pre-existing, even when the failing code itself is unchanged: cite the changed line that causes it, which sits in a changed hunk, and it blocks at its own severity.
+- **Verdict.** `REQUEST_CHANGES` needs at least one blocking finding with `file:line`. A blocking `HIGH` or `MED` also needs evidence under the proof gate. A blocking `LOW` needs none: it blocks by the bar alone. Otherwise the verdict is `APPROVE`, and every non-blocking finding is listed as non-blocking: a `pre-existing` finding, a `LOW` below the bar, a `NIT` or a question. A finding without `file:line` cannot block: locate it or drop it.
+- **Fixed bar.** The reviewer applies the brief's bar, which is the policy and owner value (section 1). The reviewer does not lower a severity to close a round, and the coordinator never changes the bar during a PR's review rounds. Recording an unproven finding as a question keeps its suspected severity, so it is not a lowering. A change to the bar is an owner decision (`rebase-and-fix` section 2b).
 
 ## 5. Output Format
 - **Verdict:** `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`. The first five lines of the output are the record lines, in this order: `Verdict:`, `Tuple:`, `Reviewer:`, `Severity bar:`, `Read scope:`.
@@ -87,7 +104,8 @@ Every finding carries exactly one severity. A finding is **blocking** when its s
 - **Verdict record on the PR:** the coordinator posts the record lines and the rest of the output verbatim, as one PR comment, before any enqueue or merge. It posts `REQUEST_CHANGES` and `BLOCKED` the same way, so the PR shows every verdict. A provisional verdict (section 4a) is not posted; only the final verdict is. `publish-pr` reads the record from the PR (its section 3A), not from a handoff file.
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
 - **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
-- **Findings (defects only, numbered):** `[HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix` (section 4b).
+- **Class checklist:** one line per class, in the brief's order: `<class>: clean (<citation>)` or `<class>: F<n>, F<n>` for the findings in that class. Each class appears once. A finding's class is the class it is listed under; a finding under no class is `other`, and two `other` findings are not the same class.
+- **Findings (defects only, numbered `F1`, `F2`, ...):** `F<n> [HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix, evidence (observed | inferred | scenario)`, with `pre-existing` after the severity when section 4b applies. A question is `F<n> [Q, suspected HIGH|MED] file:line: ...` (section 4b).
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
 - **Carry-forward record (not a review).** For a `MECHANICAL_CARRY_FORWARD` (`rebase-and-fix` section 4), the coordinator posts this as one PR comment. No reviewer read the new head, so it has no `Reviewer:` line:
   ```

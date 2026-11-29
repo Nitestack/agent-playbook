@@ -2483,6 +2483,66 @@ check "safe-cleanup: an item without a lease rechecks its tip right before delet
 check "safe-cleanup: the lease binding no longer blocks items that have no ticket" \
   bash -c "! grep -q -F -- 'recorded under the ticket' '$safe_skill'"
 
+# ── Review convergence: the class walk, the proof gate, the trend stop and the sweep ──
+# The default class list is written once in blind-review and once in the policy template. Both must match.
+classes='data loss, secret or credential leak, fail-open guard, race or ordering, error handling, input validation and injection, interface or contract break, test weakening, acceptance-criteria gap'
+check "conv: the default defect class list is the same in blind-review and the policy template" \
+  bash -c "grep -q -F -- '$classes' '$bb' && grep -q -F -- '$classes' '$pol'"
+check "conv: the policy template has a Defect classes line" \
+  grep -q -F -- '- **Defect classes.**' "$pol"
+check "conv: the brief carries the Defect classes line with its source" \
+  grep -q -F -- 'Defect classes: <list> (source: <policy path@default-branch sha | default>)' "$bb"
+check "conv: every full review walks each class, and a clean class needs a citation" \
+  grep -q -F -- 'A `clean` without a citation is invalid' "$bb"
+check "conv: the blind-review output has a class checklist line" \
+  grep -q -F -- '- **Class checklist:**' "$bb"
+check "conv: a HIGH or MED blocks only with evidence" \
+  grep -q -F -- 'A `HIGH` or `MED` blocks only with evidence' "$bb"
+check "conv: inferred is never evidence on its own" \
+  grep -q -F -- '`inferred` is never evidence on its own' "$bb"
+check "conv: an unproven finding is a non-blocking question that keeps its suspected severity" \
+  grep -q -F -- 'A question never blocks and has no severity of its own' "$bb"
+check "conv: pre-existing code outside a changed hunk never blocks" \
+  grep -q -F -- 'A `pre-existing` finding never blocks, at any severity, unless its location is inside a changed hunk' "$bb"
+check "conv: a defect the PR causes is not pre-existing" \
+  grep -q -F -- 'A defect the PR causes is not pre-existing' "$bb"
+check "conv: the REVIEW template states the proof gate and the question label" \
+  grep -q -F -- 'A `HIGH` or `MED` blocks only with evidence' "$rev"
+check "conv: a fix sweeps the whole tree, not only the cited instance" \
+  grep -q -F -- 'sweep the whole tree, not only the cited instance' "$rf"
+check "conv: a sibling hit outside the PR is listed as SWEPT, not fixed here" \
+  grep -q -F -- 'do not fix it in this PR' "$rf"
+check "conv: a class recurring across 3 PRs is proposed to the owner, never added silently" \
+  grep -q -F -- 'No check is added without that decision' "$rf"
+check "conv: the trend stop sets HOLD when the verdict pair shares a defect class" \
+  grep -q -F -- 'When the two sets intersect in at least one class, launch no fix pass and set **HOLD**' "$rf"
+check "conv: the trend pair is the verdict and the one posted immediately before it" \
+  grep -q -F -- 'the verdict posted immediately before it' "$rf"
+check "conv: any verdict between two REQUEST_CHANGES resets the trend pair, APPROVE included" \
+  grep -q -F -- 'Any verdict between two `REQUEST_CHANGES` verdicts, of any kind (`APPROVE`, `BLOCKED` or `CARRY_FORWARD`), resets the pair' "$rf"
+check "conv: the trend pair counts only when both verdicts are REQUEST_CHANGES" \
+  grep -q -F -- 'The pair counts only when both are `REQUEST_CHANGES`' "$rf"
+check "conv: the trend stop no longer pairs the last two REQUEST_CHANGES verdicts across an APPROVE" \
+  bash -c "! grep -q -F -- 'compare the two most recent \`REQUEST_CHANGES\` verdicts' '$rf'"
+check "conv: one shared class is enough to stop, and the escalation names every intersecting class" \
+  bash -c "grep -q -F -- 'A single shared class is enough' '$rf' && grep -q -F -- 'name every intersecting class' '$rf'"
+check "conv: a trend stop with disjoint classes lets the fix pass go ahead" \
+  grep -q -F -- 'When the sets do not intersect, the fix pass goes ahead' "$rf"
+check "conv: a LOW blocks by the bar alone, with no evidence gate" \
+  grep -q -F -- 'A blocking `LOW` needs none: it blocks by the bar alone' "$bb"
+check "conv: a blocking HIGH or MED also needs evidence under the proof gate" \
+  grep -q -F -- 'A blocking `HIGH` or `MED` also needs evidence under the proof gate' "$bb"
+check "conv: the proof gate covers only HIGH and MED" \
+  grep -q -F -- 'The gate covers only `HIGH` and `MED`' "$bb"
+check "conv: a LOW below the bar is listed as non-blocking, not every LOW" \
+  grep -q -F -- 'a `LOW` below the bar' "$bb"
+check "conv: the verdict no longer lists every LOW as non-blocking" \
+  bash -c "! grep -q -F -- 'a \`pre-existing\` finding, a \`LOW\`, a \`NIT\` or a question' '$bb'"
+check "conv: NIT never blocks, whatever the threshold" \
+  grep -q -F -- '`NIT` never blocks, whatever the threshold' "$bb"
+check "conv: the REVIEW template states that a LOW blocks only at a LOW bar and a NIT never blocks" \
+  bash -c "grep -q -F -- 'A \`LOW\` needs no evidence and blocks only when the bar is \`LOW\`' '$rev' && grep -q -F -- 'A \`NIT\` never blocks' '$rev'"
+
 # ── Review round 2 ─────────────────────────────────────────────────────
 # One group per finding. Each regression case fails on 370639527 (the head of round 1) and
 # passes after the fix. Fixtures are fresh per group; the round 1 worktrees are reused.

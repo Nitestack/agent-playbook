@@ -23,7 +23,11 @@ For each numbered finding, either:
 Keep the scope to the ticket's ACs and the findings. No unrelated refactoring.
 - **Never weaken a test.** Do not weaken, skip, narrow with `.only`, or delete a test, assertion or fixture to get green. If a test is itself wrong, record a `NO-FIX` objection with the reason and leave it to the owner.
 - **Test gaps change tests only.** A missing-test finding is fixed in test code, or through a seam (an injected dependency or a test hook) that leaves production behaviour identical. Never change production behaviour to make something assertable.
-- **Sweep the defect class.** For each finding, search the PR for sibling sites of the same defect class (same pattern, helper or file family). Fix them in the same round, and name the sweep in the report: the search and each site fixed or ruled out.
+- **Sweep the defect class.** For each finding, sweep the whole tree, not only the cited instance, for the same class: the same pattern, helper, call or file family. Sort each hit:
+  - in a file the PR touches or in the cited file: fix it in the same round, with a test that fails before the fix;
+  - anywhere else: do not fix it in this PR, since that is unrelated refactoring. List it as `SWEPT (<path:line>)` for the owner to schedule.
+  The fix summary names the sweep: the search, that it covered the whole tree, and each hit with its disposition (`fixed`, `SWEPT` or `ruled out (<reason>)`).
+- **Class recurrence.** When a class recurs across 3 PRs, counted from the handoffs and verdict records the owner holds, the next handoff proposes a lint or test check for that class. The owner decides. No check is added without that decision.
 
 ## 2b. Convergence (Round Caps)
 A round is one `REQUEST_CHANGES` verdict and the fix pass that answers it. Count rounds per PR from the first `REQUEST_CHANGES`. A standalone rebase (`NEEDS_REBASE` with no `REQUEST_CHANGES`) is not a round and does not count toward the cap.
@@ -31,7 +35,8 @@ A round is one `REQUEST_CHANGES` verdict and the fix pass that answers it. Count
 **Lane (pick first, per PR).** The PR is **doc** lane only when every changed file is descriptive prose: READMEs, research or spike notes, ADR context sections, and guides. One file outside that list makes the whole PR **code** lane. The code lane covers code, tests, build, lint, CI, ignore, lockfile, toolchain and migration files, and every normative instruction whatever its extension: `SKILL.md` and references read as instructions, `AGENTS.md`, `CLAUDE.md`, policy templates, and hook docs that define behaviour. An ADR's decision text is normative, so only its context sections are prose.
 
 - **Doc lane.** After round 3, if the open findings are still wording, a fix round may only delete or downgrade a claim. It may not add a claim or new wording. Its re-review stays `FULL_HEAD_RE_REVIEW`, as in section 4.
-- **Code lane.** From round 3, the fix brief names the whole defect class, and the sweep in section 2 covers the whole PR, not only the cited instance.
+- **Code lane.** From round 3, the fix brief names the whole defect class, and the sweep in section 2 covers the whole tree, not only the cited instance.
+- **Trend stop.** Before the fix pass for a `REQUEST_CHANGES` verdict, compare the two most recent consecutive final verdicts on the PR: that verdict and the verdict posted immediately before it (`blind-review` section 5). Any verdict between two `REQUEST_CHANGES` verdicts, of any kind (`APPROVE`, `BLOCKED` or `CARRY_FORWARD`), resets the pair, so a `REQUEST_CHANGES` never pairs with one that an `APPROVE` separates. The pair counts only when both are `REQUEST_CHANGES`. The defect classes of a verdict are the classes of its blocking findings (`blind-review` sections 4b and 5); its questions and non-blocking findings do not count. When the two sets intersect in at least one class, launch no fix pass and set **HOLD**, whatever the round count. A single shared class is enough. Escalate as in the cap bullet, and name every intersecting class, the round numbers of both verdicts and the finding IDs in those classes. When the sets do not intersect, the fix pass goes ahead, subject to the cap. Findings under `other` have no class and never match. The stop can apply from round 2, once the verdict before the current one exists.
 - **Cap.** The cap is 5 rounds, or the value the repo's reviewer policy sets (its "Round cap" line). Check it **before** launching a fix pass: a fix pass answers a verdict only while that verdict's round number is at or below the cap. Past the cap, launch no fix pass and start no round. Escalate to the owner through the side chat (`orchestrate` section 4a) with the round count, the findings per round by severity, the trend (converging, flat or diverging), and the options with their consequences: accept the remaining `LOW` and `NIT` items, descope, split the PR, change the bar, or close it. The default when unanswered is **HOLD**: the PR stays open and unmerged, with no new round. Never default to continue.
 - **Owner decision ids.** A scope cut, a PR split or a bar change needs an owner decision id (E-id), quoted verbatim and recorded on the PR before the round that applies it. A fix round never makes that call, and never relaxes a severity to end a loop.
 
@@ -73,7 +78,7 @@ If any carry-forward item cannot be verified, the outcome is `FULL_HEAD_RE_REVIE
 2. Return a compact handoff:
    - **Tuple transition:** `old (base, head) -> new (base, head)`
    - **Classification:** `FULL_HEAD_RE_REVIEW` | `MECHANICAL_CARRY_FORWARD` | `DELTA_RE_REVIEW`, with the reason, and the carry-forward record when it applies
-   - **Findings disposition:** `FIXED (<sha>)` or `NO-FIX (<reason>)` for each finding, with the sibling sweep (section 2) and the round number and lane (section 2b)
+   - **Findings disposition:** `FIXED (<sha>)` or `NO-FIX (<reason>)` for each finding, with its class, the whole-tree sweep and its `SWEPT` hits (section 2), and the round number, lane and trend (section 2b)
    - **Gate result:** exit status on the exact new head.
 
 Routing is non-blocking. The orchestrator keeps other PRs moving while this one waits for its re-review.
