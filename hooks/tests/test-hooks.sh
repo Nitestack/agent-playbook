@@ -3705,7 +3705,11 @@ check "resume: a held line names the successor-bound id, which retire then keeps
 check "resume: retire excludes both ids of an unresolved hold" \
   grep -q -F -- 'excluded by both of its ids, its old id and any new id' "$rt"
 check "resume: retire reads the listing before it deletes" \
-  grep -q -F -- "then the host's scheduled-task listing." "$rt"
+  before "$rt" "then the host's scheduled-task listing." 'Delete each listed task bound to this thread'
+check "resume: a pending key is verified against the still-listed old task before it is persisted" \
+  awk '/On a `pending` key the replacement is not yet on the line/ { i = index($0, "On a `pending` key"); j = index($0, "Then update the key'"'"'s intent line"); if (i > 0 && j > i) { ok = 1 } } END { exit (ok ? 0 : 1) }' "$sr"
+check "resume: a pending key has no id or fingerprint, so the old task is its only check" \
+  grep -q -F -- 'A `pending` line has no id or fingerprint yet' "$sr"
 check "resume: retire counts a task the listing no longer shows as deleted" \
   grep -q -F -- 'A task the listing no longer shows counts as deleted' "$rt"
 check "resume: the heartbeat replacement is keyed by the template" \
@@ -3868,8 +3872,10 @@ check "pr10 f4: a resume checks the new task against the fingerprint on its line
   grep -q -F -- 'Check the new task against the fingerprint on its line, then run c.' "$sr"
 check "pr10 f4: a verified line with only the new task is recreated once its fingerprint matches" \
   grep -q -F -- 'once its readback matches the fingerprint on its line' "$sr"
-check "pr10 f4: a fingerprint that does not match is a conflict" \
-  grep -q -F -- 'or a fingerprint that does not match, is a conflict too.' "$sr"
+check "pr10 f4: a verified fingerprint that does not match is a conflict" \
+  grep -q -F -- 'A `verified` line whose fingerprint does not match the new task is a conflict as well.' "$sr"
+check "pr10 f4: a pending line with the new task and no old one is a conflict, with no fingerprint to compare" \
+  grep -q -F -- 'A `pending` line with the new task and no old one is a conflict too.' "$sr"
 check "pr10 f4: a rerun after the delete can still check the new task" \
   grep -q -F -- 'so a rerun after this delete can still check the new task.' "$sr"
 check "pr10 f4: the verified line is a listed task state" \
@@ -3923,6 +3929,16 @@ check "round2 retire: a retire with no kept id stores an empty kept_tasks" \
   retire_as "$kt" "$kw" "$kr" K-2 coordinator retire K-2 --confirm-no-children --confirm-no-publishes
 check "round2 retire: the empty list is recorded with retired_by retire" \
   jq -e '.["K-2"].retired_by == "retire" and .["K-2"].kept_tasks == []' "$kt"
+# A legacy entry (retired before retired_by existed) stays without retired_by: a retire on it is a
+# no-op, so the teardown reads its kind as unknown rather than inferring one from successor.
+lg=$tmp/legacy-coord.json
+cat >"$lg" <<'JSON'
+{ "L-1": { "state": "retired", "draining": true, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "successor": "C" } }
+JSON
+check "legacy: a retire on a legacy retired entry is accepted as a no-op" \
+  retire_as "$lg" "$kw" "$kr" L-1 coordinator retire L-1 --confirm-no-children --confirm-no-publishes
+check "legacy: the entry keeps its successor and gains no retired_by" \
+  jq -e '.["L-1"].successor == "C" and (.["L-1"] | has("retired_by") | not)' "$lg"
 check "round2 takeover: the predecessor records retired_by takeover" \
   jq -e '.P.retired_by == "takeover" and .P.successor == "C"' "$flow"
 check "round2 abort: the bound candidate records retired_by abort" \
@@ -3957,8 +3973,12 @@ check "round2 f3: the replacement is checked for id, binding, title and fingerpr
 # Finding 2: the teardown reads retired_by and kept_tasks, deletes by kind, and never needs the record.
 check "round2 f2: the kind of retirement is read from retired_by" \
   grep -q -F -- "The entry's \`retired_by\` gives the kind of retirement" "$rt"
-check "round2 f2: takeover and abort are takeover retirements that delete nothing" \
-  grep -q -F -- '`takeover` or `abort` is a **takeover retirement**' "$rt"
+check "round2 f2: a takeover is a takeover retirement that deletes nothing" \
+  grep -q -F -- '`takeover` is a **takeover retirement**' "$rt"
+check "round2 f2: an aborted candidate is not a takeover retirement and moved no task" \
+  grep -q -F -- '`abort` is an **aborted candidate**. It never took over, so no successor check ran for it and it moved no scheduled task' "$rt"
+check "round2 f2: the abort wording no longer says the candidate moved this thread's tasks" \
+  lacks "aborted handoff's candidate, has already moved" "$rt"
 check "round2 f2: a takeover retirement reports leftover tasks and deletes none" \
   grep -q -F -- 'Delete nothing here. Report each task still bound to this thread as `leftover`' "$rt"
 check "round2 f2: retire is a slice retirement that deletes by listing and kept ids" \
@@ -3971,6 +3991,16 @@ check "round2 f2: an ambiguous listed task is kept and reported" \
   grep -q -F -- 'A listed task with no readable id or binding is ambiguous: keep it and report it.' "$rt"
 check "round2 f2: a retire with neither retired_by nor successor is unknown, so nothing is deleted" \
   grep -q -F -- 'An entry with neither `retired_by` nor `successor` was retired before that field existed' "$rt"
+check "legacy: an entry with successor but no retired_by is unknown, and the teardown keeps every task" \
+  grep -q -F -- 'including a legacy entry such as `{"state":"retired","successor":"C"}`: its `successor` does not name the kind' "$rt"
+check "legacy: any missing or unrecognized retired_by is unknown, not only a missing one" \
+  grep -q -F -- 'is missing or is not `retire`, `takeover` or `abort`' "$rt"
+check "legacy: an unknown kind keeps the heartbeat and stops before step d" \
+  grep -q -F -- 'For any unknown kind, delete nothing, keep every task including the heartbeat, report `teardown incomplete: retirement kind unknown`, and stop before step d.' "$rt"
+check "kept heartbeat: a kept heartbeat is not deleted and is reported as intentionally kept" \
+  grep -q -F -- 'A kept heartbeat is not deleted, and the report says it is intentionally kept.' "$rt"
+check "kept heartbeat: the heartbeat delete skips the kept ids of step c" \
+  grep -q -F -- 'unless its id is one of the kept ids named in step c' "$rt"
 check "round2 f2: the retire passes the held ids as --keep-task" \
   grep -q -F -- '--keep-task <id> ... --confirm-no-children --confirm-no-publishes' "$rt"
 check "round2 f2: the teardown makes no registry write and reads no shift record" \
