@@ -2393,6 +2393,23 @@ GUARD_DIR=$r1/wt-r2 expect_allow "f6: a guard whose registry lock is stale binds
 check "f6: the stale lock was broken and the worktree recorded" \
   jq -e --arg p "$(realpath "$r1/wt-r2")" 'has($p)' "$r1l4"
 
+# An abandoned break-lock (dead owner) is never removed: the registry refuses the write at once, names
+# the break-lock in its message, and leaves both the primary lock and the break-lock in place.
+r1l5=$r1/lock-abandoned.json
+echo '{}' >"$r1l5"
+mkdir "$r1l5.lock"
+printf '%s %s\n' "$dead" "$now_s" >"$r1l5.lock/owner"
+mkdir "$r1l5.lock.break"
+printf '%s %s\n' "$dead" "$now_s" >"$r1l5.lock.break/owner"
+refuses "f6: an abandoned break-lock refuses the registry write" \
+  as_thread "$r1l5" L-aband coordinator add L-aband wave-q
+check "f6: the refusal names the abandoned break-lock and the operator step" \
+  grep -q -F -- "abandoned break-lock $r1l5.lock.break; operator: verify no live owner, then remove it" "$tmp/refuse-err"
+check "f6: the abandoned break-lock is left in place" test -d "$r1l5.lock.break"
+check "f6: the primary lock is left in place" test -d "$r1l5.lock"
+check "f6: nothing is registered for the refused thread" jq -e 'has("L-aband") | not' "$r1l5"
+rm -rf "$r1l5.lock" "$r1l5.lock.break"
+
 # Stale locks are broken only under "<lock>.break" (guard-lib.sh, "Locks"). A judgment of a dead owner
 # never removes a live replacement: the replacement lands between the judgment and the break.
 lkd=$tmp/lockbreak
@@ -2439,14 +2456,33 @@ rm -rf "$lk.lock.break"
 check "lock break: once the break-lock is free, the same judgment breaks the dead lock" \
   bash -c 'source "$1"; lock_break "$2" "$3"; test ! -e "$2"' _ "$gl" "$lk.lock" "$lk_dead_text"
 
-# A dead break-lock is recovered by its exact owner text, and the acquirer then takes the lock.
+# An abandoned break-lock (its owner is dead) is never removed. The waiter refuses at once, its message
+# names the break-lock path and the operator step, and neither lock is touched. The operator removes it.
 mkdir "$lk.lock"
 printf '%s\n' "$lk_dead_text" >"$lk.lock/owner"
 mkdir "$lk.lock.break"
 printf '%s\n' "$lk_dead_text" >"$lk.lock.break/owner"
-check "lock break: a dead break-lock is recovered and the dead lock is then taken" \
-  bash -c 'source "$1"; lock_acquire "$2" 5 && test "$(cut -d" " -f1 "$2/owner")" = "$$"' _ "$gl" "$lk.lock"
-check "lock break: no break-lock is left after the recovery" test ! -e "$lk.lock.break"
+check "lock break: an abandoned break-lock refuses the waiter" \
+  bash -c 'source "$1"; ! lock_acquire "$2" 100 2>"$3"' _ "$gl" "$lk.lock" "$lkd/abandoned-err"
+check "lock break: the refusal names the break-lock path and the operator step" \
+  grep -q -F -- "abandoned break-lock $lk.lock.break; operator: verify no live owner, then remove it" "$lkd/abandoned-err"
+check "lock break: the abandoned break-lock is still there, with its owner" \
+  bash -c 'test "$(cat "$1/owner")" = "$2"' _ "$lk.lock.break" "$lk_dead_text"
+check "lock break: the primary lock is untouched by the refusal" \
+  bash -c 'test "$(cat "$1/owner")" = "$2"' _ "$lk.lock" "$lk_dead_text"
+rm -rf "$lk.lock.break"
+# A break-lock whose pid was reused is abandoned too, and an ownerless break-lock older than the
+# stale window is abandoned: both are refused with nothing removed.
+mkdir "$lk.lock.break"
+printf '%s %s 1\n' "$lk_live" "$lk_now" >"$lk.lock.break/owner"
+check "lock break: a break-lock whose pid was reused is refused and kept" \
+  bash -c 'source "$1"; ! lock_acquire "$2" 100 2>/dev/null && test -d "$2.break"' _ "$gl" "$lk.lock"
+rm -rf "$lk.lock.break"
+mkdir "$lk.lock.break"
+touch -d '1 hour ago' "$lk.lock.break"
+check "lock break: an ownerless break-lock older than the stale window is refused and kept" \
+  bash -c 'source "$1"; ! lock_acquire "$2" 100 2>/dev/null && test -d "$2.break"' _ "$gl" "$lk.lock"
+rmdir "$lk.lock.break"
 kill "$lk_live" 2>/dev/null || true
 wait "$lk_live" 2>/dev/null || true
 rm -rf "$lk.lock" "$lk.lock.break"
@@ -4197,6 +4233,14 @@ check "carry26: publish-pr item 7 requires a carry-forward to pass the content r
   grep -q -F -- 'and passes the content rule of section 3A, check 5.' "$cd_pub"
 check "carry26: publish-pr check 5 matches the bar value and source resolved now" \
   grep -q -F -- 'Its `Severity bar:` line has the value and source that publish-pr resolves now' "$cd_pub"
+check "carry27: the status-neutral readback covers a CARRY_FORWARD verdict" \
+  grep -q -F -- 'A `CARRY_FORWARD` verdict is read back the same way, and its `Verdict:` line must equal `CARRY_FORWARD`' "$cd_skill"
+check "carry27: the CARRY_FORWARD readback checks identity, trusted author, tuple and status, not the content rule" \
+  grep -q -F -- 'the readback checks identity, trusted author, the exact tuple and the posted status only' "$cd_skill"
+check "carry27: the CARRY_FORWARD readback leaves the content rule and source approval to publish-pr" \
+  grep -q -F -- 'Its content rule and source approval stay with `publish-pr` section 3A' "$cd_skill"
+check "carry27: the carry-forward teardown follows its readback" \
+  grep -q -F -- 'After the readback, remove that entry with `playbook-registry.sh review remove carry-pr-<n>`' "$cd_skill"
 check "carry26: the content rule reads no commit date, committer date or PR createdAt" \
   lacks 'committer date|dated after|as an instant|creation time of the source' "$cd_pub" "$cd_rf" "$cd_bb" "$cd_blueprint" "$cd_skill"
 check "carry26: publish-pr's carry-forward validation applies the content rule of check 5" \
@@ -4700,6 +4744,11 @@ rec_expect deny "validate: a last line cut short is refused" \
   "$(sed '/^child /s/ | rec-fresh | launching$//' <<<"$rpb")" rec-pinned record shift-comment o/r#27
 rec_expect deny "validate: a record truncated before its Baseline line is refused" "$(sed '/^Baseline/,$d' <<<"$rpb")" rec-pinned record shift-comment o/r#27
 rec_expect deny "validate: a record without its Shift line is refused" "$(sed '/^Shift: /d' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a shift id that is a word, not an id, is refused" "$(sed '/^Shift: /s/.*/Shift: typo/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a shift id of 12 characters with uppercase hex is refused" "$(sed '/^Shift: /s/.*/Shift: 0123456789AB/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect deny "validate: a shift id of 11 hex characters is refused" "$(sed '/^Shift: /s/.*/Shift: 0123456789a/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a shift id of 12 lowercase hex characters is allowed" "$(sed '/^Shift: /s/.*/Shift: 0123456789ab/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
+rec_expect allow "validate: a legacy shift id, the written timestamp, is allowed" "$(sed '/^Shift: /s/.*/Shift: 2026-11-29T14:20:00+01:00/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
 rec_expect deny "validate: a record without its Generation line is refused" "$(sed '/^Generation: 1$/d' <<<"$rpb")" rec-pinned record shift-comment o/r#27
 rec_expect deny "validate: a milestone other than the slice is refused" "$(sed '1s/slice M1/slice M2/' <<<"$rpb")" rec-pinned record shift-comment o/r#27
 rec_expect deny "validate: a timestamp without an offset is refused" "$(sed '1s/+01:00$//' <<<"$rpb")" rec-pinned record shift-comment o/r#27
@@ -4778,6 +4827,20 @@ carry=$(printf '%s\n' "Verdict: CARRY_FORWARD" "Tuple: 5 $oid_b..$oid_a" \
 rec_expect allow "validate: a carry-forward record with its six lines is allowed" "$carry" rec-pinned record verdict-comment o/r#5
 rec_expect deny "validate: a carry-forward record with an extra line is refused" "$(printf '%s\nextra\n' "$carry")" \
   rec-pinned record verdict-comment o/r#5
+
+# A posted CARRY_FORWARD readback allows the teardown (orchestrate step 4): the record posts while its
+# carry-pr entry is registered, then `review remove carry-pr-<n>`, which the readback precedes, takes the
+# entry, and the record is refused from then on.
+carry_rev=$tmp/carry-reviews.json
+# rev-pinned-5 (another entry for o/r#5 by the same coordinator) is dropped from the copy, so the PR is
+# authorized by the carry-pr entry alone and the refusal after the teardown is not due to another entry.
+jq 'del(.["rev-pinned-5"]) + {"carry-pr-5": {"snapshot_root": "/snap/carry-5", "pr": "o/r#5", "coordinator": "rec-pinned"}}' "$recrev" >"$carry_rev"
+REC_REVIEWS=$carry_rev rec_expect allow "carry: the CARRY_FORWARD record posts while its carry-pr entry is registered" \
+  "$carry" rec-pinned record verdict-comment o/r#5
+REC_REVIEWS=$carry_rev rec_as rec-pinned review remove carry-pr-5 >/dev/null 2>&1
+check "carry: the teardown after the readback removes the carry-pr entry" jq -e 'has("carry-pr-5") | not' "$carry_rev"
+REC_REVIEWS=$carry_rev rec_expect deny "carry: the CARRY_FORWARD record is refused once the teardown took the entry" \
+  "$carry" rec-pinned record verdict-comment o/r#5
 
 # The review entries made by the review commands: `review add --pr` and `review snapshot --pr` each
 # record the PR and the caller, and the verdict then follows the entry until `review remove`.

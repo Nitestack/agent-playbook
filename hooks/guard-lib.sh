@@ -150,12 +150,17 @@ session_branch() {
 # holder reads the owner of <lock> again and removes <lock> only when that text is exactly the
 # owner the waiter judged, and lock_stale still holds for it. No live lock is ever renamed, so a
 # live replacement stays on its path: a stale judgment cannot vacate it, and no third process can
-# take the path from under its holder. A waiter that finds the break-lock held retries later. A
-# dead break-lock is recovered by the same exact-match rule, judged on its own owner text.
+# take the path from under its holder. A waiter that finds the break-lock held by a live breaker
+# retries later.
+# A break-lock is never recovered automatically. One whose owner is dead, whose pid was reused, or
+# that has no usable owner and is older than the stale window is abandoned: the waiter refuses at
+# once, prints "abandoned break-lock <path>; operator: verify no live owner, then remove it", and
+# touches neither lock. The operator removes the break-lock by hand. Until then registry writes are
+# refused (fail closed).
 # Limit (documented, not fixed): bash has no compare-and-remove. A breaker killed inside its
-# few-millisecond section leaves a dead break-lock, and two waiters that recover that same dead
-# break-lock at the same instant can still overlap. The registry itself stays atomic (a temporary
-# file, then mv), so it is never left half-written.
+# few-millisecond section leaves an abandoned break-lock, and the registry then refuses every break
+# of that lock until the operator removes it. The registry itself stays atomic (a temporary file,
+# then mv), so it is never left half-written.
 
 LOCK_STALE_SECONDS=30
 
@@ -194,9 +199,10 @@ lock_stale() {
 # fails while it exists), so the owner text read under the break-lock is the text that stays on the
 # path. It is removed only when that text equals <judged-owner> and lock_stale still holds for it,
 # which a fresh replacement by a live writer never does: its owner text differs, and for a lock with
-# no owner yet its directory is new. When the break-lock is held by another breaker this call returns
-# at once and the caller retries. A break-lock whose owner is dead is removed by the same exact-match
-# rule, judged on its own owner text. Nothing here renames a lock.
+# no owner yet its directory is new. When the break-lock is held by a live breaker this call returns
+# 0 at once and the caller retries. When the break-lock is abandoned (lock_stale holds for it) this
+# call removes nothing, prints the "abandoned break-lock" message and returns 2: the operator removes
+# it. Nothing here renames a lock.
 # The single-argument form has no judgment to check: its caller asserts the lock is dead, and the
 # lock is removed under the break-lock without reading its owner. lock_acquire never uses it.
 lock_break() {
@@ -204,8 +210,9 @@ lock_break() {
   brk="$lock.break"
   if ! mkdir -- "$brk" 2>/dev/null; then
     bowner=$(cat -- "$brk/owner" 2>/dev/null) || bowner=""
-    if lock_stale "$brk" "$bowner" && [ "$(cat -- "$brk/owner" 2>/dev/null)" = "$bowner" ]; then
-      rm -rf -- "$brk"
+    if lock_stale "$brk" "$bowner"; then
+      printf 'abandoned break-lock %s; operator: verify no live owner, then remove it\n' "$brk" >&2
+      return 2
     fi
     return 0
   fi
@@ -224,13 +231,14 @@ lock_break() {
 
 # lock_acquire <lock> <tries>: take the lock, waiting 0.1 s per try and breaking a stale
 # one. Returns 1 when it is still held after <tries> tries. A live owner's lock is never
-# broken, so a waiter that outlasts its tries is refused instead.
+# broken, so a waiter that outlasts its tries is refused instead. An abandoned break-lock is
+# never removed, so the waiter returns 1 at once, with the "abandoned break-lock" message.
 lock_acquire() {
   local lock=$1 max=$2 tries=0 owner
   until mkdir -- "$lock" 2>/dev/null; do
     owner=$(cat -- "$lock/owner" 2>/dev/null) || owner=""
     if lock_stale "$lock" "$owner"; then
-      lock_break "$lock" "$owner"
+      lock_break "$lock" "$owner" || return 1
     fi
     tries=$((tries + 1))
     if ((tries >= max)); then return 1; fi

@@ -1499,7 +1499,7 @@ record_shift_check() {
   NL=${#L[@]}
   rec_line 1 "^Shift record [|] slice ([^|]+) [|] written ($REC_TS)$" 'the header Shift record | slice <milestone> | written <timestamp>' || return 1
   [ "${MATCH[1]}" = "$3" ] || { REC_WHY="the milestone on line 1 must be this shift's slice, $3"; return 1; }
-  rec_line 1 "^Shift: ${REC_TOK}$" 'Shift: <shift-id>' || return 1
+  rec_line 1 "^Shift: ([0-9a-f]{12}|${REC_TS})$" 'Shift: <shift-id>, 12 lowercase hex characters or a legacy timestamp' || return 1
   rec_line 1 "^Active coordinator: (${REC_TOK})$" 'Active coordinator: <thread-id>' || return 1
   [ "${MATCH[1]}" = "$2" ] || { REC_WHY="Active coordinator must be the caller, $2"; return 1; }
   rec_line 1 "^Side chat: (${REC_TOK}|none)$" 'Side chat: <thread-id, or none>' || return 1
