@@ -19,6 +19,16 @@ For each numbered finding, either:
 - record a concrete technical objection if the finding is factually wrong.
 
 Keep the scope to the ticket's ACs and the findings. No unrelated refactoring.
+- **Never weaken a test.** Do not weaken, skip, narrow with `.only`, or delete a test, assertion or fixture to get green. If a test is itself wrong, record a `NO-FIX` objection with the reason and leave it to the owner.
+- **Test gaps change tests only.** A missing-test finding is fixed in test code, or through a seam (an injected dependency or a test hook) that leaves production behaviour identical. Never change production behaviour to make something assertable.
+- **Sweep the defect class.** For each finding, search the PR for sibling sites of the same defect class (same pattern, helper or file family). Fix them in the same round, and name the sweep in the report: the search and each site fixed or ruled out.
+
+## 2b. Convergence (Round Caps)
+A round is one `REQUEST_CHANGES` verdict and the fix pass that answers it. Count rounds per PR from the first verdict. Pick the lane first: **doc** when the diff changes only prose (Markdown) and no code, test, build, lint, CI or gate file; otherwise **code**.
+- **Doc lane.** After round 3, if the open findings are still wording, a fix round may only delete or downgrade a claim. It may not add a claim or new wording. The next review checks only the open questions from the last verdict, plus any `HIGH` or `MED` defect the fix itself introduced.
+- **Code lane.** From round 3, the fix brief names the whole defect class and the sweep in section 2 covers the whole PR, not only the cited instance.
+- **Cap.** After round 5, or the cap the repo's reviewer policy sets, start no round. Escalate to the owner through the side chat (`orchestrate` section 4a) with the round count, the findings per round by severity, the trend (converging, flat or diverging), and the options with their consequences: accept the remaining `LOW` and `NIT` items, descope, split the PR, change the bar, or close it. The default when unanswered is **HOLD**: the PR stays open and unmerged, with no new round. Never default to continue.
+- **Owner decision ids.** A scope cut, a PR split or a bar change needs an owner decision id (E-id), quoted verbatim and recorded on the PR before the round that applies it. A fix round never makes that call, and never relaxes a severity to end a loop.
 
 ## 3. Rebase and Resolve
 1. `git -C "<worktree>" fetch origin`, then `git -C "<worktree>" rebase origin/<default>`.
@@ -58,7 +68,7 @@ If any carry-forward item cannot be verified, the outcome is `FULL_HEAD_RE_REVIE
 2. Return a compact handoff:
    - **Tuple transition:** `old (base, head) -> new (base, head)`
    - **Classification:** `FULL_HEAD_RE_REVIEW` | `MECHANICAL_CARRY_FORWARD` | `DELTA_RE_REVIEW`, with the reason, and the carry-forward record when it applies
-   - **Findings disposition:** `FIXED (<sha>)` or `NO-FIX (<reason>)` for each finding
+   - **Findings disposition:** `FIXED (<sha>)` or `NO-FIX (<reason>)` for each finding, with the sibling sweep (section 2) and the round number and lane (section 2b)
    - **Gate result:** exit status on the exact new head.
 
 Routing is non-blocking. The orchestrator keeps other PRs moving while this one waits for its re-review.
