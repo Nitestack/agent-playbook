@@ -4,13 +4,15 @@ Read this when `publish-pr` section 2A selects Path B, or when you need the rule
 
 ## 1. Read the rules and compute the qualifying methods
 
-**Classic protection.** A `200` means classic protection applies, which selects Path B. A `404` means only that no classic rule exists:
+**Classic protection.** A `200` means classic protection applies, which selects Path B. A `404` counts as absent only when the same credential gets a `200` from `branches/<default>` and `repos/<owner>/<repo>` reports `admin` or `maintain` permission, because a `404` can also mean no access. Any other result is a failed read (`publish-pr` 2A):
 
 ```bash
 gh api repos/<owner>/<repo>/branches/<default>/protection
+gh api repos/<owner>/<repo>/branches/<default> --jq .name
+gh api repos/<owner>/<repo> --jq .permissions
 ```
 
-**Effective rules.** The response is an array of `{type, parameters}` objects:
+**Effective rules.** The response is an array of `{type, parameters}` objects. The read must succeed and be well-formed, or it is a failed read:
 
 ```bash
 gh api repos/<owner>/<repo>/rules/branches/<default>
@@ -58,11 +60,11 @@ Response codes: `200` returns `{sha, merged, message}`, where `sha` is the merge
 **Base guard, immediately before the call.** The `sha` field guards only the head. Re-read both:
 ```bash
 gh api repos/<owner>/<repo>/git/ref/heads/<default> --jq .object.sha   # must equal <expected_base_oid>
-gh pr view <pr> -R <owner>/<repo> --json baseRefOid,headRefOid,state   # baseRefOid = <expected_base_oid>, headRefOid = <expected_head_oid>, state = OPEN
+gh pr view <pr> -R <owner>/<repo> --json baseRefName,baseRefOid,headRefOid,state   # baseRefName = <default>, baseRefOid = <expected_base_oid>, headRefOid = <expected_head_oid>, state = OPEN
 ```
 Any other value stops the publish. If only the base moved, route `NEEDS_REBASE`.
 
-**What this guarantees.** The head is guarded exactly. The target branch tip is not guarded atomically: the forge checks the head, not the base, so a push to the base after the re-read and before the merge is not refused. The post-merge audit (section 3) detects that case. It is an incident report to the owner, never a silent pass.
+**What this guarantees.** The head is guarded exactly. The target branch tip and name are not guarded atomically: the forge checks the head, not the base or target name, so a push to the base after the re-read and before the merge is not refused. The post-merge audit (section 3) detects that case. It is an incident report to the owner, never a silent pass.
 
 ## 3. Post-merge audit
 
@@ -70,11 +72,11 @@ Run it after the merge, and re-poll for forge lag up to three times, three secon
 
 ```bash
 git -C "<worktree>" fetch origin "<default>"
-gh pr view <pr> -R <owner>/<repo> --json mergeCommit --jq .mergeCommit.oid   # must equal M
+gh pr view <pr> -R <owner>/<repo> --json mergeCommit,baseRefName --jq '[.mergeCommit.oid, .baseRefName] | @tsv'   # first field must equal M, second must equal <default>
 git -C "<worktree>" merge-base --is-ancestor "$M" "origin/<default>"
 ```
 
-First, `P` must equal `<expected_base_oid>`. If it does not, the merge landed on a moved base: an incident (below).
+First, `P` must equal `<expected_base_oid>`. If it does not, the merge landed on a moved base: an incident (below). The merge must also have landed on `<default>`, which the `baseRefName` check and the ancestry check above confirm.
 
 **Squash.** One landed commit, `M`, with exactly one parent, `P`, and the tree of `H`:
 ```bash
