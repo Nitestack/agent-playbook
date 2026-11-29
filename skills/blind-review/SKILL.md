@@ -8,7 +8,7 @@ description: Run an independent, anti-anchored code review of one exact (PR, bas
 A reviewer checks one exact tuple and reports defects only. It works from a fresh context, reads a read-only snapshot, and never sees the author's self-assessment.
 
 ## 0. Start-of-Run Check (Every Run, Resumes Included)
-Every run starts here, including a resumed one:
+Every run starts here, including a resumed one. Every reviewer step, this section included, uses Read, Grep and Glob inside the snapshot and runs no shell command: the reviewer guard denies Bash. The brief carries the values the reviewer compares (the tuple, the snapshot root, the `Reviewer:` and `Severity bar:` lines), and the reviewer checks them against the brief and the snapshot only.
 1. **Snapshot present.** The reviewer checks with Read or Glob that `<snapshot>/REVIEW.patch` and `<snapshot>/tree/` exist. If either is missing, it outputs the record lines of section 5 with `Verdict: BLOCKED` and `Read scope: snapshot unavailable`, then one line `snapshot missing`, and stops. It never reviews the live checkout or any other tree. The coordinator posts that record, which supersedes any earlier approval for the tuple.
 2. **Snapshot unchanged.** The coordinator computes the tree and snapshot digests before each launch and again before it posts the verdict. It compares them with the values recorded when the snapshot was built (`references/readonly-enforcement.md`, "Snapshot and tree digests"). A change, or a digest that prints nothing, voids the verdict. A `Verdict: BLOCKED` record is exempt from this check, because it exists precisely because the snapshot is missing or changed. When this check fails, the coordinator posts a standard `Verdict: BLOCKED` record (`snapshot changed`), which supersedes any earlier approval for that tuple.
 3. **No resume.** A reviewer that paused, for example at a usage limit, is never resumed. Its context may describe a snapshot that has since been torn down or changed. The coordinator relaunches it with a fresh brief, and this check runs again.
@@ -60,7 +60,7 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 Read only:
 - The linked issue's Acceptance Criteria and Non-Goals.
 - The repository's `AGENTS.md` and review rules (for example `REVIEW.md`).
-- The diff between the exact base and head, as `REVIEW.patch` at the snapshot root, next to `tree/` (section 2). A `.git`-free snapshot cannot run `git diff` itself.
+- The diff between the exact base and head, as `REVIEW.patch` at the snapshot root, next to `tree/` (section 2). A `.git`-free snapshot has no history of its own, so the reviewer reads the patch file as it stands.
 - The PR's **Assumptions** list. Ignore author self-assessment prose and earlier review guesses.
 - Callers, dependencies, tests and fixtures needed to verify correctness, all inside `tree/`.
 
@@ -98,12 +98,12 @@ Every finding carries exactly one severity, or it is a question (below). A findi
 
 ## 5. Output Format
 - **Verdict:** `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`. The first five lines of the output are the record lines, in this order: `Verdict:`, `Tuple:`, `Reviewer:`, `Severity bar:`, `Read scope:`.
-- **Tuple:** `<PR> <base_oid>..<head_oid>`.
+- **Tuple:** `<PR> <base_oid>..<head_oid>`, copied from the brief.
 - **Reviewer:** `<provider> / <model> / <effort> (<launch route or provider instance>)`, copied from the brief's `Reviewer:` line (section 1), route suffix included.
 - **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief (section 1).
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **Verdict record on the PR:** the coordinator posts the record lines and the rest of the output verbatim, as one PR comment, before any enqueue or merge. It posts `REQUEST_CHANGES` and `BLOCKED` the same way, so the PR shows every verdict. The reviewer's teardown (section 2) comes after that post and its readback. A provisional verdict (section 4a) is not posted; only the final verdict is. `publish-pr` reads the record from the PR (its section 3A), not from a handoff file.
-- **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
+- **Verified Scope:** the files read with Read, Grep or Glob, each with its path, and the probes from section 4a that the coordinator attached or requested (`unmeasured`), each with its exit code.
 - **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Class checklist:** one line per class, in the brief's order: `<class>: clean (<citation>)` or `<class>: F<n>, F<n>` for the findings in that class. Each class appears once. A finding's class is the class it is listed under; a finding under no class is `other`, and two `other` findings are not the same class.
 - **Findings (defects only, numbered `F1`, `F2`, ...):** `F<n> [HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix, evidence (observed | inferred | scenario)`, with `pre-existing` after the severity when section 4b applies. The evidence part is required for `HIGH` and `MED` and optional for `LOW` (section 4b). A question is `F<n> [Q, suspected HIGH|MED] file:line: ...` (section 4b).

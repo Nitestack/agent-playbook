@@ -4490,23 +4490,23 @@ check "s26: Generation started is the record time, not a copy of the shift id" \
   bash -c "grep -q -F -- 'Generation started: <this record' '$cd_skill' && ! grep -q -F -- 'the same as the shift id' '$cd_skill'"
 check "s26: the owner-decision example id carries the token, not a timestamp" \
   bash -c "grep -q -F -- 'Example: \`E-3f9a0c71b2e4-3\`' '$cd_dec' && ! grep -q -E -- 'E-2026-11-29T14' '$cd_dec'"
-# 2. Seat self-check: a council seat repeats its own role-lane read on entry and on every resume.
-check "seat26: a council seat repeats its own row check on entry and on every resume" \
-  grep -q -F -- '**Seat self-check.** Each seat repeats that read itself on entry and on every resume' "$cd_council"
+# 2. Seat self-check: a council seat runs no shell (reviewer guard) and checks the values its judge passed in the brief.
+check "seat26: a council seat checks its row without a shell on entry and on every resume" \
+  grep -q -F -- '**Seat self-check, without a shell.** A seat runs under the reviewer guard' "$cd_council"
 check "seat26: a seat that mismatches returns BLOCKED and reviews nothing" \
   grep -q -F -- 'returns `BLOCKED <seat>: lane mismatch` and reviews nothing' "$cd_council"
-check "seat26: a seat never relies on the judge's launch check" \
-  grep -q -F -- 'so a seat never relies on it' "$cd_council"
+check "seat26: a seat cannot re-read the default branch under the guard, so the judge's verified read is the authority" \
+  grep -q -F -- 'A seat cannot re-read the default branch under the guard.' "$cd_council"
 check "seat26: the judge's brief names the seat's row and the model and effort it was launched with" \
   grep -q -F -- 'the seat'"'"'s row name' "$cd_council"
-check "seat26: the orchestrate launch rule names the seat and fixer self-checks" \
-  grep -q -F -- 'a council seat (`council-review`, section 1, item 0) and a fixer (`rebase-and-fix`, section 1, item 5) repeat the read themselves on entry and on every resume' "$cd_skill"
+check "seat26: the orchestrate launch rule has the fixer repeat the read and the judge read the table for a seat" \
+  bash -c "grep -q -F -- 'a fixer (\`rebase-and-fix\`, section 1, item 5) repeats the read itself on entry and on every resume' '$cd_skill' && grep -q -F -- 'so the judge reads the table for it and passes the seat its row, model and effort in the brief' '$cd_skill'"
 check "seat26: a fixer repeats the Implementer row check on entry and on every resume (rebase-and-fix)" \
   bash -c "grep -q -F -- '**Role check, on entry and on every resume.**' '$cd_rf' && grep -q -F -- 'report \`BLOCKED fixer: lane mismatch\`' '$cd_rf'"
 check "seat26: the reviewer does not self-validate its policy line; the publisher does (blind-review)" \
   grep -q -F -- 'The reviewer cannot re-read the policy from its snapshot, so it does not validate this line itself' "$cd_bb"
-check "seat26: the policy template says each seat repeats its own row check" \
-  grep -q -F -- 'Each seat repeats its own row check on entry and on every resume' "$cd_pol"
+check "seat26: the policy template says each seat checks its brief with Read, Grep and Glob only" \
+  grep -q -F -- 'Each seat checks the row, model and effort its judge passed in the brief, with Read, Grep and Glob only and no shell' "$cd_pol"
 # 3. Content rule (date-free carry-forward): one rule, stated verbatim in five places, with no commit date or createdAt in it.
 cr_rule='Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple'"'"'s base, the target tuple'"'"'s base and the current default branch, and the source verdict'"'"'s `Severity bar` line names that same bar. Otherwise the target tuple needs a fresh review. If any of these reads fails, refuse carry-forward.'
 # count_in <text> <file> <n>: true when the text occurs at least n times in the file.
@@ -4578,8 +4578,8 @@ check "bar30: a refused content rule ends in FULL_HEAD_RE_REVIEW although the ap
 # 2. Fresh reads: every read of origin/<default> refreshes it first; a failed refresh is BLOCKED, never an absent table.
 check "fresh30: the council judge refreshes the default branch with the worker refspec before its row read" \
   grep -q -F -- 'the judge first refreshes the default branch with `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_council"
-check "fresh30: a seat refreshes the default branch on entry and on every resume" \
-  grep -q -F -- 'It refreshes the default branch the same way' "$cd_council"
+check "fresh30: a seat copies the record locator and the tuple OIDs into its verdict for the judge to check" \
+  grep -q -F -- 'so the seat copies the record locator, the `<oid>` and the tuple OIDs into its verdict' "$cd_council"
 check "fresh30: a failed refresh or read is BLOCKED, never an absent table (council)" \
   grep -q -F -- 'A failed refresh or read is `BLOCKED`, never an absent table.' "$cd_council"
 check "fresh30: a seat with an unreadable table returns BLOCKED and reviews nothing" \
@@ -4616,8 +4616,8 @@ check "lane30: a fixer with an unreadable table is BLOCKED, distinct from a lane
   grep -q -F -- 'report `BLOCKED fixer: lane table unreadable`' "$cd_rf"
 check "lane30: a seat's authorized lane includes an owner E-id that names the seat" \
   grep -q -F -- 'an owner E-id that names this seat, its role, model, effort and scope' "$cd_council"
-check "lane30: a seat's legacy lanes need a read that succeeded" \
-  grep -q -F -- 'on a read that succeeded and found no table, the lanes in effect' "$cd_council"
+check "lane30: a seat's legacy lanes need the brief to say the judge's read succeeded" \
+  grep -q -F -- 'a `confirmed legacy lane` record must say that the judge'"'"'s read succeeded and found no table' "$cd_council"
 # 4. Dedup reads keep structured metadata; the Severity bar line decides the bar, and the id or URL verifies the replacement.
 check "dedup30: the coordinator's reads keep the comment id, url, author login, createdAt and body" \
   grep -q -F -- '{id, url, author: .author.login, createdAt, body}' "$cd_skill"
@@ -4707,10 +4707,10 @@ check "lane32: confirmed legacy lane stays a record form (council-review)" \
   grep -q -F -- 'or `confirmed legacy lane` on a read that succeeded and found no table' "$cd_council"
 check "lane32: confirmed legacy lane stays a record form (rebase-and-fix)" \
   grep -q -F -- 'or `confirmed legacy lane`.' "$cd_rf"
-check "lane32: a seat compares its model and effort with the row on its own read" \
-  grep -q -F -- 'the row on its own read, as `policy row <row name> at <oid>`' "$cd_council"
-check "lane32: a seat verifies a policy row record by its own verified read" \
-  grep -q -F -- 'for `policy row <row name> at <oid>`, its own verified read returns that row' "$cd_council"
+check "lane32: a seat compares its model and effort with the brief's row, with no read of its own" \
+  grep -q -F -- 'It compares its own model and effort with the row'"'"'s model and effort' "$cd_council"
+check "lane32: a seat checks that the policy row record names its row, oid and values" \
+  grep -q -F -- 'the row name, the `<oid>` (a 40-character hex string) and the row values must be present and name this seat'"'"'s row' "$cd_council"
 check "lane32: a fixer verifies a policy row record by its own verified read" \
   grep -q -F -- 'for `policy row <row name> at <oid>`, its own verified read returns that row' "$cd_rf"
 
@@ -6095,6 +6095,58 @@ check "wait docs: the README says the guard denies t3_thread_wait to a coordinat
   grep -q -F -- 'the guard denies `t3_thread_wait`' "$readme"
 check "wait docs: the README no longer documents t3_thread_wait as the wait tool" \
   lacks 'finishes \| `t3_thread_wait`' "$readme"
+
+# ── Seat checks without a shell (#31) ──────────────────────────────
+# The reviewer guard denies Bash, so a council seat or a blind reviewer cannot run git or any
+# other command. Every step a guarded seat runs reads the brief and the snapshot with Read,
+# Grep and Glob. shell_hits prints each line that names a shell command: a backticked command
+# (optionally after a `$ ` prompt), a command substitution, a `||` or `&&` inside backticks, or
+# prose naming a git or gh subcommand.
+shell_hits() {
+  grep -E -e '`(\$ )?(git|gh|bash|sh|zsh|curl|wget|jq|sed|awk|grep|cat|rm|cp|mv|chmod|make|npm|npx|node|python3?|ls|find|diff|rev-parse|fetch)[ `]' \
+    -e '`[^`]*(\$\(|\|\||&&)[^`]*`' \
+    -e '\$\(' \
+    -e '\b(git (-C|fetch|show|rev-parse|diff|status|log|checkout|switch|merge-base|worktree|cat-file|ls-tree|archive)|gh (api|pr|issue|repo))\b'
+}
+no_shell_hits() { ! shell_hits; }
+seat_check_text=$(sed -n 's/.*\*\*Seat self-check, without a shell\.\*\* \(.*\) A table missing from the default branch.*/\1/p' "$cd_council")
+seat_relay_text=$(awk '/^## 1a\./{f=1} /^## 2\./{f=0} f' "$cd_council")
+reviewer_steps_text=$(awk 'BEGIN{skip=0} /^## /{skip = ($0 ~ /^## (1|2|2a|4a)\./)} !skip' "$cd_bb")
+# Controls: the detector flags the shell wording this change removed, and passes Read, Grep and Glob.
+check "seat-shell: the detector flags the old git-based seat refresh (control)" \
+  shell_hits <<<'Each seat refreshes the default branch with `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`.'
+check "seat-shell: the detector flags the old git diff sentence in blind-review (control)" \
+  shell_hits <<<'A `.git`-free snapshot cannot run `git diff` itself.'
+check "seat-shell: the detector flags a command substitution (control)" \
+  shell_hits <<<'Read the snapshot root from $(cat root.txt).'
+check "seat-shell: the detector flags prose that names a git subcommand (control)" \
+  shell_hits <<<'The seat runs git rev-parse on its own checkout.'
+check "seat-shell: the detector passes prose that names Read, Grep and Glob (control)" \
+  no_shell_hits <<<'The seat checks its brief with Read, Grep and Glob, and it copies the tuple OIDs from the brief.'
+# The seat steps: council-review's seat self-check and its relayed rounds, and blind-review's reviewer steps.
+check "seat-shell: the council seat self-check is present" test -n "$seat_check_text"
+check "seat-shell: the council seat self-check runs no shell command" no_shell_hits <<<"$seat_check_text"
+check "seat-shell: the council seat self-check names the row, model and effort its judge passed in the brief" \
+  grep -q -F -- 'the model and effort it was launched with' <<<"$seat_check_text"
+check "seat-shell: the council seat self-check names the verified row and the tuple OIDs from the brief" \
+  bash -c 'grep -q -F -- "the verified row copied from the judge'"'"'s read" <<<"$1" && grep -q -F -- "the tuple OIDs" <<<"$1"' _ "$seat_check_text"
+check "seat-shell: the council seat self-check checks with Read, Grep or Glob, not a shell" \
+  grep -q -F -- 'with Read, Grep or Glob' <<<"$seat_check_text"
+check "seat-shell: the council relayed rounds (section 1a) are present" test -n "$seat_relay_text"
+check "seat-shell: the council relayed rounds (section 1a) run no shell command" no_shell_hits <<<"$seat_relay_text"
+check "seat-shell: the blind-review reviewer steps are present" test -n "$reviewer_steps_text"
+check "seat-shell: every blind-review reviewer step (sections 0, 3, 4, 4b and 5) runs no shell command" no_shell_hits <<<"$reviewer_steps_text"
+check "seat-shell: blind-review section 0 checks the snapshot with Read or Glob" \
+  grep -q -F -- 'checks with Read or Glob that `<snapshot>/REVIEW.patch` and `<snapshot>/tree/` exist' "$cd_bb"
+check "seat-shell: blind-review states that a reviewer runs no shell command" \
+  grep -q -F -- 'uses Read, Grep and Glob inside the snapshot and runs no shell command' "$cd_bb"
+# The brief-passed values: the coordinator's read goes to the brief, and the seat checks them with no read of its own.
+check "seat-shell: orchestrate says a council seat has no shell and gets its row from the judge's brief" \
+  grep -q -F -- 'A council seat has no shell under the reviewer guard, so the judge reads the table for it and passes the seat its row, model and effort in the brief.' "$cd_skill"
+check "seat-shell: orchestrate's worker recipe is no longer run by a seat" \
+  grep -q -F -- 'A council seat runs under the reviewer guard with no shell, so it never runs this recipe' "$cd_skill"
+check "seat-shell: the orchestrate worker recipe lists a fixer, a publisher and a judge only" \
+  grep -q -F -- 'A child (a fixer, a publisher, or a judge outside a coordinator thread) uses the worker recipe' "$cd_skill"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
