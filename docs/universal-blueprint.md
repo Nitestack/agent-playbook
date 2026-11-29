@@ -90,7 +90,7 @@ Deploy a host configuration only from an exact, verified revision. This is a ske
 - Review a head: `skills/blind-review/SKILL.md`.
 - Land a reviewed PR: `skills/publish-pr/SKILL.md`.
 - Fix or rebase a PR: `skills/rebase-and-fix/SKILL.md`.
-- Verify UI changes: `skills/browser-verify/SKILL.md`. A UI-path diff's approval carries a `UI evidence:` line with the head SHA (`skills/publish-pr` section 3A, check 8).
+- Verify UI changes: `skills/browser-verify/SKILL.md`. A UI-path diff's approval carries a `UI evidence:` line with the head SHA and the `pass` status, emitted only by a full browser pass (`skills/publish-pr` section 3A, check 8).
 - Recover disk space: `skills/safe-cleanup/SKILL.md`.
 - Learn from a run: `skills/session-miner/SKILL.md`.
 - Decide a high-impact design question: `skills/council-review/SKILL.md`.

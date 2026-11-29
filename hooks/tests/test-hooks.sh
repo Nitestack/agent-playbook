@@ -6136,6 +6136,40 @@ check "ui38: uncommitted work never produces a UI evidence line" \
   grep -q -F -- 'Uncommitted work has no head SHA, so it never produces that line.' "$cd_bv"
 check "ui38: council-review carries the same UI evidence line and SHA, owned by blind-review" \
   grep -q -F -- 'The summary also carries the `UI evidence:` line of `blind-review` section 5 with the same SHA' "$cd_council"
+check "ui38: council-review requires the pass status on the UI evidence line" \
+  grep -q -F -- 'with the same SHA and the `pass` status' "$cd_council"
+check "ui38: the UI evidence line is emitted only on a full pass (browser-verify)" \
+  grep -q -F -- 'The line is emitted only on a full pass' "$cd_bv"
+check "ui38: visual: no emits no UI evidence line (browser-verify)" \
+  grep -q -F -- 'A failed check, `visual: no`, a fallback without verified screenshots, or a headless-only run emits no `UI evidence:` line' "$cd_bv"
+check "ui38: the browser-verify UI evidence line ends with the pass status" \
+  grep -q -F -- 'followed by ` pass`' "$cd_bv"
+check "ui38: blind-review ends the UI evidence line with the pass status" \
+  grep -q -F -- 'followed by ` pass`' "$cd_bb"
+check "ui38: blind-review refuses a SHA alone and a line without the reference or status" \
+  grep -q -F -- 'A SHA alone, a line without the evidence reference, or a line with any status other than `pass` is refused too.' "$cd_bb"
+check "ui38: blind-review withholds the APPROVE without a passing run" \
+  grep -q -F -- 'the coordinator withholds the `APPROVE`: it does not post it' "$cd_bb"
+check "ui38: blind-review records a UI APPROVE only from a passing run" \
+  grep -q -F -- 'The line is recorded only from a passing run' "$cd_bb"
+check "ui38: publish-pr check 8 requires the full line form with the pass status" \
+  grep -q -F -- 'in the full form `UI evidence: <head_oid> (browser-verify: <evidence-dir>) pass`' "$cd_pub"
+check "ui38: publish-pr check 8 refuses a SHA alone and a line with no evidence reference" \
+  grep -q -F -- 'A SHA alone, a line with no evidence reference, a line with any status other than `pass`' "$cd_pub"
+check "ui38: rebase-and-fix classifies a UI diff as a full review before any carry-forward" \
+  grep -q -F -- 'diff touches a UI path' "$cd_rf"
+check "ui38: rebase-and-fix sends a clean rebase of a UI PR to a fresh full review" \
+  grep -q -F -- 'a clean rebase of a UI PR over docs-only changes goes straight to a fresh full review, and no carry-forward is posted' "$cd_rf"
+check "ui38: rebase-and-fix carry-forward checklist excludes a UI diff" \
+  grep -q -F -- 'diff has no UI path' "$cd_rf"
+check "ui38: orchestrate reuse applies publish-pr check 8 to a UI diff" \
+  grep -q -F -- 'For a UI diff it must also pass check 8' "$cd_skill"
+check "ui38: orchestrate never reuses a pre-rule APPROVE that has no UI evidence line" \
+  grep -q -F -- 'An APPROVE without such a line is never reused, including one posted before the UI rule' "$cd_skill"
+check "ui38: orchestrate readback applies publish-pr check 8 before enqueue" \
+  grep -q -F -- 'For a UI diff it is also checked by `publish-pr` section 3A, check 8' "$cd_skill"
+check "ui38: orchestrate ready-to-land report waits for the readback and check 8" \
+  grep -q -F -- 'A report that the PR is ready to land waits for the same readback and, for a UI diff, for check 8.' "$cd_skill"
 check "ui38: the blueprint points its UI rule at publish-pr check 8" \
   grep -q -F -- '`skills/publish-pr` section 3A, check 8' "$cd_bp"
 check "ui38: no skill claims a UI READY status" \
@@ -6143,29 +6177,82 @@ check "ui38: no skill claims a UI READY status" \
 
 # Scenario gate: publish-pr check 8 on one APPROVE record. ui_gate <ui: 1 when a changed path matches
 # a UI paths glob, 0 otherwise> <record text> <expected_head_oid>. It accepts (0) or refuses (1).
+# The UI evidence line must be the full form `UI evidence: <head> (browser-verify: <dir>) pass`:
+# exactly one such line, a 40-character head equal to expected_head_oid, a nonempty evidence
+# reference and the pass status. A SHA alone is refused.
 ui_gate() {
-  local ui=$1 record=$2 head=$3 n=0 line sha=""
+  local ui=$1 record=$2 head=$3 n=0 line="" l
+  local re='^UI evidence: ([0-9a-f]{40}) \(browser-verify: [^()]*[^()[:space:]][^()]*\) pass$'
   [ "$ui" = 1 ] || return 0
-  while IFS= read -r line; do
-    case $line in
-      'UI evidence: '*) n=$((n + 1)); sha=$(awk '{print $3}' <<<"$line") ;;
+  while IFS= read -r l; do
+    case $l in
+      'UI evidence: '*) n=$((n + 1)); line=$l ;;
     esac
   done <<<"$record"
-  [ "$n" -eq 1 ] && [ "$sha" = "$head" ]
+  [ "$n" -eq 1 ] || return 1
+  [[ $line =~ $re ]] || return 1
+  [ "${BASH_REMATCH[1]}" = "$head" ]
 }
+# ui_emit <visual yes|no> <checks yes|no> <head> <evidence-dir>: browser-verify section 5 on fixtures.
+# It prints the UI evidence line only on a full pass on the exact head, and nothing otherwise.
+ui_emit() {
+  [ "$1" = yes ] && [ "$2" = yes ] || return 0
+  printf 'UI evidence: %s (browser-verify: %s) pass\n' "$3" "$4"
+}
+# ui_run <visual> <checks> <head> <evidence-dir>: the APPROVE record with whatever ui_emit printed.
+ui_run() { printf '%s\n%s' "$ui_record" "$(ui_emit "$@")"; }
 ui_refused() { ! ui_gate "$@"; }
 ui_head=$(printf 'a%.0s' {1..40})
 ui_other=$(printf 'b%.0s' {1..40})
 ui_base=$(printf 'c%.0s' {1..40})
 ui_record=$(printf 'Verdict: APPROVE\nTuple: 7 %s..%s\nReviewer: p / m / e (route)\nSeverity bar: MED (source: default)\nRead scope: snapshot /snap; .git reads: none' "$ui_base" "$ui_head")
 check "ui38 scenario: a UI APPROVE without UI evidence is refused" ui_refused 1 "$ui_record" "$ui_head"
+check "ui38 scenario: a pre-rule APPROVE on a UI diff, with no UI evidence line, is refused by coordinator reuse and readback" \
+  ui_refused 1 "$ui_record" "$ui_head"
+check "ui38 scenario: a SHA-only UI evidence line is refused" \
+  ui_refused 1 "$(printf '%s\nUI evidence: %s' "$ui_record" "$ui_head")" "$ui_head"
+check "ui38 scenario: a UI evidence line with no browser-run reference is refused" \
+  ui_refused 1 "$(printf '%s\nUI evidence: %s pass' "$ui_record" "$ui_head")" "$ui_head"
+check "ui38 scenario: a UI evidence line with an empty browser-run reference is refused" \
+  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: ) pass' "$ui_record" "$ui_head")" "$ui_head"
+check "ui38 scenario: a UI evidence line without the pass status is refused" \
+  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev)' "$ui_record" "$ui_head")" "$ui_head"
+check "ui38 scenario: a UI evidence line with a fail status is refused" \
+  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev) fail' "$ui_record" "$ui_head")" "$ui_head"
 check "ui38 scenario: UI evidence on another head is refused" \
-  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev)' "$ui_record" "$ui_other")" "$ui_head"
+  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev) pass' "$ui_record" "$ui_other")" "$ui_head"
 check "ui38 scenario: two UI evidence lines are refused as a failed read" \
-  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev/a)\nUI evidence: %s (browser-verify: /ev/b)' "$ui_record" "$ui_head" "$ui_head")" "$ui_head"
+  ui_refused 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev/a) pass\nUI evidence: %s (browser-verify: /ev/b) pass' "$ui_record" "$ui_head" "$ui_head")" "$ui_head"
 check "ui38 scenario: a UI APPROVE whose UI evidence matches the head is accepted" \
-  ui_gate 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev)' "$ui_record" "$ui_head")" "$ui_head"
+  ui_gate 1 "$(printf '%s\nUI evidence: %s (browser-verify: /ev) pass' "$ui_record" "$ui_head")" "$ui_head"
+check "ui38 scenario: visual: no emits no UI evidence line, so the approval is refused" \
+  ui_refused 1 "$(ui_run no yes "$ui_head" /ev)" "$ui_head"
+check "ui38 scenario: a failed browser check emits no UI evidence line, so the approval is refused" \
+  ui_refused 1 "$(ui_run yes no "$ui_head" /ev)" "$ui_head"
+check "ui38 scenario: a full pass on the exact head emits the line, which is accepted" \
+  ui_gate 1 "$(ui_run yes yes "$ui_head" /ev)" "$ui_head"
 check "ui38 scenario: a non-UI diff needs no UI evidence" ui_gate 0 "$ui_record" "$ui_head"
+
+# Classification mirror: rebase-and-fix section 4, check 1 first, then check 2. rb_classify <ui_pr>
+# <docs_only_base> <disjoint> <clean> <patch_ids_equal>, each 1 or 0. disjoint is 1 when B and P share
+# no path. A UI PR, a hand conflict, a patch-ID change or an overlap is FULL_HEAD_RE_REVIEW.
+rb_classify() {
+  local ui=$1 docs=$2 disjoint=$3 clean=$4 same=$5
+  if [ "$ui" = 1 ] || [ "$disjoint" = 0 ] || [ "$clean" = 0 ] || [ "$same" = 0 ]; then
+    echo FULL_HEAD_RE_REVIEW
+  elif [ "$docs" = 1 ]; then
+    echo MECHANICAL_CARRY_FORWARD
+  else
+    echo DELTA_RE_REVIEW
+  fi
+}
+expect_eq() { [ "$1" = "$2" ]; }
+check "ui38 scenario: a clean rebase of a UI PR over docs-only changes is a fresh full review" \
+  expect_eq "$(rb_classify 1 1 1 1 1)" FULL_HEAD_RE_REVIEW
+check "ui38 scenario: the same rebase of a non-UI PR still carries forward" \
+  expect_eq "$(rb_classify 0 1 1 1 1)" MECHANICAL_CARRY_FORWARD
+check "ui38 scenario: a non-UI PR over a code base delta is a delta review" \
+  expect_eq "$(rb_classify 0 0 1 1 1)" DELTA_RE_REVIEW
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
