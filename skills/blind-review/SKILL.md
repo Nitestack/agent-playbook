@@ -7,13 +7,20 @@ description: Run an independent, anti-anchored code review of one exact (PR, bas
 
 A reviewer checks one exact tuple and reports defects only. It works from a fresh context, reads a read-only snapshot, and never sees the author's self-assessment.
 
+## 0. Start-of-Run Check (Every Run, Resumes Included)
+Every run starts here, including a resumed one:
+1. **Snapshot present.** The reviewer checks with Read or Glob that `<snapshot>/REVIEW.patch` and `<snapshot>/tree/` exist. If either is missing, it outputs the record lines of section 5 with `Verdict: BLOCKED` and `Read scope: snapshot unavailable`, then one line `snapshot missing`, and stops. It never reviews the live checkout or any other tree. The coordinator posts that record, which supersedes any earlier approval for the tuple.
+2. **Snapshot unchanged.** The coordinator computes the tree and snapshot digests before each launch and again before it posts the verdict. It compares them with the values recorded when the snapshot was built (`references/readonly-enforcement.md`, "Snapshot and tree digests"). A change, or a digest that prints nothing, voids the verdict. A `Verdict: BLOCKED` record is exempt from this check, because it exists precisely because the snapshot is missing or changed. When this check fails, the coordinator posts a standard `Verdict: BLOCKED` record (`snapshot changed`), which supersedes any earlier approval for that tuple.
+3. **No resume.** A reviewer that paused, for example at a usage limit, is never resumed. Its context may describe a snapshot that has since been torn down or changed. The coordinator relaunches it with a fresh brief, and this check runs again.
+4. **Void on head change.** A verdict is valid only for the tuple it names. When the PR head moves, every earlier verdict is void. `publish-pr` refuses it (its section 3A), and the coordinator relaunches on the current head.
+
 ## 1. Reviewer Policy and Independence
 - **Reviewer policy.** The reviewer's provider, model and effort come from the project's reviewer policy, `docs/review-policy.md` (template: `review-policy.template.md` in the `bootstrap-repo` skill). The row that matches the diff sets them. The coordinator reads that file from the default branch, never from the snapshot (a PR can change it), never edits it, and never picks a reviewer of its own.
-- **Reviewer line.** Before launch, the coordinator resolves the `Reviewer:` line (the row on the default branch, or the owner's recorded substitute) and writes it into the brief. The reviewer copies that line verbatim and never looks it up. A verdict whose line differs from the brief is rejected, and the gate stays closed.
+- **Reviewer line.** Before launch, the coordinator resolves the `Reviewer:` line (the row on the default branch, or the owner's recorded substitute) and writes it into the brief. The reviewer copies that line verbatim, route suffix included, and never looks it up. A verdict whose line differs from the brief is rejected, and the gate stays closed.
 - **Severity bar line.** Before launch, the coordinator resolves the effective bar from two sources only: the `Severity bar` line of the policy on the default branch (`docs/review-policy.md`, read from the default branch and never from the PR's own copy, which the PR may change), and any owner decision that changes the bar and is recorded on the PR before this round. A recorded owner decision overrides the policy line. It writes this line into the brief:
   `Severity bar: <HIGH|MED|LOW> (source: <policy path@default-branch sha | owner decision id | default>)`
   The source is the policy path with the default-branch sha when the policy line sets the value, the owner decision id when a decision sets it, and `default` when neither does (`MED`). The reviewer applies the brief's value, never looks the bar up, and copies the line into its verdict. A verdict whose `Severity bar:` line differs from the brief is rejected, and the gate stays closed.
-- **Unavailable reviewer.** If the listed reviewer cannot run (quota, outage, refused launch), the gate stays closed: no enqueue, no publish. Report `BLOCKED` to the owner. A substitute needs the owner's explicit approval, recorded on the PR before launch. Without that record, the tuple is not reviewed.
+- **Unavailable reviewer.** If the listed reviewer cannot run (quota, outage, refused launch), the gate stays closed: no enqueue, no publish. Report `BLOCKED` to the owner. A substitute needs the owner's explicit approval, recorded on the PR before launch. Without that record, the tuple is not reviewed. A reviewer that paused mid-run is relaunched, never resumed (section 0).
 - **Independence.** A reviewer is independent when it starts with no author transcript, it has no write tools, and it reads only the snapshot. Do not require a second vendor or model family. Cross-family review is opt-in through the policy, and a project with one subscription must still get full review.
 
 ## 2. Exact Snapshot (.git-free, Read-Only)
@@ -24,9 +31,9 @@ playbook-registry.sh review snapshot --branch review/<pr>-<short-head> --with-ba
 It exports every tracked file of `head_oid` into `<snapshot>/tree/` in a fresh temporary directory outside any worktree, and registers that directory under the branch `review/<pr>-<short-head>`. The output is the snapshot root. Unlike `git archive`, the export applies no `export-ignore` or `export-subst` attributes, so every tracked file arrives unchanged; an incomplete export is refused. The diff is `<snapshot>/REVIEW.patch`, beside the tree. Everything inside the snapshot is read-only. A guarded coordinator may run it.
 
 On the plain CLI, bind by path instead. `review snapshot --worktree --with-base "$repo" "$base_oid" "$head_oid"` makes a detached review worktree at `head_oid` under the worktrees root and builds `<snapshot>` in its `.playbook-review/` subdirectory. It prints the worktree root on the first line and the snapshot root on the second. The worktree root is the path key, so the reviewer is guarded by its directory.
-- **Snapshot is mandatory.** The brief names the snapshot root as an absolute path. If that root is missing or does not exist, the reviewer outputs `BLOCKED | <tuple> | snapshot missing` and does not review the checkout or any other tree.
+- **Snapshot is mandatory.** The brief names the snapshot root as an absolute path. A missing snapshot follows section 0, item 1.
 - **Launch the reviewer.** On T3 Code, use `workspaceStrategy: {type: "worktree", branch: "review/<pr>-<short-head>", baseRef: "origin/<default>", startFromOrigin: true}` with the brief as `message`. T3 creates a checkout on that branch, which is only a launch directory: it holds no snapshot. The reviewer guard matches the session's branch before the reviewer's first call and confines Read, Grep and Glob to `<snapshot>`. On the CLI, start the agent with the worktree root as its working directory and the brief as its first prompt, so that the `.git` link and checkout sit outside `<snapshot>` and stay unreadable. Never send the brief after launch.
-- **Name the snapshot root in the brief** as an absolute path. The reviewer's Read, Grep and Glob calls must use paths inside it. The brief says `use blind-review`, never `use blind-review if available`: a reviewer that skips the skill reads the live checkout.
+- **Name the snapshot root in the brief** as an absolute path, with the tuple and the tree and snapshot digests recorded at build time (section 0). The reviewer's Read, Grep and Glob calls must use paths inside the root. The brief says `use blind-review`, never `use blind-review if available`: a reviewer that skips the skill reads the live checkout.
 - **Adopt a worktree** with `--worktree-dir <dir>` instead of `--worktree` when the coordinator created one with `git -c core.hooksPath=/dev/null worktree add --detach <path> <head_oid>` under the worktrees root. It must be clean and detached at `head_oid`, or the command refuses it.
 - **Add the base in the same call** with `--with-base`. It bundles `base/` (the exact `base_oid` tree) inside the same read-only snapshot. Never build a second snapshot for the base: it would replace the first registration.
 - **Commits on another host:** pass `--fetch <remote> <ref>` to fetch the named ref into the snapshot's source before export. Use it only when the commits are not in the local repository; it is opt-in.
@@ -72,14 +79,25 @@ Every finding carries exactly one severity. A finding is **blocking** when its s
 - **Fixed bar.** The reviewer applies the brief's bar, which is the policy and owner value (section 1). The reviewer does not lower a severity to close a round, and the coordinator never changes the bar during a PR's review rounds. A change to the bar is an owner decision (`rebase-and-fix` section 2b).
 
 ## 5. Output Format
-- **Reviewed Tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
-- **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief (section 1).
+- **Verdict:** `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`. The first five lines of the output are the record lines, in this order: `Verdict:`, `Tuple:`, `Reviewer:`, `Severity bar:`, `Read scope:`.
+- **Tuple:** `<PR> <base_oid>..<head_oid>`.
+- **Reviewer:** `<provider> / <model> / <effort> (<launch route or provider instance>)`, copied from the brief's `Reviewer:` line (section 1), route suffix included.
 - **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief (section 1).
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
-- **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
+- **Verdict record on the PR:** the coordinator posts the record lines and the rest of the output verbatim, as one PR comment, before any enqueue or merge. It posts `REQUEST_CHANGES` and `BLOCKED` the same way, so the PR shows every verdict. A provisional verdict (section 4a) is not posted; only the final verdict is. `publish-pr` reads the record from the PR (its section 3A), not from a handoff file.
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
 - **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Findings (defects only, numbered):** `[HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix` (section 4b).
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
+- **Carry-forward record (not a review).** For a `MECHANICAL_CARRY_FORWARD` (`rebase-and-fix` section 4), the coordinator posts this as one PR comment. No reviewer read the new head, so it has no `Reviewer:` line:
+  ```
+  Verdict: CARRY_FORWARD
+  Tuple: <PR> <new_base_oid>..<new_head_oid>
+  From: <old_base_oid>..<old_head_oid>, APPROVE comment <comment URL>
+  Classification: MECHANICAL_CARRY_FORWARD
+  Evidence: <ordered patch-id pairs, one per commit>; base delta paths: <list>
+  Recorded by: <coordinator account>
+  ```
+  `publish-pr` section 3A accepts it only when the linked comment is a valid trusted `APPROVE` for the old tuple and the evidence re-verifies.
 
-A verdict without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid. A verdict counts only for the tuple it names. A new head needs new approval evidence: a new review of that head, or the evidence the `rebase-and-fix` classification defines.
+A verdict without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid. A verdict counts only for the tuple it names, and it counts for a merge only once it is posted on the PR as a verdict record. A new head needs new approval evidence: a new review of that head, or the evidence the `rebase-and-fix` classification defines.

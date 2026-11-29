@@ -35,6 +35,7 @@ Read `references/REVIEW.template.md`, `references/orchestration.template.md`, `r
    - **Existing repo:** append `.spikes/` in its own commit. Then check it from the repo root and from a linked worktree: `git check-ignore -q .spikes/probe` must succeed in both. Do not use `.git/info/exclude` instead. It is local to the clone, never committed, and does not travel with the repo. The committed `.gitignore` entry is required.
    - **Tier 2 repo:** the `.gitignore` change is a policy path and needs the owner's signed approval on the exact head.
 6. **Reviewer policy:** `docs/review-policy.md`, from `review-policy.template.md`. Fill the provider, model and effort for each review role. It is a policy path: changing it needs the owner's signed approval on the exact head.
+7. **Concrete merge method:** choose one of `merge`, `squash` or `rebase` and write it into `docs/orchestration.md` (`orchestration.template.md`, "Merge method"). Choose only a method that qualifies under section 1 of the `publish-pr` skill's merge-path reference: enabled in the repository, allowed by every active `pull_request` rule, and not `merge` when `required_linear_history` applies. Read the default branch's effective rules (`rules/branches/<default>`). A rebase-only ruleset means `rebase`. If no method qualifies, the bootstrap is not done: fix the repository settings or the rules first. `any` is never recorded. Repeat this check whenever the rules change.
 
 ## Tier 2: multi-host publishing (only when several hosts publish)
 

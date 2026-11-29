@@ -301,7 +301,7 @@
     <ol class="path" aria-label="Path of one pull request">
       <li class="path__step"><span class="path__name">ticket-implement</span><span class="path__note">one issue, one PR, exact SHAs (or <code>ALREADY_SATISFIED</code>)</span></li>
       <li class="path__step"><span class="path__name">blind-review</span><span class="path__note">fresh, read-only, one immutable snapshot</span></li>
-      <li class="path__step path__step--accent"><span class="path__name">publish-pr</span><span class="path__note">approval evidence and green CI: exact-SHA fast-forward</span></li>
+      <li class="path__step path__step--accent"><span class="path__name">publish-pr</span><span class="path__note">approval evidence and green CI: head-guarded merge</span></li>
       <li class="path__step"><span class="path__name">safe-cleanup</span><span class="path__note">exact-tip verified, merged work only</span></li>
     </ol>
     <div class="path-back">
@@ -312,7 +312,7 @@
       </ol>
     </div>
     <ul class="pr-notes measure">
-      <li><strong>Publishing never rewrites reviewed commits.</strong> <code>publish-pr</code> pushes with a lease on the expected base and confirms <code>MERGED</code> at the exact head.</li>
+      <li><strong>Publishing is guarded at the reviewed head.</strong> <code>publish-pr</code> merges with <code>gh pr merge --match-head-commit</code>, confirms <code>MERGED</code>, and audits what landed. The forge may rebase or squash the commits, so the landed SHAs can differ.</li>
       <li><strong>A moved base is not rebased during publish.</strong> The PR routes to <code>rebase-and-fix</code> and the rest of the queue keeps moving.</li>
     </ul>
   </div>
@@ -371,7 +371,7 @@
       </article>
       <article class="card card--link" data-skill-role="ops">
         <h3><a href="https://github.com/Nitestack/agent-playbook/blob/main/skills/publish-pr/SKILL.md">publish-pr</a></h3>
-        <p>Land one approved, green PR by exact-SHA compare-and-swap fast-forward with intent reconciliation and exact-tuple verification.</p>
+        <p>Land one approved, green PR with <code>gh pr merge</code> under an exact-head guard, with intent reconciliation and exact-tuple verification.</p>
         <p class="use"><strong>Use when</strong> a PR is approved and green, or stopped on a moved default branch.</p>
       </article>
       <article class="card card--link" data-skill-role="ops">
