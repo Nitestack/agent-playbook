@@ -148,12 +148,16 @@ record_allowed() {
   host=${BASH_REMATCH[2]:-github.com}
   repo=${BASH_REMATCH[3]}
   num=${BASH_REMATCH[4]}
-  pin_host=$(jq -r '.record_host // "github.com"' <<<"$entry")
+  pin_host=$(jq -r '.record_host // ""' <<<"$entry")
   pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
   pin_issue=$(jq -r '.shift_issue // ""' <<<"$entry")
   pin_slice=$(jq -r '.slice // ""' <<<"$entry")
   if [ -z "$pin_repo" ] || [ -z "$pin_issue" ] || [ -z "$pin_slice" ]; then
     REASON="this shift has no pinned record target; the operator pins it with playbook-registry.sh coordinator pin"
+    return 1
+  fi
+  if [ -z "$pin_host" ]; then
+    REASON="this shift's pin has no recorded host (it was pinned before hosts were recorded), so nothing is posted; the operator confirms the host once with playbook-registry.sh coordinator pin <thread-id> $pin_slice <host>/$pin_repo#$pin_issue"
     return 1
   fi
   if [ "$pin_host" != "$host" ] || [ "$pin_repo" != "$repo" ]; then
@@ -350,14 +354,19 @@ worktree_add_allowed() {
 # a GH_HOST prefix is refused as a variable assignment. The issue is named by its number, and the text
 # with --body (or -b). The body file, editor, web and edit forms are refused. A shift record and a
 # verdict are the registry's to post, so a body that starts with either prefix is refused here. An
-# unpinned shift has no target and posts nothing. Sets REASON and returns 1 when refused.
+# unpinned shift has no target and posts nothing, and a pin with no recorded host (a legacy pin) posts
+# nothing either until the operator confirms its host. Sets REASON and returns 1 when refused.
 issue_comment_allowed() {
   local i w n=${#W[@]} pin_host pin_repo pin_issue repo="" repos=0 bodies=0 body="" pos=()
-  pin_host=$(jq -r '.record_host // "github.com"' <<<"$entry")
+  pin_host=$(jq -r '.record_host // ""' <<<"$entry")
   pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
   pin_issue=$(jq -r '.shift_issue // ""' <<<"$entry")
   if [ -z "$pin_repo" ] || [ -z "$pin_issue" ]; then
     REASON="this shift has no pinned record target, so gh issue comment posts nothing; the operator pins it with playbook-registry.sh coordinator pin"
+    return 1
+  fi
+  if [ -z "$pin_host" ]; then
+    REASON="this shift's pin has no recorded host (it was pinned before hosts were recorded), so gh issue comment posts nothing; the operator confirms the host once with playbook-registry.sh coordinator pin"
     return 1
   fi
   for ((i = 1; i < n; i++)); do
