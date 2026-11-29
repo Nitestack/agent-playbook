@@ -4,7 +4,7 @@
 # Usage:
 #   playbook-registry.sh coordinator add <thread-id> [slice] [--marker <handoff-marker>]
 #   playbook-registry.sh coordinator remove <thread-id>
-#   playbook-registry.sh coordinator retire <own-thread-id> --confirm-no-children --confirm-no-publishes
+#   playbook-registry.sh coordinator retire <own-thread-id> [--keep-task <task-id>]... --confirm-no-children --confirm-no-publishes
 #   playbook-registry.sh status [thread-id]
 #   playbook-registry.sh renew
 #   playbook-registry.sh drain <handoff-marker> [--cancelled]
@@ -335,8 +335,8 @@ coordinator_remove() {
   ' --arg t "$1"
 }
 
-# coordinator retire <own-thread-id> --confirm-no-children --confirm-no-publishes: the active
-# coordinator ends its shift. It replaces a hand unregistration at shift end, and it refuses
+# coordinator retire <own-thread-id> [--keep-task <task-id>]... --confirm-no-children --confirm-no-publishes:
+# the active coordinator ends its shift. It replaces a hand unregistration at shift end, and it refuses
 # unless all of these hold:
 #   - the id is the caller's own thread and its entry is active. A draining or candidate
 #     entry needs `abort` or `takeover` first. A retired entry is a no-op;
@@ -346,19 +346,32 @@ coordinator_remove() {
 #     child thread or delegated task. Subagents are never registered, so this flag records
 #     that check and the registry cannot make it itself;
 #   - --confirm-no-publishes: no publish is open. The registry does not track publishes.
+# --keep-task <task-id> (repeatable) names a task the teardown must never delete: the id of each
+# task on a held line of the final shift record, and its old id. It is stored as `kept_tasks` on
+# the entry, so the teardown reads it from the registry: a retired shell may read the registry and
+# not the record.
 # A retired entry stays in the file, as `takeover` leaves a predecessor. The guard then
-# keeps the thread inert (teardown and reads only).
+# keeps the thread inert (teardown and reads only). `retired_by: "retire"` marks a slice
+# retirement, which the teardown tells apart from a takeover retirement.
 coordinator_retire() {
-  local want=$1 flag confirm_children=0 confirm_publishes=0 f keys tid
-  local live=()
+  local want=$1 confirm_children=0 confirm_publishes=0 f keys tid kept_json
+  local live=() kept=()
   shift
-  for flag in "$@"; do
-    case $flag in
+  while [ $# -gt 0 ]; do
+    case $1 in
       --confirm-no-children) confirm_children=1 ;;
       --confirm-no-publishes) confirm_publishes=1 ;;
+      --keep-task)
+        [ $# -ge 2 ] || usage
+        case $2 in '' | -* | *[[:space:]]*) usage ;; esac
+        kept+=("$2")
+        shift
+        ;;
       *) usage ;;
     esac
+    shift
   done
+  kept_json=$(jq -nc '$ARGS.positional | unique' --args ${kept[@]+"${kept[@]}"})
   tid=$(require_caller)
   [ -n "$want" ] || die "coordinator retire needs the thread id"
   [ "$want" = "$tid" ] || die "coordinator retire: a coordinator retires only its own thread ($tid), not $want"
@@ -379,9 +392,9 @@ coordinator_retire() {
     elif (.[$t] | st) == "retired" then .
     elif (.[$t] | st) != "active" then
       error("coordinator retire: \($t) is \(.[$t] | st); only an active coordinator retires (run abort, or let the candidate take over, first)")
-    else .[$t] += {state: "retired", draining: true, retired_at: $now}
+    else .[$t] += {state: "retired", draining: true, retired_at: $now, retired_by: "retire", kept_tasks: $k}
     end
-  ' --arg t "$tid" --arg now "$(now_iso)"; then
+  ' --arg t "$tid" --arg now "$(now_iso)" --argjson k "$kept_json"; then
     lock_release
     die "could not retire $tid"
   fi
@@ -556,7 +569,7 @@ takeover() {
       else
         .[$t] = {state: "active", draining: false, generation: ((.[$p].generation // 1) + 1),
                  started_at: $now, cancel_count: (.[$p].cancel_count // 0), predecessor: $p, slice: $s}
-        | .[$p] += {state: "retired", draining: true, retired_at: $now, successor: $t}
+        | .[$p] += {state: "retired", draining: true, retired_at: $now, successor: $t, retired_by: "takeover"}
       end
   ' --arg t "$tid" --arg p "$pred" --arg m "$marker" --arg now "$(now_iso)"; then
     lock_release
@@ -580,7 +593,7 @@ abort() {
     else
       (.[$t].candidate // "") as $c
       | (if $c != "" and has($c) and (.[$c] | st) == "candidate"
-           then .[$c] += {state: "retired", draining: true, retired_at: $now}
+           then .[$c] += {state: "retired", draining: true, retired_at: $now, retired_by: "abort"}
            else . end)
       | .[$t] |= (del(.handoff_marker, .drain_deadline, .candidate) | .state = "active" | .draining = false)
     end
@@ -1331,7 +1344,7 @@ case $1 in
 esac
 case $1 in
   coordinator)
-    need $# 2 6
+    need $# 2 999
     case $2 in
       add)
         need $# 3 6
@@ -1342,7 +1355,7 @@ case $1 in
         coordinator_remove "$3"
         ;;
       retire)
-        need $# 3 5
+        need $# 3 999
         coordinator_retire "$3" "${@:4}"
         ;;
       *) usage ;;

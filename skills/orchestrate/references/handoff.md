@@ -45,13 +45,13 @@ Read only: no watch, no launch, no record, no dispatch. On each wake, read the n
 
 ## Takeover (successor)
 
-After `takeover`, the successor runs the successor checks in `shift-record.md`: its takeover record moves every `pr |` line, then it recreates each of the predecessor's scheduled tasks bound to itself, verifies each by readback, and deletes the old one only after that (`shift-record.md`, check 2). A conflict holds that task for the owner, and the old task stays in place. It then re-creates the PR watches and installs its heartbeat, and its last check writes `Takeover complete:`. Only then does it run the normal startup (`SKILL.md` section 1, steps 2 to 7). The predecessor's heartbeat sees `retired` on its next run and tears itself down (`rotation.md`).
+After `takeover`, the successor runs the successor checks in `shift-record.md`: its takeover record moves every `pr |` line, then it recreates each of the predecessor's scheduled tasks bound to itself, verifies each by readback, and deletes the old one only after that (`shift-record.md`, check 2). A conflict holds that task for the owner, and the old task stays in place. It then re-creates the PR watches and installs its heartbeat, and its last check writes `Takeover complete: <this thread id> <time>`. Only then does it run the normal startup (`SKILL.md` section 1, steps 2 to 7). The predecessor's heartbeat sees `retired` on its next run and tears itself down (`rotation.md`).
 
 ## Abort (predecessor, before `complete` only)
 
 1. Post `Handoff: <marker> | <mode> | aborting | <ISO 8601 with offset>`. This is the decision.
 2. If the registry is still `draining`, run `playbook-registry.sh abort <marker>`. It retires the bound candidate. A registry that already reads `active` skips this step.
-3. Post the record without the `Handoff` line, unless the newest record already lacks it. Ownership never moved, so nothing else needs undoing. Children already `cancelled` stay cancelled.
+3. Post the record without the `Handoff` line and without any `Rotation pending` line, unless the newest record already lacks both. Dropping the pending line matters: the 60-minute fallback (`rotation.md`, step 5) would otherwise start a fenced handoff at once, reopening the one the owner stopped. The next pass evaluates the triggers again. Ownership never moved, so nothing else needs undoing. Children already `cancelled` stay cancelled.
 4. Resume the normal pass.
 
 An interrupted abort is repaired by the `aborting` line, which runs these steps again. `abort` is refused once the record reads `complete`. Never run the bare `abort` command outside these steps.

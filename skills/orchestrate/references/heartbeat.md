@@ -17,7 +17,7 @@ A heartbeat scheduled before `Template version: 3` (a v1 prompt with no version 
 
 1. **Delete the legacy heartbeat first.** The startup does this in its step 5 (`SKILL.md`, section 1), before it reads or repairs the record. The operator deletes it by hand (`delete_scheduled_task`) when the startup cannot. If the host can only disable it, disable it and confirm it cannot fire before step 3. Nothing in steps 2 and 3 runs while the legacy schedule can still fire.
 2. The active coordinator posts the legacy repair record in its own thread (`shift-record.md`, "Legacy repair") and reads it back with the lookup. It must validate.
-3. The operator schedules a new heartbeat from the v2 template, with the six placeholders filled.
+3. The operator schedules a new heartbeat from the v3 template (`heartbeat.template.md`), with the six placeholders filled. The prompt must carry the four step names the stale-prompt gate checks, "Stale check and shift record", "Rotation first", "Shift-end and handoff gate" and "Wakeup pass" (`SKILL.md`, section 4, step 1). A prompt without the "Shift-end and handoff gate" step is not v3, so it is stale.
 
 With no heartbeat between steps 1 and 3, no rotation runs from a schedule, so keep that window short. The shift's start, its generation and its PR watches are not changed by the migration.
 
