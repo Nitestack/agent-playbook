@@ -1574,9 +1574,9 @@ git -C "$wsrc" worktree prune
 unknown_out=$(wregistry bash "$hooks/playbook-registry.sh" review remove --path "$wwt" 2>&1)
 check "review remove: an unknown key is named, not silently ignored" grep -q 'no review registration' <<<"$unknown_out"
 
-# Non-forcing teardown (safe-cleanup): --no-force deletes the snapshot, then lets git refuse a
-# dirty worktree. A refusal keeps the worktree and its registration and exits 1. A clean
-# worktree is removed as the default removes it, which needs the snapshot deleted first.
+# Non-forcing teardown (safe-cleanup): --no-force checks the worktree first. A dirty worktree is
+# refused before anything is deleted: the worktree and its registration stay and the command
+# exits 1. A clean worktree is then stripped of its snapshot and removed without --force.
 nf_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || nf_out=""
 nf_wt=$(sed -n 1p <<<"$nf_out")
 nf_snap=$(sed -n 2p <<<"$nf_out")
@@ -1642,6 +1642,32 @@ rm -f -- "$pf_wt/extra.txt"
 check "preflight: --no-force removes the snapshot-only worktree" \
   wregistry bash "$hooks/playbook-registry.sh" review remove --path "$pf_wt" --no-force
 check "preflight: the snapshot-only worktree directory is gone" test ! -e "$pf_wt"
+
+# A locked review worktree is clean, so only the lock makes git refuse it. Both teardowns refuse
+# it before anything is changed: the worktree, its registration and its snapshot all stay, and
+# the command exits 1. Nothing is deleted first and then reported as a success.
+lk_out=$(wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err") || lk_out=""
+lk_wt=$(sed -n 1p <<<"$lk_out")
+lk_snap=$(sed -n 2p <<<"$lk_out")
+check "locked: a review worktree is built with its snapshot" test -n "$lk_wt" -a -d "$lk_snap/tree"
+git -C "$wsrc" worktree lock "$lk_wt"
+refuses "locked: --no-force refuses a locked worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$lk_wt" --no-force
+check "locked: the no-force refusal names the worktree and says it is kept" \
+  grep -q "review worktree $lk_wt is dirty, locked or not removable without --force; it is kept" "$tmp/refuse-err"
+check "locked: the no-force refusal keeps the snapshot" test -d "$lk_snap/tree"
+check "locked: the no-force refusal keeps the worktree" test -d "$lk_wt"
+check "locked: the no-force refusal keeps the registration" jq -e --arg k "$lk_wt" 'has($k)' "$wrev"
+refuses "locked: the forced teardown refuses a locked worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$lk_wt"
+check "locked: the forced refusal keeps the snapshot" test -d "$lk_snap/tree"
+check "locked: the forced refusal keeps the worktree" test -d "$lk_wt"
+check "locked: the forced refusal keeps the registration" jq -e --arg k "$lk_wt" 'has($k)' "$wrev"
+git -C "$wsrc" worktree unlock "$lk_wt"
+check "locked: once unlocked, --no-force removes the clean worktree" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$lk_wt" --no-force
+check "locked: the unlocked worktree and its snapshot are gone" test ! -e "$lk_wt" -a ! -e "$lk_snap"
+check "locked: the unlocked worktree's registration is gone" jq -e --arg k "$lk_wt" 'has($k) | not' "$wrev"
 
 # ── Branch keys: a child T3 Code launches on a branch is bound by that branch ──
 # T3 Code creates the child's worktree at launch on the named branch, so the registry
@@ -1838,6 +1864,34 @@ check "default teardown: the snapshot is registered" test -n "$dflt_root" -a -d 
 check "default teardown: the teardown succeeds" bkreg_run review remove --branch review/4-dflt
 check "default teardown: the branch with no commit beyond origin/main is deleted" \
   bash -c "! git -C '$bkrepo' rev-parse -q --verify refs/heads/review/4-dflt"
+# A locked review worktree is refused by the branch teardown, with --keep-branch and without it,
+# before anything is unregistered or deleted: the registration, the snapshot, the worktree and the
+# branch all stay, and the command exits 1. The worktree is clean, so only the lock refuses it.
+git -C "$bkrepo" worktree add -q -b review/5-lock "$bk/wt-lock" "$bkhead"
+lock_root=$(bkreg_run review snapshot --branch review/5-lock "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || lock_root=""
+check "locked branch: the snapshot is registered" test -n "$lock_root" -a -d "$lock_root/tree"
+git -C "$bkrepo" worktree lock "$bk/wt-lock"
+refuses "locked branch: --keep-branch refuses a locked worktree" \
+  bkreg_run review remove --branch review/5-lock --keep-branch
+check "locked branch: the keep-branch refusal names the branch" grep -q 'review/5-lock' "$tmp/refuse-err"
+check "locked branch: the keep-branch refusal keeps the registration" jq -e 'has("branch:review/5-lock")' "$bkrev"
+check "locked branch: the keep-branch refusal keeps the snapshot" test -d "$lock_root/tree"
+check "locked branch: the keep-branch refusal keeps the locked worktree" \
+  bash -c "git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-lock'"
+check "locked branch: the keep-branch refusal keeps the branch" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/5-lock
+refuses "locked branch: the default teardown refuses a locked worktree too" \
+  bkreg_run review remove --branch review/5-lock
+check "locked branch: the default refusal keeps the registration" jq -e 'has("branch:review/5-lock")' "$bkrev"
+check "locked branch: the default refusal keeps the snapshot" test -d "$lock_root/tree"
+check "locked branch: the default refusal keeps the branch" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/5-lock
+git -C "$bkrepo" worktree unlock "$bk/wt-lock"
+check "locked branch: once unlocked, --keep-branch tears the review down" \
+  bkreg_run review remove --branch review/5-lock --keep-branch
+check "locked branch: the unlocked teardown keeps the branch" \
+  git -C "$bkrepo" rev-parse -q --verify refs/heads/review/5-lock
+check "locked branch: the unlocked teardown deletes the snapshot" test ! -e "$lock_root"
 refuses "keep-branch: --keep-branch needs --branch" bkreg_run review remove --path "$tmp" --keep-branch
 refuses "keep-branch: --keep-branch cannot follow a thread id" bkreg_run review remove rv-x --keep-branch
 refuses "keep-branch: a bare --keep-branch is refused" bkreg_run review remove --keep-branch
