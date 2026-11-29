@@ -4139,27 +4139,29 @@ check "bar30: sequence, a failed read is refused" \
 check "bar30: a refused content rule ends in FULL_HEAD_RE_REVIEW although the approval on the source tuple is current" \
   grep -q -F -- 'the outcome is `FULL_HEAD_RE_REVIEW`, although the approval on the source tuple is current' "$cd_rf"
 # 2. Fresh reads: every read of origin/<default> refreshes it first; a failed refresh is BLOCKED, never an absent table.
-check "fresh30: the council judge refreshes the default branch with the refspec before its row read" \
-  grep -q -F -- 'the judge first refreshes the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_council"
+check "fresh30: the council judge refreshes the default branch with the worker refspec before its row read" \
+  grep -q -F -- 'the judge first refreshes the default branch with `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_council"
 check "fresh30: a seat refreshes the default branch on entry and on every resume" \
   grep -q -F -- 'It refreshes the default branch the same way' "$cd_council"
 check "fresh30: a failed refresh or read is BLOCKED, never an absent table (council)" \
   grep -q -F -- 'A failed refresh or read is `BLOCKED`, never an absent table.' "$cd_council"
 check "fresh30: a seat with an unreadable table returns BLOCKED and reviews nothing" \
   grep -q -F -- 'returns `BLOCKED <seat>: lane table unreadable` and reviews nothing' "$cd_council"
-check "fresh30: the fixer refreshes with the refspec and captures FETCH_HEAD before it reads the table" \
-  grep -q -F -- 'Run `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, then capture' "$cd_rf"
+check "fresh30: the fixer refreshes with the refspec and resolves FETCH_HEAD before it reads the table" \
+  grep -q -F -- 'Run `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`. Then run' "$cd_rf"
 check "fresh30: a failed fixer fetch or read is BLOCKED, not an absent table" \
   grep -q -F -- 'A failed fetch or read is not an absent table: it is `BLOCKED`.' "$cd_rf"
-check "fresh30: the coordinator refreshes the default branch with the refspec before its own row read" \
-  grep -q -F -- 'Refresh the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, then capture' "$cd_skill"
-check "fresh30: the policy template makes the coordinator refresh with the refspec before each read" \
-  grep -q -F -- 'Before each read it refreshes the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_pol"
+check "fresh30: the coordinator resolves the default branch through the forge API before its own row read" \
+  grep -q -F -- 'Resolve the default branch through the forge API, never with `git fetch`' "$cd_skill"
+check "fresh30: the policy template makes the coordinator resolve through the forge API before each read" \
+  grep -q -F -- 'Before each read it resolves the default branch through the forge API' "$cd_pol"
 cd_pr_merge=$here/../../skills/publish-pr/references/pr-merge-path.md
-check "fresh30: every file that reads the default branch names the explicit refspec" \
-  all_in 'fetch origin +refs/heads/<default>:refs/remotes/origin/<default>' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
-check "fresh30: every such read captures origin/<default> and FETCH_HEAD and compares them" \
-  all_in 'rev-parse --verify FETCH_HEAD)' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
+check "fresh30: every worker-run file that reads the default branch names the explicit refspec under the worktree" \
+  all_in 'git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>' "$cd_council" "$cd_skill" "$cd_rf" "$cd_pub" "$cd_pr_merge"
+check "fresh30: every coordinator-run file reads the default branch through the forge API" \
+  all_in 'gh api repos/<owner>/<repo>/branches/<default> --jq .commit.sha' "$cd_skill" "$cd_bb" "$cd_pol"
+check "fresh30: every worker-run read resolves FETCH_HEAD and origin/<default> as separate commands" \
+  all_in 'git -C "<worktree>" rev-parse --verify FETCH_HEAD' "$cd_council" "$cd_skill" "$cd_rf" "$cd_pub" "$cd_pr_merge"
 check "fresh30: no bare fetch of the default branch remains in skills, docs or the README" \
   bash -c "! grep -rqE --exclude-dir=archive 'fetch origin \"?<default>' '$here/../../skills' '$here/../../docs' '$here/../../README.md'"
 # 3. Authorized lanes: a row, an owner E-id or the confirmed legacy table; a failed read is never absence.
@@ -4241,16 +4243,16 @@ check "ord26: rebase-and-fix says an approval posted before the decision never c
 check "ord26: the coordinator never reuses an APPROVE posted before the owner's bar-change comment" \
   grep -q -F -- "neither is one posted before the owner's bar-change comment" "$cd_skill"
 # 2. One read of the default branch everywhere: capture origin/<default> and FETCH_HEAD once, compare, read only the captured oid.
-check "seq26: every policy reader captures origin/<default> and FETCH_HEAD once and compares them" \
-  all_in 'rev-parse --verify origin/<default>)' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
-check "seq26: every policy reader requires the two values to be equal" \
-  all_in '`$oid` to equal `$fh`' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub"
-check "seq26: every policy reader reads only the captured oid" \
-  all_in 'show "$oid:docs/review-policy.md"' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub"
-check "seq26: no reader re-resolves FETCH_HEAD or origin/<default> after the comparison" \
-  all_in 'never re-resolves FETCH_HEAD or `origin/<default>` after that comparison' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
-check "seq26: the audit reads ancestry against the captured oid, not the ref" \
-  grep -q -F -- 'merge-base --is-ancestor "$M" "$oid"' "$cd_pr_merge"
+check "seq26: every worker-run reader resolves origin/<default> as its own command" \
+  all_in 'git -C "<worktree>" rev-parse --verify origin/<default>' "$cd_council" "$cd_skill" "$cd_rf" "$cd_pub" "$cd_pr_merge"
+check "seq26: every worker-run reader requires the two printed OIDs to be equal" \
+  all_in 'printed OIDs to be equal' "$cd_council" "$cd_skill" "$cd_rf" "$cd_pub"
+check "seq26: every worker-run policy reader reads only the literal oid" \
+  all_in 'show <oid>:docs/review-policy.md' "$cd_council" "$cd_skill" "$cd_rf" "$cd_pub"
+check "seq26: no worker-run reader re-resolves FETCH_HEAD or origin/<default> after the comparison" \
+  all_in 'never re-resolves FETCH_HEAD or `origin/<default>` after that comparison' "$cd_council" "$cd_skill" "$cd_rf" "$cd_pub" "$cd_pr_merge"
+check "seq26: the audit reads ancestry against the literal oid, not the ref" \
+  grep -q -F -- 'merge-base --is-ancestor <M> <oid>' "$cd_pr_merge"
 check "seq26: no skill, doc or README reads a blob from FETCH_HEAD (git show FETCH_HEAD:)" \
   bash -c "! grep -rqF --exclude-dir=archive -- 'FETCH_HEAD:' '$here/../../skills' '$here/../../docs' '$here/../../README.md'"
 # 3. Authorization forms: a verified policy row, an owner E-id override with its locator, or the confirmed legacy lane.
@@ -4274,6 +4276,78 @@ check "lane32: a seat verifies a policy row record by its own verified read" \
   grep -q -F -- 'for `policy row <row name> at <oid>`, its own verified read returns that row' "$cd_council"
 check "lane32: a fixer verifies a policy row record by its own verified read" \
   grep -q -F -- 'for `policy row <row name> at <oid>`, its own verified read returns that row' "$cd_rf"
+
+# ── Fix round 4 of #26 (#30 review): guard-compatible verified policy reads ──
+# Each recipe line below is a line the skills document. It must appear verbatim in the doc
+# that runs it, and the guard of the role that runs it must allow it with the placeholders filled in.
+# The worker recipe runs under worker-guard. The coordinator recipe runs under coordinator-guard,
+# which refuses git fetch, so it reads through the forge API. The publisher runs the worker
+# lines outside any thread guard, so the same lines also pass worker-guard.
+r4_oid=0123456789abcdef0123456789abcdef01234567
+r4_wt_cmds=(
+  'git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>'
+  'git -C "<worktree>" rev-parse --verify origin/<default>'
+  'git -C "<worktree>" rev-parse --verify FETCH_HEAD'
+  'git -C "<worktree>" show <oid>:docs/review-policy.md'
+)
+r4_merge_cmd='git -C "<worktree>" merge-base --is-ancestor <M> <oid>'
+r4_api_cmds=(
+  'gh api repos/<owner>/<repo>/branches/<default> --jq .commit.sha'
+  'gh api "repos/<owner>/<repo>/contents/docs/review-policy.md?ref=<oid>" -H "Accept: application/vnd.github.raw+json"'
+)
+# r4_fill <line>: the line with its placeholders filled in for the test worktree, branch and OID.
+r4_fill() {
+  local s=$1
+  s=${s//<worktree>/$wt}
+  s=${s//<default>/main}
+  s=${s//<owner>/o}
+  s=${s//<repo>/r}
+  s=${s//<oid>/$r4_oid}
+  s=${s//<M>/$r4_oid}
+  printf '%s' "$s"
+}
+# Guard allow: every documented worker line passes worker-guard, every documented coordinator line passes coordinator-guard.
+for c in "${r4_wt_cmds[@]}" "$r4_merge_cmd"; do
+  expect_allow "r4: worker-guard allows the documented worker line: $c" "$WORKER" "$(bash_call "$(r4_fill "$c")")" "${WORKER_ENV[@]}"
+done
+for c in "${r4_api_cmds[@]}"; do
+  expect_allow "r4: coordinator-guard allows the documented coordinator line: $c" "$COORD" "$(bash_call "$(r4_fill "$c")")" "${COORD_ENV[@]}"
+done
+# Guard deny: the old capture form and a coordinator fetch are refused, which is why the recipe changed.
+expect_deny "r4: worker-guard denies the old capture form (command substitution)" "$WORKER" \
+  "$(bash_call "oid=\$(git -C \"$wt\" rev-parse --verify origin/main)")" "${WORKER_ENV[@]}"
+expect_deny "r4: worker-guard denies a bare fetch that does not name the worktree" "$WORKER" \
+  "$(bash_call 'git fetch origin +refs/heads/main:refs/remotes/origin/main')" "${WORKER_ENV[@]}"
+expect_deny "r4: coordinator-guard denies git fetch of the default branch" "$COORD" \
+  "$(bash_call 'git fetch origin +refs/heads/main:refs/remotes/origin/main')" "${COORD_ENV[@]}"
+expect_deny "r4: coordinator-guard denies the old capture form (command substitution)" "$COORD" \
+  "$(bash_call "oid=\$(git rev-parse --verify origin/main)")" "${COORD_ENV[@]}"
+# Doc pins: each worker-run doc carries the worker lines verbatim.
+for c in "${r4_wt_cmds[@]:0:3}"; do
+  check "r4: a worker-run doc carries this recipe line verbatim: $c" all_in "$c" "$cd_rf" "$cd_council" "$cd_pub" "$cd_pr_merge" "$cd_skill"
+done
+check "r4: a worker-run doc carries the policy read line verbatim" \
+  all_in 'git -C "<worktree>" show <oid>:docs/review-policy.md' "$cd_rf" "$cd_council" "$cd_pub" "$cd_skill"
+check "r4: the audit carries the merge-base line verbatim" \
+  grep -q -F -- "$r4_merge_cmd" "$cd_pr_merge"
+# Doc pins: each coordinator-run doc carries the forge API lines verbatim.
+for c in "${r4_api_cmds[@]}"; do
+  check "r4: a coordinator-run doc carries this forge API line verbatim: $c" all_in "$c" "$cd_skill" "$cd_bb" "$cd_pol"
+done
+check "r4: each coordinator-run doc says the coordinator guard refuses git fetch" \
+  all_in 'the coordinator guard refuses' "$cd_skill" "$cd_bb" "$cd_pol"
+check "r4: a judge in a coordinator thread takes the coordinator read, not git fetch" \
+  grep -q -F -- 'so it takes the coordinator read in `orchestrate` section 1, item 1, instead.' "$cd_council"
+# No capture pin: no skill, doc or README captures a default-branch OID with $(, which the guards refuse.
+capture_hits() {
+  grep -rqE --exclude-dir=archive -e '[$][(]git[^)]*rev-parse' -e '[$][(]git[^)]*show ' -e '(oid|fh)=[$][(]' -e '[$][(]gh api' "$@"
+}
+no_capture() {
+  ! capture_hits "$here/../../skills" "$here/../../docs" "$here/../../README.md"
+}
+check "r4: no skill, doc or README captures a default-branch OID with \$( (the recipe types the OID in literally)" no_capture
+printf '%s\n' 'oid=$(git -C "<worktree>" rev-parse --verify origin/<default>)' >"$tmp/r4-old-recipe.md"
+check "r4: the capture pin catches the old recipe (self-check)" capture_hits "$tmp/r4-old-recipe.md"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
