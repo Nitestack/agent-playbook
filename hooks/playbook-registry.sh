@@ -198,13 +198,15 @@ field() {
 }
 
 # registry_membership <doc> <key>: prints "present" or "missing" for the copy of a registry
-# held in <doc>, or "invalid" when that copy is not a JSON object or does not parse. Only
+# held in <doc>, or "invalid" when that copy is not exactly one JSON object (empty, malformed,
+# an array, a scalar or several values). The slurp (-s) makes the one-object test part of the
+# same read: an empty document has no value to test, so it is never taken for "no entry". Only
 # "missing" comes from a valid registry without the key, so a failed read is never taken for
 # an absent entry. Callers read the file once into <doc> and pass that copy to every check.
 registry_membership() {
   local m=""
-  m=$(printf '%s' "$1" | jq -r --arg k "$2" \
-    'if type != "object" then "invalid" elif has($k) then "present" else "missing" end' 2>/dev/null) || m=""
+  m=$(printf '%s' "$1" | jq -r -s --arg k "$2" \
+    'if length != 1 or (.[0] | type) != "object" then "invalid" elif (.[0] | has($k)) then "present" else "missing" end' 2>/dev/null) || m=""
   case $m in
     present | missing) printf '%s\n' "$m" ;;
     *) printf 'invalid\n' ;;
@@ -212,10 +214,11 @@ registry_membership() {
 }
 
 # registry_field <doc> <key> <jq expression>: the value of the expression applied to the entry
-# under <key> in the copy held in <doc>. It exits 1 when the copy cannot be read, so the caller
-# dies instead of using an empty value.
+# under <key> in the copy held in <doc>. It exits 1 when the copy is not exactly one JSON object,
+# so the caller dies instead of using an empty value.
 registry_field() {
-  printf '%s' "$1" | jq -r --arg k "$2" '.[$k] | '"$3" 2>/dev/null
+  printf '%s' "$1" | jq -r -s --arg k "$2" \
+    'if length == 1 and (.[0] | type) == "object" then (.[0] | .[$k] | '"$3"') else error("not one object") end' 2>/dev/null
 }
 
 require_caller() {
@@ -363,7 +366,9 @@ coordinator_retire() {
     || die "coordinator retire needs --confirm-no-children and --confirm-no-publishes, after the host task listing and the publish records show nothing open"
   for f in "$workers" "$reviews"; do
     [ -e "$f" ] || continue
-    keys=$(jq -r 'if type == "object" then keys | join(", ") else error("not an object") end' "$f" 2>/dev/null) \
+    # One read that also checks the shape: empty, malformed, an array or several values are
+    # unknown state, never "no children".
+    keys=$(jq -r -s 'if length == 1 and (.[0] | type) == "object" then .[0] | keys | join(", ") else error("not one object") end' "$f" 2>/dev/null) \
       || die "cannot read $f; retire refuses until it is readable"
     [ -z "$keys" ] || live+=("$keys")
   done

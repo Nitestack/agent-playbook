@@ -687,6 +687,30 @@ echo '{"review/9-abc1234":{"snapshot_root":"/nowhere"}}' >"$rr"
 refuses "retire: refused while a reviewer child is registered" \
   retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
 echo '{}' >"$rr"
+# retire_exit <args...>: retire_as must exit 1 (refused), not 0.
+retire_exit() {
+  local rc=0
+  retire_as "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ]
+}
+# An empty or non-object child registry is unknown state, never "no children": retire exits 1
+# and the coordinator stays registered and active.
+: >"$rw"
+check "retire: a zero-byte worker registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '[]' >"$rw"
+check "retire: a JSON array worker registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '{}' >"$rw"
+: >"$rr"
+check "retire: a zero-byte review registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+echo '[]' >"$rr"
+check "retire: a JSON array review registry exits 1" \
+  retire_exit "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
+check "retire: the refused retires leave the coordinator registered and active" \
+  jq -e '.["T-1"].state == "active"' "$rt"
+echo '{}' >"$rr"
 check "retire: an active coordinator with no registered children retires" \
   retire_as "$rt" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
 check "retire: the entry is retired and timestamped" \
@@ -3017,8 +3041,12 @@ check "pr15 f5: the readback accepts only a comment by a trusted author" \
   grep -q -F -- 'a comment by a trusted author (a login on the handbook' "$skill"
 check "pr15 f5: a comment from any other login never counts" \
   grep -q -F -- 'A comment from any other login never counts' "$skill"
-check "pr15 f5: the Reviewed Tuple and VERDICT lines are both required" \
-  grep -q -F -- 'the `Reviewed Tuple` line naming `PR #<n> | base <base_oid> | head <head_oid>`, and the `VERDICT` line reading `APPROVE`' "$skill"
+check "pr15 f5: the readback needs an APPROVE record that publish-pr section 3A accepts for this tuple" \
+  grep -q -F -- 'is an `APPROVE` verdict record for this tuple that `publish-pr` section 3A accepts, checks 2 and 3 (its `Verdict:` and `Tuple:` lines)' "$skill"
+check "pr15 f5: the verdict post and readback use the publish-pr section 3A schema (blind-review section 5)" \
+  grep -q -F -- 'That record schema is the one of `blind-review` section 5, the same schema the post below uses and `publish-pr` section 3A validates' "$skill"
+check "pr15 f5: no skill names the old Reviewed Tuple or VERDICT verdict fields" \
+  bash -c "! grep -rq -F -e 'Reviewed Tuple' -e '**VERDICT:**' -e '\`VERDICT\` line' '$here/../../skills'"
 check "pr15 f5: the returned comment is verified before enqueue" \
   grep -q -F -- 'verify the returned comment by the same trusted-author and exact-line test' "$skill"
 check "pr15 f5: the old unfiltered tuple-only readback is gone" \
@@ -3158,7 +3186,7 @@ check "f8: the own-entry guard refuses an unreadable file instead of skipping it
 check "f8: the branch check no longer skips an unreadable registry" \
   bash -c "! grep -q -F -- 'if [ -r \"\$1\" ] && jq' '$hreg'"
 check "f8: the coordinator retire reads each child registry in one call" \
-  grep -q -F -- 'if type == "object" then keys | join(", ") else error("not an object") end' "$hreg"
+  grep -q -F -- 'jq -r -s '"'"'if length == 1 and (.[0] | type) == "object" then .[0] | keys | join(", ") else error("not one object") end'"'"' "$f"' "$hreg"
 # The startup: the legacy-schedule step runs before the shift record, and the record before the heartbeat.
 l5=$(grep -n -F -- '5. **Legacy schedules, before the shift record.**' "$skill" | cut -d: -f1)
 l6=$(grep -n -F -- '6. **Shift record.**' "$skill" | cut -d: -f1)

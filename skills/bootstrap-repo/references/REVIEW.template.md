@@ -23,11 +23,11 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 
 ## Output
 
-- **Reviewed Tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
+- **Verdict:** `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`. The first five lines are the record lines of `blind-review` section 5, in that order: `Verdict:`, `Tuple:`, `Reviewer:`, `Severity bar:`, `Read scope:`.
+- **Tuple:** `<PR> <base_oid>..<head_oid>`
 - **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief.
 - **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief.
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
-- **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the adversarial probes requested for the touched areas (`unmeasured`) or run.
 - **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Class checklist:** each defect class of the brief, as `clean (<citation>)` or the finding IDs in it. Walk: `blind-review` section 4.
