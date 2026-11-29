@@ -45,7 +45,7 @@ Read only: no watch, no launch, no record, no dispatch. On each wake, read the n
 
 ## Takeover (successor)
 
-After `takeover`, the successor runs the successor checks in `shift-record.md`: its takeover record moves every `pr |` line, then it recreates each of the predecessor's scheduled tasks bound to itself, verifies each by readback, and deletes the old one only after that (`shift-record.md`, check 2). A conflict holds that task for the owner, and the old task stays in place. It then re-creates the PR watches and installs its heartbeat. Then it runs the normal startup (`SKILL.md` section 1, steps 2 to 7). The predecessor's heartbeat sees `retired` on its next run and tears itself down (`rotation.md`).
+After `takeover`, the successor runs the successor checks in `shift-record.md`: its takeover record moves every `pr |` line, then it recreates each of the predecessor's scheduled tasks bound to itself, verifies each by readback, and deletes the old one only after that (`shift-record.md`, check 2). A conflict holds that task for the owner, and the old task stays in place. It then re-creates the PR watches and installs its heartbeat, and its last check writes `Takeover complete:`. Only then does it run the normal startup (`SKILL.md` section 1, steps 2 to 7). The predecessor's heartbeat sees `retired` on its next run and tears itself down (`rotation.md`).
 
 ## Abort (predecessor, before `complete` only)
 

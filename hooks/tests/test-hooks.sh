@@ -781,6 +781,8 @@ check "flow: the operator registers the predecessor P" as_thread "$flow" operato
 check "flow: P drains under marker M-FLOW" as_thread "$flow" P drain M-FLOW
 expect_deny "flow: draining P cannot message an unbound candidate" "$COORD" \
   "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"C","prompt":"go"}')" "${flow_p[@]}"
+expect_deny "flow: draining P cannot send its own renewal packet, so a rotation never resends while draining" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"P","message":"Renewal P"}')" "${flow_p[@]}"
 expect_deny "flow: draining P cannot run a recurring schedule" "$COORD" \
   "$(tool_call mcp__t3-code__schedule_task '{"schedule":{"type":"cron","expr":"0 * * * *"},"prompt":"M-FLOW"}')" "${flow_p[@]}"
 expect_deny "flow: draining P cannot run a one-shot schedule without the marker" "$COORD" \
@@ -3056,8 +3058,8 @@ readme=$here/../../README.md
 # f1: the shared gate runs on every scheduled run; a heartbeat is not found by its prompt prefix.
 check "pr15 f1: the template runs the shared stale-prompt gate on every scheduled run, whatever the first line" \
   grep -q -F -- 'runs on every scheduled run, whatever the first line of the prompt says' "$hb"
-check "pr15 f1: the template's gate names the v2 step names it checks" \
-  grep -q -F -- '"Stale check and shift record", "Rotation first" and "Wakeup pass"' "$hb"
+check "pr15 f1: the template's gate names the v3 step names it checks" \
+  grep -q -F -- '"Stale check and shift record", "Rotation first", "Shift-end and handoff gate" and "Wakeup pass"' "$hb"
 check "pr15 f1: the shared gate identifies a heartbeat by its scheduled event, not its first line" \
   grep -q -F -- 'judge it by that event, never by the prompt' "$skill"
 check "pr15 f1: the shared gate no longer identifies heartbeats by the prompt prefix" \
@@ -3117,8 +3119,8 @@ check "pr15 f6: the gate checks the stored prompt before any step of that text i
   grep -q -F -- 'before any step of that text is read as an instruction or run, whatever the stored text says' "$skill"
 check "pr15 f6: a legacy scheduled prompt runs none of its own steps, including retire, teardown, post or dispatch" \
   grep -q -F -- 'It runs none of its own steps, including a step that retires, tears down, posts or dispatches' "$skill"
-check "pr15 f6: the rollout deletes or rewrites every legacy heartbeat before v2 is adopted" \
-  grep -q -F -- 'every legacy heartbeat bound to this thread (one whose prompt lacks `Template version: 2`) is deleted or rewritten' "$skill"
+check "pr15 f6: the rollout deletes or rewrites every legacy heartbeat before v3 is adopted" \
+  grep -q -F -- 'every legacy heartbeat bound to this thread (one whose prompt lacks `Template version: 3`) is deleted or rewritten' "$skill"
 check "pr15 f6: the startup deletes a legacy heartbeat before the record repair" \
   grep -q -F -- 'deletes it first, before the record repair' "$skill"
 check "pr15 f6: the migration deletes the legacy heartbeat as its first step" \
@@ -3260,15 +3262,15 @@ check "f8 order: a legacy record is repaired only after step 5" \
 check "f8 order: the heartbeat step follows the valid record" \
   grep -q -F -- 'after step 6 so its first run finds a valid record' "$skill"
 check "f8 order: the heartbeat step relies on the startup having removed legacy schedules" \
-  grep -q -F -- 'Step 5 has already removed every legacy heartbeat bound to this thread, so this step schedules only the v2 one.' "$skill"
+  grep -q -F -- 'Step 5 has already removed every legacy heartbeat bound to this thread, so this step schedules only the v3 one.' "$skill"
 check "f8 order: the record reference names step 6" \
-  grep -q -F -- 'section 1, step 6, and section 5, step 4' "$shr"
+  grep -q -F -- 'section 1, step 6, and section 5).' "$shr"
 check "f8 order: the heartbeat reference names step 7" \
   grep -q -F -- 'Read this when you schedule the heartbeat (`SKILL.md` section 1, step 7)' "$hbref"
 check "f8 order: the heartbeat migration deletes the legacy schedule in the startup, before the record" \
   grep -q -F -- 'The startup does this in its step 5' "$hbref"
 check "f8 order: rotation states that a legacy prompt never reaches a pass" \
-  grep -q -F -- 'A legacy scheduled prompt (one without `Template version: 2`) never reaches these passes' "$rot"
+  grep -q -F -- 'A legacy scheduled prompt (one without `Template version: 3`) never reaches these passes' "$rot"
 check "f8 order: rotation names the startup's legacy step" \
   grep -q -F -- 'the startup deletes it before the record is read (`SKILL.md`, section 1, step 5)' "$rot"
 check "f8: rotation says status reads the registry once" \
@@ -3689,7 +3691,7 @@ check "resume: an intent line is the durable proof that this run started the cre
 check "resume: a create that never ran is run again" \
   grep -q -F -- 'the create never ran' "$sr"
 check "resume: a create that ran but whose delete did not resumes at the delete" \
-  grep -q -F -- 'the create ran and the delete did not. Run c.' "$sr"
+  grep -q -F -- 'the create ran and the delete did not. Run b, then c.' "$sr"
 check "resume: a delete that ran writes the recreated line from the listing" \
   grep -q -F -- 'the delete ran. Write the `recreated` line' "$sr"
 check "resume: a rerun skips only a key whose line is recreated or held" \
@@ -3771,8 +3773,8 @@ check "notice: no handoff text sends a blocker to the side chat" \
   lacks 'report it to the owner in the side chat|name it to the owner in the side chat|name the task and its title in the side chat' "$hf" "$sr"
 check "fix dispatch: the trend stop is checked before a fix launch, next to the round cap" \
   grep -q -F -- 'check the round cap **before** launching, and the trend stop as well' "$sk"
-check "readme: retire deletes every bound task but the heartbeat and both ids of a held line" \
-  grep -q -F -- 'at retire, every bound task except the heartbeat and both ids of an unresolved `held` line' "$readme"
+check "readme: teardown deletes each planned task, every bound task but the heartbeat and both ids of a held line" \
+  grep -q -F -- 'at teardown, after a retire is accepted, each planned task of the final record, which is every bound task except the heartbeat and both ids of an unresolved `held` line' "$readme"
 check "readme: the old mapping that deleted held tasks at retire is gone" \
   lacks 'the heartbeat and held tasks at retire' "$readme"
 
@@ -3788,6 +3790,110 @@ expect_allow "handoff: a successor launch keyed by the marker passes while drain
   "$(tool_call mcp__t3-code__t3_thread_launch '{"clientRequestId":"handoff-HANDOFF-42","prompt":"Handoff HANDOFF-42"}')" "${drain_env[@]}"
 expect_deny "handoff: a draining coordinator may not send a notice to the side chat" "$COORD" \
   "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"side-chat-1","message":"U-task-1"}')" "${drain_env[@]}"
+
+# ── PR #10 class fix: fail closed on retire, route a drain to the handoff gate, mark takeovers complete ──
+# Finding 1: the retire plans its deletes; the teardown deletes them only after the registry accepts the retire.
+check "pr10 f1: the retire step plans and deletes nothing" \
+  grep -q -F -- 'a. **Plan, delete nothing.**' "$rt"
+check "pr10 f1: the plan is one planned line per remaining task" \
+  grep -q -F -- '| <bound thread> | planned` line for each remaining task' "$rt"
+check "pr10 f1: nothing is deleted until the registry accepts the retire" \
+  grep -q -F -- 'Nothing is deleted until the registry accepts the retire.' "$rt"
+check "pr10 f1: the refused-retire text no longer says deleted tasks stay deleted" \
+  lacks 'Deleted tasks stay deleted' "$rt"
+check "pr10 f1: no deleted task line is written at retire" \
+  lacks '[|] deleted`' "$rt" "$sr"
+check "pr10 f1: the planned line is written only in the final record" \
+  grep -q -F -- 'a retire plan line, written only in the final record' "$sr"
+check "pr10 f1: the teardown deletes the plan after a successful retire, from this run's context" \
+  grep -q -F -- 'the plan from step 3a is in this run'"'"'s context' "$rt"
+check "pr10 f1: a teardown with no plan deletes nothing and keeps the heartbeat" \
+  grep -q -F -- 'teardown incomplete: the planned tasks in the final shift record need the operator' "$rt"
+check "pr10 f1: the heartbeat is deleted after the planned tasks" \
+  before "$rt" 'then delete each remaining task of the planned lines' '   d. Delete the heartbeat, last.'
+check "pr10 f1: a refused retire from the complete-slice branch continues at Each pass, step 5" \
+  grep -q -F -- 'invoked from the complete-slice branch (step 4), the pass continues at "Each pass", step 5.' "$rt"
+check "pr10 f1: a retire invoked from the shift-end step returns STOP" \
+  grep -q -F -- 'A retire invoked from step 3 (`Shift ended`) returns `STOP`' "$rt"
+check "pr10 f1: a refused retire leaves every scheduled task in place" \
+  grep -q -F -- 'so the refusal leaves every scheduled task in place' "$rt"
+expect_allow "pr10 f1: a retired coordinator may list its scheduled tasks at teardown" "$COORD" \
+  "$(tool_call mcp__t3-code__list_scheduled_tasks '{}')" "${rend_env[@]}"
+expect_deny "pr10 f1: a retired coordinator may not read the shift record, so a resumed teardown has no plan" "$COORD" \
+  "$(bash_call 'gh issue view 7 --json comments')" "${rend_env[@]}"
+# Finding 2: an open handoff returns HANDOFF before any completeness read, retire or renewal.
+check "pr10 f2: HANDOFF is a defined result that runs the gate alone" \
+  grep -q -F -- '- `HANDOFF`: the handoff gate runs and nothing else.' "$rt"
+check "pr10 f2: an open handoff returns HANDOFF before any completeness read, retire or renewal" \
+  grep -q -F -- 'return `HANDOFF` now, so no completeness read, retire or renewal runs in this pass' "$rt"
+check "pr10 f2: the open-handoff conditions are the Handoff line, the draining or candidate state, and the takeover" \
+  grep -q -F -- 'the newest record has a `Handoff` line; the registry state from step 1 is `draining` or `candidate`' "$rt"
+check "pr10 f2: a stuck renewal starts the fenced handoff and sends no second packet" \
+  grep -q -F -- 'and no second packet is sent' "$rt"
+check "pr10 f2: PROCEED requires that no handoff is open" \
+  grep -q -F -- 'no handoff is open (step 3)' "$rt"
+check "pr10 f2: the rotation never resends a packet while a handoff is open" \
+  grep -q -F -- 'Step 3 has already returned for an open handoff, so none is open here.' "$rt"
+check "pr10 f2: the wakeup pass runs the gate alone on HANDOFF" \
+  grep -q -F -- 'On `HANDOFF`, run step 2 and stop the turn after it.' "$skill"
+check "pr10 f2: the heartbeat runs step 3 alone on HANDOFF" \
+  grep -q -F -- 'On `HANDOFF`, run step 3 only, then stop the turn.' "$hb"
+check "pr10 f2: the stuck-renewal fallback no longer uses the old STOP route" \
+  lacks 'use the fenced rotation' "$rt"
+# Finding 3: a takeover is complete only after its Takeover complete line, which is written last.
+check "pr10 f3: an unfinished takeover includes a record with no Takeover complete line" \
+  grep -q -F -- 'the newest record either does not name this thread as Active coordinator or has no `Takeover complete:` line' "$skill"
+check "pr10 f3: a heartbeat or a watch alone no longer finishes the takeover condition" \
+  lacks 'no heartbeat is bound to this thread' "$skill"
+check "pr10 f3: the successor's last check writes the Takeover complete line" \
+  grep -q -F -- '6. **Takeover complete.** Last, after check 5' "$sr"
+check "pr10 f3: the Takeover complete line is in the validated record" \
+  grep -q -F -- 'at most one `Takeover complete: <ISO 8601 with offset>` line may follow' "$sr"
+check "pr10 f3: every later record copies the Takeover complete line" \
+  grep -q -F -- 'the `Handoff` and `Takeover complete` lines' "$sr"
+check "pr10 f3: the handoff takeover writes the marker last, then runs the normal startup" \
+  grep -q -F -- 'and its last check writes `Takeover complete:`. Only then does it run the normal startup' "$hf"
+check "pr10 f3: the rotation's unfinished-takeover test reads the marker too" \
+  grep -q -F -- 'has no `Takeover complete:` line' "$rt"
+# Finding 4: a recreate persists the verified replacement and its fingerprint before the old task is deleted.
+check "pr10 f4: the fingerprint is the SHA-256 of the old prompt, a newline and its schedule" \
+  grep -q -F -- 'The fingerprint is `sha256:` followed by the SHA-256 of the old task'"'"'s prompt, a newline and its schedule' "$sr"
+check "pr10 f4: the verified line is posted before the old task is deleted" \
+  before "$sr" 'update the key'"'"'s intent line to' 'Only after b passes, delete the old task.'
+check "pr10 f4: a resume checks the new task against the fingerprint on its line" \
+  grep -q -F -- 'Check the new task against the fingerprint on its line, then run c.' "$sr"
+check "pr10 f4: a verified line with only the new task is recreated once its fingerprint matches" \
+  grep -q -F -- 'once its readback matches the fingerprint on its line' "$sr"
+check "pr10 f4: a fingerprint that does not match is a conflict" \
+  grep -q -F -- 'or a fingerprint that does not match, is a conflict too.' "$sr"
+check "pr10 f4: a rerun after the delete can still check the new task" \
+  grep -q -F -- 'so a rerun after this delete can still check the new task.' "$sr"
+check "pr10 f4: the verified line is a listed task state" \
+  grep -q -F -- 'verified <fingerprint>`: the verified replacement' "$sr"
+# Finding 5: the heartbeat template is v3, requires the gate step name, and a v2 prompt is stale.
+check "pr10 f5: the template's version line is Template version: 3" \
+  grep -q -x -F -- 'Template version: 3' "$hb"
+check "pr10 f5: no reference to Template version: 2 is left in the changed files" \
+  lacks 'Template version: 2' "$hb" "$skill" "$rt" "$hbref" "$sr"
+check "pr10 f5: the gate requires the Shift-end and handoff gate step name" \
+  grep -q -F -- 'the step names "Stale check and shift record", "Rotation first", "Shift-end and handoff gate" and "Wakeup pass"' "$hb"
+check "pr10 f5: the wakeup gate requires the v3 skeleton and the same four step names" \
+  grep -q -F -- 'the exact line `Template version: 3` and the step names of the v3 skeleton' "$skill"
+check "pr10 f5: a v2 prompt is stale and is deleted and recreated under Migration" \
+  grep -q -F -- 'That includes every v2 prompt, which is stale now.' "$skill"
+check "pr10 f5: the migration names a v2 prompt as a legacy heartbeat" \
+  grep -q -F -- 'or a v2 prompt) runs without the current gate' "$hbref"
+# Finding 6: the cross-references name the step they mean after the renumbering.
+check "pr10 f6: the refused retire from the complete-slice branch names the branch and continues at step 5" \
+  grep -q -F -- 'When this retire was invoked from the complete-slice branch (step 4), the pass continues at "Each pass", step 5.' "$rt"
+check "pr10 f6: the dangling 'its step 4' continuation is gone" \
+  bash -c "! grep -q -F -- 'This pass then continues (its step 4)' '$rt'"
+check "pr10 f6: the owner-question reference names the Successor checks section" \
+  grep -q -F -- 'check 2 and check 5 of "Successor checks after takeover", below' "$sr"
+check "pr10 f6: the dangling 'check 2 and check 5 above' reference is gone" \
+  lacks 'check 2 and check 5 above' "$sr"
+check "pr10 f6: the fenced handoff in the stuck fallback names its section and step" \
+  grep -q -F -- '`SKILL.md` section 5, Handoff, step 1' "$rt"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

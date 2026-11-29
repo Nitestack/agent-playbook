@@ -1,6 +1,6 @@
 # Shift Record
 
-Read this when you post, read, validate or repair a shift record (`SKILL.md` section 1, step 6, and section 5, step 4). The coordinator, the heartbeat, the side chat and every successor use the same lookup and the same validation, so they all read one record.
+Read this when you post, read, validate or repair a shift record (`SKILL.md` section 1, step 6, and section 5). The coordinator, the heartbeat, the side chat and every successor use the same lookup and the same validation, so they all read one record.
 
 ## Trusted authors
 
@@ -40,7 +40,7 @@ The body is valid only when all of these hold:
    - `Baseline: runs <r|unknown>, items <i|unknown>`
    - `Role lanes: missing (legacy)` (optional, at most once, before any pending line). It is written only while the default branch's policy has no `Role lanes` table (`SKILL.md`, section 2, "Missing table (legacy)").
    - `Rotation pending: generation <n+1> since <ISO 8601 with offset>; triggers <list>; state <one line>` (optional)
-4. Up to one handoff line may follow, at most once: `Handoff: <handoff-marker> | <soft or fenced> | <open, aborting or complete> | <ISO 8601 with offset>` (`handoff.md`). `open` is written first, and its time starts the fenced deadline. `aborting` starts an abort and `complete` ends the drain. Each copy keeps the line as it was, so the `open` time still starts the deadline. The abort's record and the takeover record remove the line.
+4. Up to one handoff line may follow, at most once: `Handoff: <handoff-marker> | <soft or fenced> | <open, aborting or complete> | <ISO 8601 with offset>` (`handoff.md`). `open` is written first, and its time starts the fenced deadline. `aborting` starts an abort and `complete` ends the drain. Each copy keeps the line as it was, so the `open` time still starts the deadline. The abort's record and the takeover record remove the line. After it, at most one `Takeover complete: <ISO 8601 with offset>` line may follow. A successor's last takeover write adds it, and every later record copies it ("Successor checks after takeover", check 6).
 5. Then, in this order, zero or more of each of these policy and ledger lines (`Holds`, `Lanes`, `Decisions`, `Cancel` and `Asked` below, then child, PR and task lines). Absent lines mean none:
    - `Holds: <scope> | <reason> | <set by> | <date> | <release condition>`
    - `Lanes: <host> / <lane> | <verified or failed or unverified> | <ISO 8601 with offset> | <evidence>`
@@ -50,8 +50,9 @@ The body is valid only when all of these hold:
    - `child | <task-id or none> | <launch key> | <ticket> | <host> | PR #<n or none> | <result-owner> | <state>`
    - `pr | #<n> | <result-owner> | <watching thread>`
    - `task | <old-id> -> pending | <title> | recreating`: the intent line, written before a takeover create (check 2 of "Successor checks after takeover").
+   - `task | <old-id> -> <new-id> | <title> | verified <fingerprint>`: the verified replacement, written before the old task is deleted (check 2, step b).
    - `task | <old-id> -> <new-id> | <title> | recreated or held`: the final takeover line. `<new-id>` is `none` when no task was created.
-   - `task | <task-id> | <title> | <bound thread> | deleted`: a retire line (`rotation.md`, "Slice complete: retire", step 3a).
+   - `task | <task-id> | <title> | <bound thread> | planned`: a retire plan line, written only in the final record (`rotation.md`, "Slice complete: retire", step 3a). Nothing is deleted for it until the retire is accepted; teardown deletes it (step 4c).
 6. One optional final line may follow, at most once. Only the final record of a shift writes it (`rotation.md`, "Slice complete: retire", step 3b):
    - `Shift ended: <ISO 8601 with offset>`
 
@@ -77,7 +78,7 @@ The fields keep the order above, so a successor reads the same state from the re
 
 Holds, lanes, owner decisions and children live in the record, not in the heartbeat prompt. The heartbeat reads them on every run (`heartbeat.md`).
 
-- **Every new record copies every policy and ledger line of the newest trusted record unchanged**, that is the renewal lines, the `Handoff` line, every `Holds`, `Lanes`, `Decisions`, `Cancel` and `Asked` line and every `child |`, `pr |` and `task |` line. It changes only the line it adds or updates. A side-chat update, a repair or a pending record therefore never drops a hold, a lane or a child. A record that only adds an `Asked:` line also copies `Handoff` and `Shift ended`, so a notice never ends or reopens a shift.
+- **Every new record copies every policy and ledger line of the newest trusted record unchanged**, that is the renewal lines, the `Handoff` and `Takeover complete` lines, every `Holds`, `Lanes`, `Decisions`, `Cancel` and `Asked` line and every `child |`, `pr |` and `task |` line. The one exception is a `planned` task line, which only the final record carries (`rotation.md`, "Slice complete: retire", step 3a). It changes only the line it adds or updates. A side-chat update, a repair or a pending record therefore never drops a hold, a lane or a child. A record that only adds an `Asked:` line also copies `Handoff` and `Shift ended`, so a notice never ends or reopens a shift.
 - A **hold** is an owner instruction that stops new dispatch inside its scope: a slice, a host, a lane, or one ticket. The heartbeat applies it on every run. It never stops PR advance or a handoff. A hold is released by a record that drops its line, and the release names the owner decision that did it.
 - A **decision** line is written when the coordinator records an owner decision on the issue (`decisions-chat.md`, Answer flow, step 2), with the same date and link. The decision is still the comment on the issue.
 
@@ -106,7 +107,7 @@ A **lane** is one route for launching children onto a host: a host plus the prov
 ## Owner questions
 
 A handoff raises owner questions of three kinds. Each has a key, `<shift-id>/` followed by one of these:
-- `H-<old-id>`: a held task (check 2 and check 5 above).
+- `H-<old-id>`: a held task (check 2 and check 5 of "Successor checks after takeover", below).
 - `U-<task-id>`: a task that no line matches (`handoff.md`, Drain, step 5b).
 - `L-<launch key>`: a launch key on two listed tasks (`handoff.md`, Drain, step 5a).
 
@@ -134,29 +135,31 @@ A live shift whose newest record predates the renewal fields has no `Generation`
 - Post one record. Copy `Shift`, `Active coordinator`, `Side chat` and `Predecessor` unchanged from the newest trusted record, and copy any renewal line that record already has unchanged.
 - Add only the missing renewal lines. For generation 1 (no `Generation` line, or `Generation: 1`), `Generation: 1` and `Generation started` equal the shift id, so the age clock keeps running from the real start. `Baseline` is `runs 0, items 0`, the legacy meaning of absent fields. Its cost is that the thread trigger counts the thread's runs and items from zero, so a long-running thread may fire a renewal on the next pass. The shift is not reset.
 - A record that names a `Generation` above 1 with no `Generation started` is not guessed. The coordinator reports it and posts nothing.
-- Read the repair back with the lookup. It must validate. Then the v2 heartbeat is scheduled (`references/heartbeat.md`, "Migration", step 3).
+- Read the repair back with the lookup. It must validate. Then the v3 heartbeat is scheduled (`references/heartbeat.md`, "Migration", step 3).
 
 ## Successor checks after takeover
 
-Right after `playbook-registry.sh takeover`, the successor runs these checks, in order. Each is safe to repeat. An interrupted run is finished by the takeover-unfinished branch of the gate (`SKILL.md` section 4, step 2), which reruns these checks until none of their conditions holds.
+Right after `playbook-registry.sh takeover`, the successor runs these checks, in order. Each is safe to repeat. An interrupted run is finished by the takeover-unfinished branch of the gate (`SKILL.md` section 4, step 2), which reruns these checks until the `Takeover complete:` line is written (check 6).
 
 1. **Takeover record.** Unless the newest trusted record already names this thread as Active coordinator, post a record with `Shift:` copied unchanged, `Active coordinator:` set to its own thread id, `Side chat:` copied (or `none`), `Predecessor:` set to the retired thread id, the renewal fields initialised as "Renewal fields" says, the `Handoff` line removed and every `Lanes:` line set to `unverified`. Ownership transfers here, in one record: every `pr |` line that names the predecessor names the successor as owner and watcher. A newest record that already names this thread means the takeover record exists, so skip this check.
 2. **Recreate, verify, then delete the scheduled tasks.** Take each scheduled task bound to the predecessor's thread, except its heartbeat (its prompt starts `Heartbeat for orchestrator thread <predecessor-id>`, and check 4 replaces it). Old and new tasks are matched by title, and no other identity is kept. The key of each task is its old id and its title. Before any create, list the tasks with that title. Each run reads that listing and the task's line in the newest record, so an interrupted run resumes at the first step that is not done. The listing decides the step:
    - No line for the key, and the listing shows exactly the old task: **fresh**. Write the intent line, then run a to c.
-   - Intent line, and the listing shows exactly the old task: the create never ran. Run a to c.
-   - Intent line, and the listing shows the old task and one successor-bound task with that title that passes b: the create ran and the delete did not. Run c.
-   - Intent line, and the listing shows one successor-bound task with that title that passes b, and no old task: the delete ran. Write the `recreated` line with that task's id.
+   - `pending` (the intent line), and the listing shows exactly the old task: the create never ran. Run a to c.
+   - `pending`, and the listing shows the old task and one successor-bound task with that title: the create ran and the delete did not. Run b, then c.
+   - `verified`, and the listing shows the old task and the new task: the verify is done. Check the new task against the fingerprint on its line, then run c.
+   - `verified`, and the listing shows only the new task: the delete ran. Write the `recreated` line with that task's id, once its readback matches the fingerprint on its line.
    - A `recreated` or `held` line: finished, skip the key.
-   - Anything else, including a successor-bound task with that title and no intent line (a fresh run did not create it): conflict.
+   - Anything else, including a successor-bound task with that title and no intent line (a fresh run did not create it): conflict. A `pending` line with the new task and no old one, or a fingerprint that does not match, is a conflict too.
 
    Each intent line is `task | <old-id> -> pending | <title> | recreating`, and it is the durable proof that this run started the create. A successor-bound task with that title is the successor's own recreate only under an intent line.
 
    a. **Recreate.** A fresh key first writes its intent line, in a record of its own. Create a task bound to the successor's own thread, with the same title, prompt and schedule. A create that fails is a conflict.
-   b. **Verify.** List the scheduled tasks again and read the new one back: it must show the same title, prompt and schedule, bound to the successor. A mismatch is a conflict.
-   c. **Delete.** Only after b passes, delete the old task.
+   b. **Verify, then persist.** List the scheduled tasks again and read the new one back: it must show the same title, prompt and schedule, bound to the successor. A mismatch is a conflict. Then update the key's intent line to `task | <old-id> -> <new-id> | <title> | verified <fingerprint>`, in a record of its own, before anything is deleted. The fingerprint is `sha256:` followed by the SHA-256 of the old task's prompt, a newline and its schedule, as the listing shows them. A resume that finds the old task gone checks the new task against this line, which is why the line is written first.
+   c. **Delete.** Only after b passes, delete the old task. Its `verified` line is already posted, so a rerun after this delete can still check the new task.
    Write one `task | <old-id> -> <new-id> | <title> | recreated` line per task, after step c, in the takeover record or a record right after it.
 
-   **Conflict: hold.** A duplicate title (more than one task with that title in a listing), a readback mismatch or failure, or a create or delete failure holds that task. The old and new pair under an intent line is the expected shape of an interrupted run, not a duplicate. The successor leaves the old task in place, does not retry it, and writes `task | <old-id> -> <new-id> | <title> | held`, where `<new-id>` is the id of the successor-bound task with that title if the listing shows one (a failed delete leaves both ids), and `none` otherwise. Retire keeps both ids out of its deletes (`rotation.md`, step 3a). The owner is asked about the hold, and asked again on later wakes until its `Asked:` line exists (check 5, "Owner questions"). A held line does not block the takeover. A rerun of this check skips any task whose line is `recreated` or `held`, so a held task is never recreated again. A failed listing leaves this check unfinished, and the gate reruns it.
+   **Conflict: hold.** A duplicate title (more than one task with that title in a listing), a readback mismatch or failure, or a create or delete failure holds that task. The old and new pair under an intent line is the expected shape of an interrupted run, not a duplicate. The successor leaves the old task in place, does not retry it, and writes `task | <old-id> -> <new-id> | <title> | held`, where `<new-id>` is the id of the successor-bound task with that title if the listing shows one (a failed delete leaves both ids), and `none` otherwise. Retire keeps both ids out of its deletes (`rotation.md`, "Slice complete: retire", step 3a). The owner is asked about the hold, and asked again on later wakes until its `Asked:` line exists (check 5, "Owner questions"). A held line does not block the takeover. A rerun of this check skips any task whose line is `recreated` or `held`, so a held task is never recreated again. A failed listing leaves this check unfinished, and the gate reruns it.
 3. **Read it back, then reconcile.** Run the lookup. It must validate and name the successor; if it names another thread, stop and report the record as contested. A failed lookup, or a record that does not validate, stops the successor's checks and is reported. Then hold a watch on each `pr |` line that names the successor, drop the others, and read each watched PR.
 4. **Check the heartbeat.** A heartbeat bound to the successor's own thread id must exist. If the scheduled-task listing cannot be read, the check is unknown: stop and report it, and schedule nothing blind. If none is bound, schedule one now (`heartbeat.md`). The predecessor's heartbeat stops on its next run, because its record no longer names that thread, and the predecessor deletes it at retirement.
 5. **Notify the side chat.** Queue `Relay target is now <successor-thread-id>; resolve it from the newest Shift record.` When check 2 wrote `task |` lines, add each one to the notice, and ask the owner once about each `held` line, with its `H-<old-id>` question (see "Owner questions"). Record its `Asked:` line once the notice is queued. The side chat re-sends any unacknowledged answers when it runs (`decisions-chat.md`, Acknowledgement).
+6. **Takeover complete.** Last, after check 5, post a record that copies the newest one and adds `Takeover complete: <ISO 8601 with offset>`. It is the final write of the takeover. Until it exists, the newest record does not show the takeover finished, so the gate (`SKILL.md` section 4, step 2) reruns these checks. A rerun changes nothing that a finished check already did, because every check is keyed.
