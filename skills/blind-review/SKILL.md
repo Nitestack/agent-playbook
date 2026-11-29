@@ -31,14 +31,14 @@ On the plain CLI, bind by path instead. `review snapshot --worktree --with-base 
 - The reviewer guard confines Claude Code's Read, Grep and Glob to the snapshot. A Codex reviewer reads through its shell, which that guard denies, so do not use `--branch`, `--worktree`, `--worktree-dir` or `--path` for it. Build its snapshot under a label instead (`review snapshot codex-pr-<n> "$repo" "$base_oid" "$head_oid"`, without `--path`), which registers no directory, and start Codex in its read-only sandbox with the snapshot root as its working directory. The brief names the snapshot as the only read scope and requires the reviewer to report every snapshot path it read. The sandbox limits writes, not reads, so that scope is a brief requirement unless the host enforces a read boundary. `review remove codex-pr-<n>` tears it down. Set the read-only sandbox on the launch command, not in a config file inside the snapshot (section 2a).
 - `--path` without `--worktree` is the earlier CLI-only form: it builds the snapshot in a temporary directory and registers that root. T3 cannot launch into that root, because it is not a git worktree; on T3 use `--branch`.
 - Symlinks in the snapshot must not point outside it; the reviewer guard refuses paths that resolve outside, including a link to the worktree's `.git`.
-- **Teardown** after the verdict, once the reviewer has finished: on T3, `playbook-registry.sh review remove --branch review/<pr>-<short-head>` unregisters it, deletes the snapshot, removes the T3 worktree on that branch and deletes the branch when it has no commit beyond `origin/<default>`. On the CLI, `playbook-registry.sh review remove --path <worktree root>` does the same for a worktree. For a `--path` snapshot, pass its snapshot root instead.
+- **Teardown** after the final verdict (section 4a), once the reviewer has finished: on T3, `playbook-registry.sh review remove --branch review/<pr>-<short-head>` unregisters it, deletes the snapshot, removes the T3 worktree on that branch and deletes the branch when it has no commit beyond `origin/<default>`. On the CLI, `playbook-registry.sh review remove --path <worktree root>` does the same for a worktree. For a `--path` snapshot, pass its snapshot root instead.
 
 ## 2a. Read-Only Enforcement
 Details, the canary procedure and the hash command: `references/readonly-enforcement.md`. Read it when you set up a reviewer or probe, or when a launch is refused.
 - **Enforce read-only at the launch.** Use the CLI's read-only or sandbox option on the command line, or the host's launch options. Never rely only on settings or config files inside the snapshot: a CLI may ignore them in an untrusted directory.
 - **Never bypass.** No approval or sandbox bypass flag in a review launch or a probe spec. If the intended mode is refused, stop and report `BLOCKED` with the exact error. Do not retry in a looser mode.
 - **Canary check before use.** A canary write to the snapshot and to a directory outside it must be refused, in both a trusted and an untrusted launch-directory run, and a control run must succeed. Record the refusal output. Writes that are merely disabled do not test the deny rule.
-- **Tree hash.** Hash the snapshot before the reviewer starts and again after the verdict. Any change, or a hash that prints no digest, discards the verdict.
+- **Tree hash.** Hash the snapshot before each reviewer run on the tuple and again after its verdict, including a final verdict issued after probes (section 4a). Any change, or a hash that prints no digest, discards the verdict.
 - **Scratch user config.** A manual run that executes project commands sets `HOME` and `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` to scratch directories first, so nothing lands in the operator's real user config (see the reference).
 
 ## 3. Untrusted Input Rule
@@ -57,13 +57,15 @@ Focus on correctness, security boundaries, data integrity and AC coverage. Skip 
 ## 4a. Adversarial Probes
 When the diff touches filesystem writes, an idempotence claim, a behaviour sentence in the docs, or a config or isolation rule, list the probes in `references/adversarial-probes.md` for that area. The reviewer is read-only and does not run them: the coordinator runs them in a probe child at the exact head, and their output comes back as evidence.
 
+A verdict that requests probes is **provisional**. Keep the snapshot. Once the probe child has finished, a read-only reviewer (the same one, or a fresh one on the same tuple) reads the attached results and issues the **final** verdict. Only the final verdict counts for handoff, and the snapshot is removed after it. A probe that cannot run stays `unmeasured` with a one-line reason, and the final verdict says so.
+
 ## 5. Output Format
 - **Reviewed Tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
 - **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief (section 1).
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the probes from section 4a that ran or were requested (`unmeasured`).
-- **Evidence labels:** each evidence claim is `observed` (a command you ran, with its exit code and a freshness check), `inferred` (reasoned from code you read, with the reasoning named), or `unmeasured` (not checked). A freshness check means the command ran in this review, against this snapshot, at the named head. `observed` without a freshness check is a finding.
+- **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree hash equals the snapshot's pre-review tree hash. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Findings (defects only, numbered):** `[SEVERITY] file:line: defect, impact, minimal fix`.
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
 

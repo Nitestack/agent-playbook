@@ -23,12 +23,13 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 
 ## Output
 
-- **Reviewed tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
-- **Reviewer:** `<provider> / <model> / <effort>`
-- **Read scope:** `snapshot <root>; .git reads: none`
+- **Reviewed Tuple:** `PR #<n> | base <base_oid> | head <head_oid>`
+- **Reviewer:** `<provider> / <model> / <effort>`, copied from the `Reviewer:` line in the brief.
+- **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **VERDICT:** `APPROVE` or `REQUEST_CHANGES`
-- **Verified scope:** the files read and the commands run, with exit codes, and the adversarial probes requested for the touched areas, with the results of those the coordinator ran.
-- **Evidence labels:** `observed` (command, exit code, freshness checked), `inferred`, or `unmeasured`. `observed` without a freshness check is a finding.
+- **Verified Scope:** the files read and the commands run, each with its exit code, and the adversarial probes requested for the touched areas (`unmeasured`) or run.
+- **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree hash equals the snapshot's pre-review tree hash. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Findings (defects only, numbered):** `[SEVERITY] file:line: defect, impact, minimal fix`.
+- **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
 
-A verdict without both the `Reviewer:` and `Read scope:` lines is invalid.
+A verdict without both the `Reviewer:` and the `Read scope:` line is invalid. A verdict counts only for the tuple it names.
