@@ -2405,6 +2405,29 @@ for c in "uniq '*.txt'" 'uniq "*.txt"' 'uniq \*.txt' "sort 'a{b,c}'" "date -d '~
   GUARD_DIR=$glob expect_allow "coord: quoted or escaped literal is allowed: $c" "$COORD" \
     "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
+# A $ that starts no expansion is literal, and so is an ANSI-C $'…' string: the shell passes its
+# decoded text as one quoted word, so the decoded argument is what the option checks see.
+for c in "sort \$'literal*'" "grep \$'it\\'s' file" "grep \$\"a*\" f" 'grep "$" input.txt' \
+  "grep 'a\$' f" 'grep "a$" f' 'grep a\$ f' "grep \$'\\x41' f" 'grep "$" -' 'grep "$ " f'; do
+  GUARD_DIR=$glob expect_allow "coord: a literal \$ or ANSI-C string is allowed: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+# A decoded argument is screened as the words the shell passes, not as the source spelling.
+for c in "sort \$'-o' x" "sort \$'\\x2do' x" "sort \$'\\055o' x"; do
+  GUARD_DIR=$glob expect_deny_with "coord: an ANSI-C string that decodes to a refused option is denied by the option rule: $c" \
+    "is not on the read-only allowlist" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+for c in 'grep "$1" f' 'grep $1 f' 'grep "${X}" f' 'grep "$X" f' 'grep "a$X" f' 'grep "$@" f' \
+  'grep "$(id)" f' 'grep $"$X" f'; do
+  GUARD_DIR=$glob expect_deny "coord: a \$ that starts an expansion is refused: $c" "$COORD" \
+    "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+expect_deny_with "coord: an ANSI-C \\u escape is not modelled and is refused with a reason" \
+  "unsupported ANSI-C escape" "$COORD" "$(bash_call "grep \$'\\u0041' f")" "${COORD_ENV[@]}"
+expect_deny_with "coord: an ANSI-C escape that decodes to NUL is refused with a reason" \
+  "NUL" "$COORD" "$(bash_call "grep \$'a\\x00b' f")" "${COORD_ENV[@]}"
+expect_deny_with "coord: an ANSI-C escape that decodes to a US or RS byte is refused" \
+  "control byte" "$COORD" "$(bash_call "grep \$'a\\x1fb' f")" "${COORD_ENV[@]}"
 expect_deny "coord: a backtick in a screened tool is refused by the parser" "$COORD" \
   "$(bash_call 'sort `echo a`')" "${COORD_ENV[@]}"
 expect_deny "coord: process substitution in a screened tool is refused by the parser" "$COORD" \

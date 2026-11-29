@@ -465,11 +465,14 @@ protected_branch() {
 # Neither US nor RS may appear in the command text (refused), so the separators are exact.
 #
 # WX matters for the screened text tools. A word is flagged when a character the shell would
-# expand is unquoted: glob characters * ? [, brace {, tilde ~, and $ (parameter, command or
-# arithmetic expansion; the double-quoted $ too). Backslash-escaped and quoted characters are
+# expand is unquoted: glob characters * ? [, brace {, tilde ~, and a $ that starts an expansion
+# (see _dollar_expands; the double-quoted $ too). Backslash-escaped and quoted characters are
 # literal and not flagged. The shell passes such a word to the program as the words it expands
 # to, so the argv can differ from W: `uniq *.txt` can become two operands, `sort $X` can become
 # an option. Backticks and process substitution are refused by the parser itself.
+#
+# ANSI-C $'…' is decoded by the parser (see _ansi_escape), so its text is literal and the option
+# checks see the decoded argument. $"…" is read as a double-quoted string.
 
 US=$'\x1f'
 RS=$'\x1e'
@@ -477,6 +480,78 @@ CMDS=()
 W=()
 WX=()
 PARSE_ERR=""
+
+# _dollar_expands <next>: true when a $ followed by <next> starts an expansion: a parameter name,
+# a digit, {, [ (arithmetic) or a special parameter. Any other next character (a quote, a space,
+# the end of the word) leaves the $ literal. The caller refuses $( before asking.
+_dollar_expands() {
+  case $1 in
+    [A-Za-z_0-9] | '{' | '[' | '@' | '*' | '#' | '?' | '-' | '$' | '!') return 0 ;;
+  esac
+  return 1
+}
+
+# _ansi_escape <s> <i>: decode the ANSI-C escape whose backslash is s[i], inside $'...'. Sets
+# ESC_CHAR to the decoded text and ESC_NEXT to the index just after the escape. Supported:
+# \\ \' \" \? \a \b \e \E \f \n \r \t \v, \NNN (1 to 3 octal digits) and \xHH (1 or 2 hex digits).
+# Any other escape is refused with a reason rather than guessed. A NUL (bash would truncate the
+# word) and a US or RS byte (the separators of parse_command) are refused too.
+ESC_CHAR=""
+ESC_NEXT=0
+_ansi_escape() {
+  local s=$1 i=$2 n=${#1} c j v=0 k=0 base=0 maxd=0 digit
+  c=${s:i+1:1}
+  case $c in
+    '\' | "'" | '"' | '?') ESC_CHAR=$c ;;
+    a) ESC_CHAR=$'\a' ;;
+    b) ESC_CHAR=$'\b' ;;
+    e | E) ESC_CHAR=$'\e' ;;
+    f) ESC_CHAR=$'\f' ;;
+    n) ESC_CHAR=$'\n' ;;
+    r) ESC_CHAR=$'\r' ;;
+    t) ESC_CHAR=$'\t' ;;
+    v) ESC_CHAR=$'\v' ;;
+    [0-7]) base=8 maxd=3 ;;
+    x) base=16 maxd=2 ;;
+    *)
+      PARSE_ERR="unsupported ANSI-C escape \\$c in \$'...'; quote the argument without \$'...'"
+      return 1
+      ;;
+  esac
+  if ((base)); then
+    j=$((i + 1))
+    if ((base == 16)); then j=$((i + 2)); fi
+    while ((k < maxd && j < n)); do
+      digit=${s:j:1}
+      if ((base == 8)); then
+        [[ $digit == [0-7] ]] || break
+      else
+        [[ $digit == [0-9a-fA-F] ]] || break
+      fi
+      v=$((v * base + ${base}#${digit}))
+      k=$((k + 1))
+      j=$((j + 1))
+    done
+    if ((k == 0)); then
+      PARSE_ERR="ANSI-C \\x needs one or two hex digits; quote the argument without \$'...'"
+      return 1
+    fi
+    v=$((v & 255))
+    if ((v == 0)); then
+      PARSE_ERR="a NUL byte in an ANSI-C string is not supported; quote the argument without \$'...'"
+      return 1
+    fi
+    printf -v ESC_CHAR "\\$((v / 64))$((v / 8 % 8))$((v % 8))"
+    ESC_NEXT=$j
+  else
+    ESC_NEXT=$((i + 2))
+  fi
+  if [ "$ESC_CHAR" = "$US" ] || [ "$ESC_CHAR" = "$RS" ]; then
+    PARSE_ERR="an ANSI-C escape decodes to control byte 0x1e or 0x1f, which is not allowed"
+    return 1
+  fi
+  return 0
+}
 
 # The helpers below read and write the locals of parse_command (dynamic scoping).
 _flush_word() {
@@ -522,6 +597,17 @@ parse_command() {
     c=${s:i:1}
     if [ "$q" = "'" ]; then
       if [ "$c" = "'" ]; then q=""; else cur+=$c; fi
+    elif [ "$q" = ansi ]; then
+      # $'...': the escapes are decoded, and the decoded text is literal.
+      case $c in
+        "'") q="" ;;
+        '\')
+          _ansi_escape "$s" "$i" || return 1
+          cur+=$ESC_CHAR
+          i=$((ESC_NEXT - 1))
+          ;;
+        *) cur+=$c ;;
+      esac
     elif [ "$q" = '"' ]; then
       case $c in
         '"') q="" ;;
@@ -546,7 +632,7 @@ parse_command() {
             return 1
           fi
           cur+=$c
-          curx=1
+          if _dollar_expands "${s:i+1:1}"; then curx=1; fi
           ;;
         *) cur+=$c ;;
       esac
@@ -573,13 +659,30 @@ parse_command() {
           return 1
           ;;
         '$')
-          if [ "${s:i+1:1}" = "(" ]; then
-            PARSE_ERR="command substitution is not allowed here"
-            return 1
-          fi
-          cur+=$c
-          inword=1
-          curx=1
+          nxt=${s:i+1:1}
+          case $nxt in
+            '(')
+              PARSE_ERR="command substitution is not allowed here"
+              return 1
+              ;;
+            "'")
+              # $'...' (ANSI-C): the quote is consumed here and the next state decodes it.
+              q=ansi
+              inword=1
+              i=$((i + 1))
+              ;;
+            '"')
+              # $"..." (locale string) reads as a double-quoted string.
+              q='"'
+              inword=1
+              i=$((i + 1))
+              ;;
+            *)
+              cur+=$c
+              inword=1
+              if _dollar_expands "$nxt"; then curx=1; fi
+              ;;
+          esac
           ;;
         '*' | '?' | '[' | '{' | '~')
           # Glob, brace and tilde characters: the shell may expand them (see the header note).
