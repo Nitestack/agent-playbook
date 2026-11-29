@@ -21,9 +21,10 @@
 #   playbook-registry.sh review snapshot --worktree-dir <dir> [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot --path [--with-base] [--fetch <remote> <ref>] <repo> <base-oid> <head-oid>
 #   playbook-registry.sh review snapshot [--with-base] [--fetch <remote> <ref>] <thread-id> <repo> <base-oid> <head-oid>
-#     Every review snapshot form takes --pr <owner>/<repo>#<n>. The entry then authorizes this
-#     coordinator's verdicts on that PR (see "Records"); the review registry has no other PR link.
-#   playbook-registry.sh review add <thread-id> <snapshot-root> [--pr <owner>/<repo>#<n>]
+#     Every review snapshot form takes --pr <host>/<owner>/<repo>#<n> --for <coordinator-thread-id>. The
+#     entry then authorizes that coordinator's verdicts on that PR and tuple (see "Records"). Only a
+#     thread that is not a registered coordinator may register it, so no coordinator authorizes itself.
+#   playbook-registry.sh review add <thread-id> <snapshot-root> [--pr <host>/<owner>/<repo>#<n> --for <coordinator-thread-id>]
 #   playbook-registry.sh review remove --branch <branch> [--keep-branch] | --path <snapshot-root> [--no-force] | <thread-id>
 #   playbook-registry.sh record shift-comment|verdict-comment [<host>/]<owner>/<repo>#<number>   (body on stdin)
 #   playbook-registry.sh show coordinator|review|worker
@@ -38,8 +39,9 @@
 # so no gh default host is ever used. A pin written before hosts were recorded has a repo and an issue
 # but no host: it refuses every record until the operator confirms the host once, with the same command
 # (see "Records" below). A coordinator never pins, and an unpinned entry refuses every record. A
-# verdict goes only to a PR that this coordinator registered with `review snapshot` or `review add`
-# and `--pr`: the registration authorizes it, and no PR label is read. The body is validated before
+# verdict goes only to a PR that a non-coordinator thread registered for this coordinator with
+# `review snapshot` or `review add`, `--pr` and `--for`, for the verdict's exact base and head: the
+# registration authorizes it, and no PR label is read. The body is validated before
 # the post, and the post runs under the coordinators lock. A verdict's post also runs under the
 # reviews lock, taken second, so `review remove` cannot drop its entry first. `takeover` copies the
 # pins to the successor. See "Records" below.
@@ -836,27 +838,43 @@ build_snapshot() {
 # sets it before a registration, and every registration merges it into the entry.
 REVIEW_PR_JSON='{}'
 
-# review_pr_bind [<host>/]<owner>/<repo>#<number>: the PR the review is for, and the thread that
-# registers it. The entry carries pr and coordinator, and record_write authorizes a verdict only for an
-# entry whose pr names the PR and whose coordinator is the verdict's author. A github.com PR keeps the
-# hostless key that entries have always had; any other host is written with its host prefix. A caller
-# is required. A caller whose shift is pinned to a host registers only PRs on that host: a verdict
-# posts only there, so a review of another host could never authorize one. The check runs before any
-# snapshot is built, so a refused registration leaves nothing behind.
+# review_pr_bind [<host>/]<owner>/<repo>#<number> <coordinator-thread-id>: the PR the review is for, and
+# the coordinator whose verdicts it authorizes. The entry carries pr, coordinator, and (set by the
+# caller of this function) base and head, and record_write authorizes a verdict only for an entry whose
+# pr names the PR, whose coordinator is the verdict's author and whose base and head are the verdict's
+# Tuple. A github.com PR keeps the hostless key that entries have always had; any other host is written
+# with its host prefix.
+# No self-registered review: the caller must be a thread (require_caller) that is not a registered
+# coordinator in any state. A coordinator that registered a review for its own verdict would authorize
+# that verdict by itself, so a coordinator's `review snapshot --pr` or `review add --pr` is refused here
+# and by the coordinator guard. The operator (or any other non-coordinator thread) registers the review
+# and names the coordinator with --for, which must be a registered coordinator.
+# A coordinator pinned to a host authorizes only PRs on that host: a verdict posts only there, so a
+# review of another host could never authorize one. The check runs before any snapshot is built, so a
+# refused registration leaves nothing behind.
 review_pr_bind() {
-  local tid pr entry pin_host=""
+  local caller pr entry pin_host="" for_tid=$2
   record_parse "$1"
-  tid=$(require_caller)
-  entry=$(registry_entry "$coordinators" "$tid" 2>/dev/null) || entry=""
-  if [ -n "$entry" ]; then
-    pin_host=$(printf '%s' "$entry" | jq -r '.record_host // ""')
+  caller=$(require_caller)
+  if registry_entry "$coordinators" "$caller" >/dev/null 2>&1; then
+    die "a registered coordinator never registers a review for a PR: it would authorize its own verdict. The operator registers it, from a thread that is not a coordinator, with --for <coordinator-thread-id>"
   fi
+  [ -n "$for_tid" ] || die "--pr needs --for <coordinator-thread-id>: the coordinator whose verdicts this review authorizes"
+  entry=$(registry_entry "$coordinators" "$for_tid" 2>/dev/null) || die "$for_tid is not a registered coordinator, so no verdict of it can be authorized"
+  pin_host=$(printf '%s' "$entry" | jq -r '.record_host // ""')
   if [ -n "$pin_host" ] && [ "$pin_host" != "$REC_HOST" ]; then
     die "this shift is pinned to $pin_host; the review of $REC_HOST/$REC_REPO#$REC_NUM cannot be registered for it, so name the PR on $pin_host"
   fi
   pr="$REC_REPO#$REC_NUM"
   [ "$REC_HOST" = github.com ] || pr="$REC_HOST/$pr"
-  REVIEW_PR_JSON=$(jq -nc --arg p "$pr" --arg c "$tid" '{pr: $p, coordinator: $c}')
+  REVIEW_PR_JSON=$(jq -nc --arg p "$pr" --arg c "$for_tid" '{pr: $p, coordinator: $c}')
+}
+
+# review_pr_tuple <base> <head>: a PR review entry also records the exact tuple it was registered
+# for, so a verdict on another head or base is refused (record_write, review_registered).
+review_pr_tuple() {
+  [ "$REVIEW_PR_JSON" = '{}' ] && return 0
+  REVIEW_PR_JSON=$(jq -c --arg b "$1" --arg h "$2" '. + {base: $b, head: $h}' <<<"$REVIEW_PR_JSON") || return 1
 }
 
 # register_review <thread-id> <root> <package-id>: point the reviewer at its snapshot.
@@ -994,13 +1012,18 @@ review_worktree() {
 # --worktree or --worktree-dir the snapshot lives in a review worktree (review_worktree).
 review_snapshot() {
   local with_base=0 fetch=0 by_path=0 by_wt=0 wt_given=0 wt_dir="" fetch_remote="" fetch_ref=""
-  local by_branch=0 branch="" common="" pr_arg=""
+  local by_branch=0 branch="" common="" pr_arg="" for_arg=""
   local tid="" repo base head root pid oid
   while [ $# -gt 0 ]; do
     case $1 in
       --pr)
         [ $# -ge 2 ] || usage
         pr_arg=$2
+        shift 2
+        ;;
+      --for)
+        [ $# -ge 2 ] || usage
+        for_arg=$2
         shift 2
         ;;
       --path)
@@ -1041,7 +1064,8 @@ review_snapshot() {
       *) break ;;
     esac
   done
-  if [ -n "$pr_arg" ]; then review_pr_bind "$pr_arg"; fi
+  if [ -n "$pr_arg" ]; then review_pr_bind "$pr_arg" "$for_arg"; fi
+  if [ -z "$pr_arg" ] && [ -n "$for_arg" ]; then die "--for names the coordinator of a --pr review; it needs --pr"; fi
   if [ "$by_branch" = 1 ]; then
     [ $# -eq 3 ] || usage
     [ "$by_wt" = 0 ] || die "--branch cannot be combined with --worktree or --worktree-dir"
@@ -1065,6 +1089,7 @@ review_snapshot() {
     [[ $oid =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || die "$oid is not a full commit id"
     git -C "$repo" cat-file -e "$oid^{commit}" 2>/dev/null || die "$oid is not a commit in $repo"
   done
+  if [ -n "$pr_arg" ]; then review_pr_tuple "$base" "$head" || die "cannot record the tuple of the review"; fi
   if [ "$by_branch" = 1 ]; then
     common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) \
       || die "$repo is not a git repository"
@@ -1301,16 +1326,26 @@ review_remove() {
   review_remove_key "$1"
 }
 
-# review add <thread-id> <snapshot-root> [--pr <owner>/<repo>#<n>]: register a reviewer for a
-# snapshot root that the caller prepared. --pr binds the entry to a PR, as review snapshot does.
+# review add <thread-id> <snapshot-root> [--pr <owner>/<repo>#<n> --for <coordinator-thread-id>]: register a
+# reviewer for a snapshot root that the caller prepared. --pr binds the entry to a PR, as review snapshot
+# does, and its tuple is the snapshot's own (.playbook-snapshot, written when the root was built).
 review_add() {
-  local tid=$1 root
+  local tid=$1 root snap_base snap_head
   [ -n "$tid" ] || die "the thread id must not be empty"
   root=$(realpath -e -- "$2" 2>/dev/null) || root=""
   [ -n "$root" ] && [ -d "$root" ] || die "snapshot root $2 is not a directory"
   case $# in
     2) REVIEW_PR_JSON='{}' ;;
-    4) [ "$3" = --pr ] || usage; review_pr_bind "$4" ;;
+    4 | 6)
+      [ "$3" = --pr ] || usage
+      if [ "$#" = 6 ]; then [ "$5" = --for ] || usage; fi
+      review_pr_bind "$4" "${6:-}"
+      snap_base=$(sed -n 's/^base=//p' "$root/.playbook-snapshot" 2>/dev/null | head -n 1)
+      snap_head=$(sed -n 's/^head=//p' "$root/.playbook-snapshot" 2>/dev/null | head -n 1)
+      [[ $snap_base =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && $snap_head =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] \
+        || die "snapshot root $2 has no tuple (.playbook-snapshot); --pr needs a snapshot that review snapshot built"
+      review_pr_tuple "$snap_base" "$snap_head" || die "cannot record the tuple of the review"
+      ;;
     *) usage ;;
   esac
   update "$reviews" '.[$t] = {snapshot_root: $r} + $x' --arg t "$tid" --arg r "$root" --argjson x "$REVIEW_PR_JSON"
@@ -1421,7 +1456,8 @@ refuse_if_bound() {
 # operator confirms its host once, with the same command. No coordinator can pin (the guard refuses
 # `pin`, and so does this command for any caller that has a thread id), and a record never writes the
 # registry. A verdict also
-# needs a review entry that this coordinator registered for the PR (review_registered). Every check
+# needs a review entry for the PR, for this coordinator, with the verdict's exact base and head, that a
+# non-coordinator registered (review_registered, review_pr_bind). Every check
 # and the post run under the coordinators lock, the lock that takeover, drain, retire and pin also
 # take, so a state change cannot land between the check and the post. The body is read before the
 # lock is taken. The lock is never broken from a live owner (guard-lib.sh), so a record that waits
@@ -1610,19 +1646,22 @@ record_public_verdict() {
   printf '%s\n' "${L[@]}"
 }
 
-# review_registered [<host>/]<owner>/<repo>#<number> <thread-id>: 0 when the review registry holds an
-# entry whose pr names that PR and whose coordinator is the thread. Both keys carry their host, and an
-# entry whose pr has no host (written before hosts were recorded) is on github.com. That entry is the
+# review_registered [<host>/]<owner>/<repo>#<number> <thread-id> <base-oid> <head-oid>: 0 when the review
+# registry holds an entry whose pr names that PR, whose coordinator is the thread and whose recorded tuple
+# (base and head) is exactly the verdict's. Both keys carry their host, and an entry whose pr has no host
+# (written before hosts were recorded) is on github.com. An entry on another head or base authorizes
+# nothing, and so does an entry with no tuple (registered before tuples were recorded). The entry is the
 # authorization: it exists while the review is registered (`review remove` deletes it), and no PR label
 # is read. A review registry that cannot be read refuses.
 review_registered() {
   local doc
   [ -e "$reviews" ] || return 1
   doc=$(cat -- "$reviews" 2>/dev/null) || return 1
-  printf '%s' "$doc" | jq -e -s --arg p "$1" --arg c "$2" \
+  printf '%s' "$doc" | jq -e -s --arg p "$1" --arg c "$2" --arg b "$3" --arg h "$4" \
     'def canon: if test("^[^/]+/[^/]+/[^/]+#") then . else "github.com/" + . end;
      length == 1 and (.[0] | type) == "object"
-     and ([.[0][] | objects | select((((.pr // "") | canon) == ($p | canon)) and .coordinator == $c)] | length > 0)' >/dev/null 2>&1
+     and ([.[0][] | objects | select((((.pr // "") | canon) == ($p | canon)) and .coordinator == $c
+       and (.base // "") == $b and (.head // "") == $h)] | length > 0)' >/dev/null 2>&1
 }
 
 # record_state_recheck <thread-id> <state>: run under the lock, just before the post. It reads the
@@ -1637,9 +1676,10 @@ record_state_recheck() {
 # record_write <kind> [<host>/]<owner>/<repo>#<number>: posts the caller's record.
 #   shift-comment    a `Shift record |` comment on the shift issue. Allowed while the coordinator is
 #                    active or draining, because a handoff posts its lines while it drains.
-#   verdict-comment  a `Verdict:` comment on a PR that this coordinator registered (review_registered).
-#                    Active only. The Reviewer line is posted as its public label; the launch route
-#                    that the body carries is validated and then removed (record_public_verdict).
+#   verdict-comment  a `Verdict:` comment on a PR, for its exact Tuple, that a non-coordinator registered for
+#                    this coordinator (review_registered). Active only. The Reviewer line is posted as its
+#                    public label; the launch route that the body carries is validated and then removed
+#                    (record_public_verdict).
 # The coordinator must be pinned (`coordinator pin`), the target must match the pins, the body must
 # be a valid record for this caller and slice, and for a verdict the PR must have a review entry
 # that this coordinator registered. All of it runs under the coordinators lock, with the post. A verdict
@@ -1693,8 +1733,11 @@ record_write() {
     # `review remove` (which takes only the reviews lock) waits for the post or is refused. It cannot
     # delete the entry that authorizes the verdict between the check and the post.
     lock_take_second "$reviews" || record_die "cannot take the lock $reviews.lock: it is held, or its stale lock could not be broken; nothing is posted"
-    review_registered "$REC_HOST/$REC_REPO#$REC_NUM" "$tid" \
-      || record_die "PR #$REC_NUM in $REC_HOST/$REC_REPO has no review entry that this coordinator registered (review snapshot or review add with --pr); nothing is posted"
+    # record_verdict_check accepted the Tuple line at index 1, so its base and head are read from there.
+    tuple_re='^Tuple: #?[1-9][0-9]*[[:space:]]([0-9a-f]{40})[.][.]([0-9a-f]{40})$'
+    [[ $(sed -n 2p <<<"$BODY") =~ $tuple_re ]] || record_die "the Tuple line must carry base and head oids; nothing is posted"
+    review_registered "$REC_HOST/$REC_REPO#$REC_NUM" "$tid" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" \
+      || record_die "PR #$REC_NUM in $REC_HOST/$REC_REPO has no review entry that this coordinator registered for this exact base and head (review snapshot or review add with --pr --for); nothing is posted"
     record_state_recheck "$tid" "$st"
     printf '%s\n' "$(record_public_verdict "$BODY")" | timeout "$REC_POST_TIMEOUT" gh pr comment "$REC_NUM" --repo "$REC_HOST/$REC_REPO" --body-file - \
       || record_die "gh could not post the verdict to #$REC_NUM, or it timed out; it may have posted, so read the PR before you retry"
@@ -1842,7 +1885,7 @@ case $1 in
     need $# 2 999
     case $2 in
       add)
-        need $# 4 6
+        need $# 4 8
         review_add "${@:3}"
         ;;
       snapshot)

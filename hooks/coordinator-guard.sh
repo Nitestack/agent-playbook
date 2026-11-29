@@ -29,14 +29,17 @@
 #     $PLAYBOOK_WORKTREES_ROOT, <branch> must not be protected, and nothing else is
 #     allowed to change the repository (see worktree_add_allowed),
 #   - run read-only gh (pr view/list/diff/checks/status, issue view/list/status,
-#     run list/view, repo view), `gh issue create` and GET-only `gh api`,
+#     run list/view, repo view) and GET-only `gh api`,
+#     `gh issue create` only on the pinned host and repo, named as -R <host>/<owner>/<repo>, with
+#     --title and --body (see issue_create_allowed),
 #     `gh issue comment` only on the shift issue of its pins, on the pinned host and repo named
 #     as -R <host>/<owner>/<repo>, with --body (see issue_comment_allowed; a Notice or Decision
 #     line goes there, a record goes through `record`),
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
 #     `sudo [-n] -u publisher <broker>`),
-#   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
-#     remove (thread, --path or --branch form), worker add|remove (thread, --path or
+#   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot
+#     (without --pr: a PR review is the operator's, see registry_allowed), review remove
+#     (thread, --path or --branch form), worker add|remove (thread, --path or
 #     --branch form),
 #     coordinator add, coordinator retire of its own thread, and coordinator remove of any
 #     other entry that is not retired,
@@ -46,7 +49,8 @@
 #   - send a child a message with `t3_thread_send` in mode queue or auto; mode steer or
 #     restart is refused (a child's task changes by cancel and a new launch).
 #   - MCP tools, each on the active list in mcp_listed: reads, dispatch, child cancel and
-#     settle, scheduling, PR watch and link, create_issue, request_model_lane.
+#     settle, scheduling, PR watch and link, request_model_lane. create_issue is closed:
+#     it takes no host or repo, so it cannot be bound to the pin (gh issue create is).
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
 #   Agent/Task, run_scheduled_task_now, t3_queue) are denied. The handoff successor
 #   may be launched only with the entry's "handoff_marker" in the call input, the
@@ -182,7 +186,19 @@ registry_allowed() {
       return
       ;;
     active:renew:* | active:drain:* | active:status:* | active:show:*) return 0 ;;
-    active:review:add | active:review:snapshot | active:review:remove) return 0 ;;
+    active:review:add | active:review:snapshot)
+      # A review registered with --pr authorizes its coordinator's verdict, so a coordinator never
+      # registers one (the registry refuses it too). Other reviews are the coordinator's to guard.
+      local w
+      for w in "${W[@]:2}"; do
+        if [ "$w" = --pr ] || [[ $w == --pr=* ]]; then
+          REASON="a coordinator never registers a review for a PR: it would authorize its own verdict. The operator registers it from a thread that is not a coordinator, with review snapshot --pr <host>/<owner>/<repo>#<pr> --for <coordinator-thread-id> (orchestrate section 4)."
+          return 1
+        fi
+      done
+      return 0
+      ;;
+    active:review:remove) return 0 ;;
     active:worker:add | active:worker:remove | active:coordinator:add) return 0 ;;
     active:coordinator:remove)
       expansion_free || return 1
@@ -439,6 +455,71 @@ issue_comment_allowed() {
   return 0
 }
 
+# issue_create_allowed: W is `gh issue create`. A coordinator creates an issue in one place only: the
+# pinned host and repo, named with exactly one -R (or --repo) as <host>/<owner>/<repo>. Without -R, gh
+# uses the shell's default repository and host, so a hostless or mismatched -R is refused, as is an
+# unpinned shift. Only the options that carry the issue's own text or placement are allowed (title,
+# body, label, assignee, milestone, project, each as a separate word or with =), so no body file, editor
+# or web form is read; a positional argument is refused too, since gh takes none. Sets REASON and returns
+# 1 when refused.
+issue_create_allowed() {
+  local i w n=${#W[@]} pin_host pin_repo repo="" repos=0
+  pin_host=$(jq -r '.record_host // ""' <<<"$entry")
+  pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
+  if [ -z "$pin_repo" ]; then
+    REASON="this shift has no pinned repo, so gh issue create posts nothing; the operator pins it with playbook-registry.sh coordinator pin"
+    return 1
+  fi
+  if [ -z "$pin_host" ]; then
+    REASON="this shift's pin has no recorded host (it was pinned before hosts were recorded), so gh issue create posts nothing; the operator confirms the host once with playbook-registry.sh coordinator pin"
+    return 1
+  fi
+  if [ "${W[1]:-} ${W[2]:-}" != "issue create" ]; then
+    REASON="gh issue create must be written as: issue create -R <host>/<owner>/<repo> --title <t> --body <b>"
+    return 1
+  fi
+  for ((i = 3; i < n; i++)); do
+    w=${W[i]}
+    case $w in
+      -R | --repo)
+        if ((i + 1 >= n)); then REASON="gh issue create $w needs a value"; return 1; fi
+        repos=$((repos + 1))
+        repo=${W[i + 1]}
+        i=$((i + 1))
+        ;;
+      --repo=*)
+        repos=$((repos + 1))
+        repo=${w#--repo=}
+        ;;
+      -R?*)
+        repos=$((repos + 1))
+        repo=${w#-R}
+        ;;
+      -t | --title | -b | --body | -l | --label | -a | --assignee | -m | --milestone | -p | --project)
+        if ((i + 1 >= n)); then REASON="gh issue create $w needs a value"; return 1; fi
+        i=$((i + 1))
+        ;;
+      --title=* | --body=* | --label=* | --assignee=* | --milestone=* | --project=*) ;;
+      *)
+        REASON="gh issue create option or argument $w is not allowed; a coordinator passes -R <pinned host>/<owner>/<repo>, --title and --body"
+        return 1
+        ;;
+    esac
+  done
+  if [ "$repos" -ne 1 ]; then
+    REASON="a coordinator names exactly one -R $pin_host/$pin_repo, with the host"
+    return 1
+  fi
+  if [ "$repo" != "$pin_host/$pin_repo" ]; then
+    case $repo in
+      */*/*) REASON="a coordinator creates issues only on $pin_host/$pin_repo; name it with -R $pin_host/$pin_repo" ;;
+      *) REASON="a coordinator names the host in -R: -R $pin_host/$pin_repo, not the hostless -R $repo" ;;
+    esac
+    return 1
+  fi
+  return 0
+}
+
 # gh_allowed: W is a gh command. Sets REASON and returns 1 when it is not allowed.
 gh_allowed() {
   local i=1 n=${#W[@]} w group="" verb="" method=""
@@ -493,7 +574,8 @@ gh_allowed() {
         REASON="gh issue create needs an active coordinator; this one is $STATE"
         return 1
       fi
-      return 0
+      issue_create_allowed
+      return
       ;;
     "pr view" | "pr list" | "pr diff" | "pr checks" | "pr status" | \
       "issue view" | "issue list" | "issue status" | \
@@ -917,7 +999,7 @@ mcp_listed() {
       return 0
       ;;
     *)
-      list_has "$name" "$MCP_READ $MCP_SCHEDULE $MCP_PR $MCP_CHILD delegate_task invoke_subagent create_threads t3_thread_launch run_scheduled_task_now t3_queue t3_thread_send create_issue request_model_lane" \
+      list_has "$name" "$MCP_READ $MCP_SCHEDULE $MCP_PR $MCP_CHILD delegate_task invoke_subagent create_threads t3_thread_launch run_scheduled_task_now t3_queue t3_thread_send request_model_lane" \
         || return 1
       case $name in
         t3_thread_send)
@@ -956,6 +1038,9 @@ mcp_gate() {
       ;;
     set_issue_state)
       deny "coordinator-guard: $tool would close or reopen an issue; that is the owner's call."
+      ;;
+    create_issue)
+      deny "coordinator-guard: $tool takes a project and no host or repo, so it cannot be bound to the pinned target. Create the issue with gh issue create -R <host>/<owner>/<repo> --title <t> --body <b>, naming the pinned host and repo."
       ;;
     pull_request_create | pull_request_update)
       deny "coordinator-guard: $tool would create or change a PR; coordinators do not write PRs (workers open them, publish-pr lands them)."

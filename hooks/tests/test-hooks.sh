@@ -188,7 +188,7 @@ expect_allow "coord: Read is allowed" "$COORD" "$(tool_call Read '{"file_path":"
 # Read-only shell and gh are allowed.
 for c in 'ls -la' 'git status --short' 'git log --oneline -n 3' 'git diff HEAD~1' 'git worktree list' \
   'git branch --list' 'rg TODO' 'gh pr view 12' 'gh pr list --state open' \
-  'gh issue create --title t --body b' 'gh issue comment 3 -R github.com/o/r --body x' 'gh api repos/o/r/pulls' \
+  'gh issue create -R github.com/o/r --title t --body b' 'gh issue comment 3 -R github.com/o/r --body x' 'gh api repos/o/r/pulls' \
   'gh api -X GET repos/o/r' 'echo "cargo test"' 'publish-broker status' \
   'sudo -n -u publisher publish-broker --dry-run' 'cd /tmp && ls'; do
   expect_allow "coord: read-only allowed: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
@@ -3124,15 +3124,20 @@ mcp_drn=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-drain)
 mcp_cand=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-cand)
 mcp_ret=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-ret)
 
-# Active: reads, dispatch, scheduling, PR watch and link, cancel and settle, and create_issue.
+# Active: reads, dispatch, scheduling, PR watch and link, cancel and settle. create_issue is not among them:
+# it takes a project and no host or repo, so no coordinator issue can be bound to the pin (see below).
 for t in t3_thread_read t3_thread_list list_thread_issues list_thread_pull_requests list_issues read_issue \
   pull_request_read pull_request_list ci_logs task_status list_scheduled_tasks t3_environment_links \
   orchestrator_capabilities read_pull_request_guide delegate_task invoke_subagent create_threads \
   t3_thread_launch run_scheduled_task_now t3_queue schedule_task delete_scheduled_task \
   watch_pull_request unwatch_pull_request link_pull_request link_pull_requests link_issue task_cancel \
-  create_issue request_model_lane; do
+  request_model_lane; do
   expect_allow "mcp active: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_act[@]}"
 done
+expect_deny_with "mcp active: create_issue is closed, and the reason names gh issue create -R with the pinned host" \
+  "gh issue create -R" "$COORD" "$(tool_call mcp__t3-code__create_issue '{"title":"t"}')" "${mcp_act[@]}"
+expect_deny "mcp active: create_issue with a project id is closed too" "$COORD" \
+  "$(tool_call mcp__t3-code__create_issue '{"title":"t","projectId":"github.com/o/r"}')" "${mcp_act[@]}"
 expect_allow "mcp active: a queued message to a child is allowed" "$COORD" \
   "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"child-1","mode":"queue","message":"x"}')" "${mcp_act[@]}"
 expect_allow "mcp active: an interrupt with stop cancels a child" "$COORD" \
@@ -3296,6 +3301,62 @@ legacy_reg=$tmp/coordinators-legacy.json
 cat >"$legacy_reg" <<'JSON'
 { "coord-legacy": { "draining": false, "record_repo": "o/r", "shift_issue": 3, "slice": "M1" } }
 JSON
+# Two hosts share o/r and the number 3: coord-1 is pinned to github.com/o/r, coord-ghe to ghe.example.com/o/r.
+# Each shell write a coordinator may make names its pinned host and repo: the wrong host is refused, the
+# pinned host is allowed, and the hostless form is refused, whatever the shell's default host is.
+expect_allow "issue create: the pinned Enterprise host is allowed" "$COORD" \
+  "$(bash_call 'gh issue create -R ghe.example.com/o/r --title t --body b')" "${ghe_env[@]}"
+expect_allow "issue create: the --repo form with the pinned Enterprise host is allowed" "$COORD" \
+  "$(bash_call 'gh issue create --repo=ghe.example.com/o/r --title t --body b')" "${ghe_env[@]}"
+expect_deny "issue create: github.com is refused for an Enterprise-pinned shift" "$COORD" \
+  "$(bash_call 'gh issue create -R github.com/o/r --title t --body b')" "${ghe_env[@]}"
+expect_deny "issue create: a hostless -R is refused for an Enterprise-pinned shift" "$COORD" \
+  "$(bash_call 'gh issue create -R o/r --title t --body b')" "${ghe_env[@]}"
+expect_allow "issue create: the pinned github.com host is allowed" "$COORD" \
+  "$(bash_call 'gh issue create -R github.com/o/r --title t --body b')" "${COORD_ENV[@]}"
+expect_deny "issue create: the Enterprise host is refused for a github.com-pinned shift" "$COORD" \
+  "$(bash_call 'gh issue create -R ghe.example.com/o/r --title t --body b')" "${COORD_ENV[@]}"
+expect_deny "issue create: a hostless -R is refused for a github.com-pinned shift" "$COORD" \
+  "$(bash_call 'gh issue create -R o/r --title t --body b')" "${COORD_ENV[@]}"
+expect_deny "issue create: with no -R, the shell's default host and repo are never used" "$COORD" \
+  "$(bash_call 'gh issue create --title t --body b')" "${COORD_ENV[@]}"
+expect_deny "issue create: a second -R is refused" "$COORD" \
+  "$(bash_call 'gh issue create -R github.com/o/r -R github.com/o/r --title t --body b')" "${COORD_ENV[@]}"
+expect_deny "issue create: -R before the command is refused" "$COORD" \
+  "$(bash_call 'gh -R github.com/o/r issue create --title t --body b')" "${COORD_ENV[@]}"
+expect_deny "issue create: a body file is refused, since it is read from disk" "$COORD" \
+  "$(bash_call 'gh issue create -R github.com/o/r --title t --body-file notes.md')" "${COORD_ENV[@]}"
+expect_deny "issue create: --web is refused" "$COORD" \
+  "$(bash_call 'gh issue create -R github.com/o/r --web')" "${COORD_ENV[@]}"
+expect_deny "issue create: a positional repo is refused" "$COORD" \
+  "$(bash_call 'gh issue create github.com/o/other --title t --body b')" "${COORD_ENV[@]}"
+expect_deny "issue create: an unpinned shift creates nothing" "$COORD" \
+  "$(bash_call 'gh issue create -R github.com/o/r --title t --body b')" "${mcp_nopin[@]}"
+expect_deny "issue create: a draining shift creates nothing" "$COORD" \
+  "$(bash_call 'gh issue create -R github.com/o/r --title t --body b')" "${mcp_drn[@]}"
+expect_deny "issue create: a GH_HOST prefix is refused; the host is named with -R" "$COORD" \
+  "$(bash_call 'GH_HOST=ghe.example.com gh issue create -R ghe.example.com/o/r --title t --body b')" "${ghe_env[@]}"
+# Non-GET gh api is a write in every host form, so it is refused whatever host it names.
+for c in 'gh api --hostname ghe.example.com -X POST repos/o/r/issues' \
+  'gh api --hostname github.com -X PATCH repos/o/r/issues/3' 'gh api -H x -X DELETE repos/o/r/issues/3'; do
+  expect_deny "api write: $c is refused on either host" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
+done
+
+# No self-registered review, at the guard: an active coordinator may not register a PR review, in either
+# form, for itself or for another coordinator. Its reviews without --pr, which guard a reviewer, stay allowed.
+expect_deny_with "self-registration: a coordinator's review snapshot --pr is refused, and the reason says so" \
+  "never registers a review for a PR" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review snapshot --pr github.com/o/r#5 --for coord-1 rev-x /src aaaa bbbb')" "${COORD_ENV[@]}"
+expect_deny_with "self-registration: a coordinator's review add --pr is refused" \
+  "never registers a review for a PR" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review add rev-x /src --pr github.com/o/r#5 --for coord-1')" "${COORD_ENV[@]}"
+expect_deny "self-registration: a review add --pr naming another coordinator is refused too" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review add rev-x /src --pr github.com/o/r#5 --for coord-other')" "${COORD_ENV[@]}"
+expect_deny "self-registration: a draining coordinator cannot register a PR review" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review add rev-x /src --pr github.com/o/r#5 --for coord-drain')" "${drain_env[@]}"
+expect_allow "self-registration: a coordinator's review add without --pr still guards a reviewer" "$COORD" \
+  "$(bash_call 'playbook-registry.sh review add rev-x /src')" "${COORD_ENV[@]}"
+
 legacy_env=(PLAYBOOK_COORDINATOR_REGISTRY="$legacy_reg" T3CODE_THREAD_ID=coord-legacy)
 legacy_notice='Notice | U-1 needs an owner decision'
 expect_deny "legacy guard: a comment on a legacy pin is refused, and no host is assumed" "$COORD" \
@@ -4873,17 +4934,18 @@ JSON
 cp "$recseed" "$recguard"
 cp "$recseed" "$recreg"
 
-# The review registry for the records: a PR entry names its PR and the coordinator that registered
-# it. rev-fresh-5 and rev-pinned-5 are registered PRs of their own coordinators, rev-other-6 is
-# another coordinator's PR, and rev-plain has no PR at all.
-cat >"$recrev" <<'JSON'
-{
-  "rev-fresh-5": { "snapshot_root": "/snap/fresh-5", "pr": "o/r#5", "coordinator": "rec-fresh" },
-  "rev-pinned-5": { "snapshot_root": "/snap/pinned-5", "pr": "o/r#5", "coordinator": "rec-pinned" },
-  "rev-other-6": { "snapshot_root": "/snap/other-6", "pr": "o/r#6", "coordinator": "rec-other" },
+# The review registry for the records: a PR entry names its PR, the coordinator it authorizes and the
+# tuple it was registered for (base and head). rev-fresh-5 and rev-pinned-5 are registered PRs of their
+# own coordinators, rev-other-6 is another coordinator's PR, and rev-plain has no PR at all. Every PR
+# entry is for the tuple the verdicts name (oid_a..oid_b, defined below as the same values).
+rec_a=$(printf 'a%.0s' {1..40})
+rec_b=$(printf 'b%.0s' {1..40})
+jq -n --arg a "$rec_a" --arg b "$rec_b" '{
+  "rev-fresh-5": { "snapshot_root": "/snap/fresh-5", "pr": "o/r#5", "coordinator": "rec-fresh", "base": $a, "head": $b },
+  "rev-pinned-5": { "snapshot_root": "/snap/pinned-5", "pr": "o/r#5", "coordinator": "rec-pinned", "base": $a, "head": $b },
+  "rev-other-6": { "snapshot_root": "/snap/other-6", "pr": "o/r#6", "coordinator": "rec-other", "base": $a, "head": $b },
   "rev-plain": { "snapshot_root": "/snap/plain" }
-}
-JSON
+}' >"$recrev"
 
 # rec_as <thread> <registry args...>: the registry, as that thread, against the mutable copies. The
 # review registry is $REC_REVIEWS when the caller sets it, else $recrev.
@@ -5065,12 +5127,10 @@ cat >"$hostseed" <<'JSON'
   "rec-cand-ghe": { "state": "candidate", "predecessor": "rec-drain-ghe", "handoff_marker": "HM-GHE", "slice": "", "generation": 1 }
 }
 JSON
-cat >"$hostrev" <<'JSON'
-{
-  "rev-ghe-5": { "snapshot_root": "/snap/ghe-5", "pr": "ghe.example.com/o/r#5", "coordinator": "rec-ghe" },
-  "rev-pinned-5": { "snapshot_root": "/snap/pinned-5", "pr": "o/r#5", "coordinator": "rec-pinned" }
-}
-JSON
+jq -n --arg a "$rec_a" --arg b "$rec_b" '{
+  "rev-ghe-5": { "snapshot_root": "/snap/ghe-5", "pr": "ghe.example.com/o/r#5", "coordinator": "rec-ghe", "base": $a, "head": $b },
+  "rev-pinned-5": { "snapshot_root": "/snap/pinned-5", "pr": "o/r#5", "coordinator": "rec-pinned", "base": $a, "head": $b }
+}' >"$hostrev"
 cp "$hostseed" "$recreg"
 rec_expect deny "host pin: a legacy pin with no host refuses a record on any host until its host is confirmed" "$(rec_body rec-pinned)" rec-pinned record shift-comment ghe.example.com/o/r#27
 # A pin stores a host only when the operator names it. A hostless confirmation of a legacy pin (or a
@@ -5168,27 +5228,30 @@ cp "$e2eseed" "$recreg"
 echo '{}' >"$e2erev"
 check "e2e: the operator pins the Enterprise shift" rec_as "" coordinator pin rec-e2e M7 ghe.example.com/o/r#7
 check "e2e: the operator pins the github.com shift" rec_as "" coordinator pin rec-gh M8 github.com/o/r#8
+# The registrations are made by the operator's thread (rec-operator, in no registry), with --for naming
+# the shift's coordinator. The verdicts name the tuple that was registered (the snapshot's base and head).
+e2e_verdict=$(sed "s/^Tuple: 5 .*/Tuple: 5 $snap_base..$snap_head/" <<<"$verdict_text")
 REC_REVIEWS="$e2erev" rec_refuse "e2e: a hostless --pr is refused for the Enterprise shift at registration" \
-  rec-e2e review snapshot --pr o/r#5 rev-e2e-hostless "$src" "$snap_base" "$snap_head"
+  rec-operator review snapshot --pr o/r#5 --for rec-e2e rev-e2e-hostless "$src" "$snap_base" "$snap_head"
 REC_REVIEWS="$e2erev" rec_refuse "e2e: a github.com --pr is refused for the Enterprise shift at registration" \
-  rec-e2e review snapshot --pr github.com/o/r#5 rev-e2e-gh "$src" "$snap_base" "$snap_head"
+  rec-operator review snapshot --pr github.com/o/r#5 --for rec-e2e rev-e2e-gh "$src" "$snap_base" "$snap_head"
 REC_REVIEWS="$e2erev" rec_refuse "e2e: an Enterprise --pr is refused for the github.com shift at registration" \
-  rec-gh review snapshot --pr ghe.example.com/o/r#5 rev-gh-ghe "$src" "$snap_base" "$snap_head"
+  rec-operator review snapshot --pr ghe.example.com/o/r#5 --for rec-gh rev-gh-ghe "$src" "$snap_base" "$snap_head"
 check "e2e: the refused registrations write no entry" \
   jq -e 'has("rev-e2e-hostless") or has("rev-e2e-gh") or has("rev-gh-ghe") | not' "$e2erev"
 REC_REVIEWS="$e2erev" check "e2e: the Enterprise review is registered with the documented command" \
-  rec_as rec-e2e review snapshot --pr ghe.example.com/o/r#5 rev-e2e-ghe "$src" "$snap_base" "$snap_head"
+  rec_as rec-operator review snapshot --pr ghe.example.com/o/r#5 --for rec-e2e rev-e2e-ghe "$src" "$snap_base" "$snap_head"
 check "e2e: the entry names the Enterprise PR and the shift" \
   jq -e '.["rev-e2e-ghe"].pr == "ghe.example.com/o/r#5" and .["rev-e2e-ghe"].coordinator == "rec-e2e"' "$e2erev"
 : >"$ghlog"
-REC_REVIEWS="$e2erev" rec_expect allow "e2e: the Enterprise verdict, posted with the documented command, is allowed" "$verdict_text" rec-e2e record verdict-comment ghe.example.com/o/r#5
+REC_REVIEWS="$e2erev" rec_expect allow "e2e: the Enterprise verdict, posted with the documented command, is allowed" "$e2e_verdict" rec-e2e record verdict-comment ghe.example.com/o/r#5
 check "e2e: the verdict posts to ghe.example.com/o/r" grep -q -x -F -- 'pr comment 5 --repo ghe.example.com/o/r --body-file -' "$ghlog"
-REC_REVIEWS="$e2erev" rec_expect deny "e2e: the github.com verdict for the same o/r#5 is refused" "$verdict_text" rec-e2e record verdict-comment o/r#5
-REC_REVIEWS="$e2erev" rec_expect deny "e2e: the github.com form of the same PR is refused too" "$verdict_text" rec-e2e record verdict-comment github.com/o/r#5
+REC_REVIEWS="$e2erev" rec_expect deny "e2e: the github.com verdict for the same o/r#5 is refused" "$e2e_verdict" rec-e2e record verdict-comment o/r#5
+REC_REVIEWS="$e2erev" rec_expect deny "e2e: the github.com form of the same PR is refused too" "$e2e_verdict" rec-e2e record verdict-comment github.com/o/r#5
 check "e2e: the refused github.com verdicts post nothing" bash -c "! grep -q 'pr comment 5 --repo github.com' '$ghlog'"
-REC_REVIEWS="$e2erev" check "e2e: a github.com shift registers its own PR with the documented command" \
-  rec_as rec-gh review snapshot --pr o/r#8 rev-gh-8 "$src" "$snap_base" "$snap_head"
-REC_REVIEWS="$e2erev" rec_expect allow "e2e: the github.com verdict of the github.com shift is allowed" "$(sed 's/^Tuple: 5 /Tuple: 8 /' <<<"$verdict_text")" rec-gh record verdict-comment o/r#8
+REC_REVIEWS="$e2erev" check "e2e: a github.com shift's PR is registered by the operator with the documented command" \
+  rec_as rec-operator review snapshot --pr o/r#8 --for rec-gh rev-gh-8 "$src" "$snap_base" "$snap_head"
+REC_REVIEWS="$e2erev" rec_expect allow "e2e: the github.com verdict of the github.com shift is allowed" "$(sed 's/^Tuple: 5 .*/Tuple: 8 '"$snap_base"'..'"$snap_head"'/' <<<"$verdict_text")" rec-gh record verdict-comment o/r#8
 cp "$recseed" "$recreg"
 
 # Kinds and targets: only the two kinds, and only [<host>/]<owner>/<repo>#<number>.
@@ -5306,8 +5369,11 @@ rec_expect deny "blocked: the unavailable form is refused for an APPROVE" \
 carry=$(printf '%s\n' "Verdict: CARRY_FORWARD" "Tuple: 5 $oid_b..$oid_a" \
   "From: $oid_a..$oid_b, APPROVE comment https://example.invalid/c/1" "Classification: MECHANICAL_CARRY_FORWARD" \
   "Evidence: p1 p2; base delta paths: docs/x.md" "Recorded by: rec-pinned")
-rec_expect allow "validate: a carry-forward record with its six lines is allowed" "$carry" rec-pinned record verdict-comment o/r#5
-rec_expect deny "validate: a carry-forward record with an extra line is refused" "$(printf '%s\nextra\n' "$carry")" \
+# The carry-forward record names the tuple oid_b..oid_a, so this registry holds a carry entry for that tuple.
+carry_val_rev=$tmp/carry-validate-reviews.json
+jq --arg a "$oid_a" --arg b "$oid_b" '. + {"carry-val-5": {"snapshot_root": "/snap/carry-val", "pr": "o/r#5", "coordinator": "rec-pinned", "base": $b, "head": $a}}' "$recrev" >"$carry_val_rev"
+REC_REVIEWS=$carry_val_rev rec_expect allow "validate: a carry-forward record with its six lines is allowed" "$carry" rec-pinned record verdict-comment o/r#5
+REC_REVIEWS=$carry_val_rev rec_expect deny "validate: a carry-forward record with an extra line is refused" "$(printf '%s\nextra\n' "$carry")" \
   rec-pinned record verdict-comment o/r#5
 
 # A posted CARRY_FORWARD readback allows the teardown (orchestrate step 4): the record posts while its
@@ -5316,7 +5382,7 @@ rec_expect deny "validate: a carry-forward record with an extra line is refused"
 carry_rev=$tmp/carry-reviews.json
 # rev-pinned-5 (another entry for o/r#5 by the same coordinator) is dropped from the copy, so the PR is
 # authorized by the carry-pr entry alone and the refusal after the teardown is not due to another entry.
-jq 'del(.["rev-pinned-5"]) + {"carry-pr-5": {"snapshot_root": "/snap/carry-5", "pr": "o/r#5", "coordinator": "rec-pinned"}}' "$recrev" >"$carry_rev"
+jq --arg a "$oid_a" --arg b "$oid_b" 'del(.["rev-pinned-5"]) + {"carry-pr-5": {"snapshot_root": "/snap/carry-5", "pr": "o/r#5", "coordinator": "rec-pinned", "base": $b, "head": $a}}' "$recrev" >"$carry_rev"
 REC_REVIEWS=$carry_rev rec_expect allow "carry: the CARRY_FORWARD record posts while its carry-pr entry is registered" \
   "$carry" rec-pinned record verdict-comment o/r#5
 REC_REVIEWS=$carry_rev rec_as rec-pinned review remove carry-pr-5 >/dev/null 2>&1
@@ -5328,6 +5394,10 @@ REC_REVIEWS=$carry_rev rec_expect deny "carry: the CARRY_FORWARD record is refus
 # record the PR and the caller, and the verdict then follows the entry until `review remove`.
 echo '{}' >"$prrev"
 mkdir -p "$tmp/pr9-snap"
+# The snapshot root that review add --pr names carries its tuple, as review snapshot writes it.
+printf 'package_id=pr9-snap\nbase=%s\nhead=%s\n' "$oid_a" "$oid_b" >"$tmp/pr9-snap/.playbook-snapshot"
+# The operator's thread is not a coordinator: it is the only caller that registers a PR review, and it
+# names the coordinator with --for. Its thread id is in no registry.
 pr_as() {
   local thread=$1
   shift
@@ -5335,22 +5405,59 @@ pr_as() {
     PLAYBOOK_REVIEW_REGISTRY="$prrev" T3CODE_THREAD_ID="$thread" \
     bash "$hooks/playbook-registry.sh" "$@"
 }
-check "review add --pr: a coordinator registers a reviewer for its PR" \
-  pr_as rec-pinned review add rev-pr9 "$tmp/pr9-snap" --pr o/r#9
-check "review add --pr: the entry records the PR and the coordinator" \
-  jq -e '.["rev-pr9"] | .pr == "o/r#9" and .coordinator == "rec-pinned" and .snapshot_root != null' "$prrev"
-check "review snapshot --pr: a snapshot registration records the PR and the coordinator" \
-  bash -c "snap11=\$(env -i PATH='$PATH' HOME='$home' PLAYBOOK_COORDINATOR_REGISTRY='$recreg' PLAYBOOK_REVIEW_REGISTRY='$prrev' T3CODE_THREAD_ID=rec-fresh bash '$hooks/playbook-registry.sh' review snapshot --pr o/r#11 rev-snap11 '$src' '$snap_base' '$snap_head') && test -d \"\$snap11\" && jq -e '.[\"rev-snap11\"] | .pr == \"o/r#11\" and .coordinator == \"rec-fresh\"' '$prrev' >/dev/null"
+check "review add --pr: the operator registers a reviewer for a coordinator's PR" \
+  pr_as rec-operator review add rev-pr9 "$tmp/pr9-snap" --pr o/r#9 --for rec-pinned
+check "review add --pr: the entry records the PR, the coordinator and the snapshot's tuple" \
+  jq -e --arg a "$oid_a" --arg b "$oid_b" '.["rev-pr9"] | .pr == "o/r#9" and .coordinator == "rec-pinned" and .snapshot_root != null and .base == $a and .head == $b' "$prrev"
+check "review snapshot --pr: the operator's snapshot records the PR, the coordinator and the exact tuple" \
+  bash -c "snap11=\$(env -i PATH='$PATH' HOME='$home' PLAYBOOK_COORDINATOR_REGISTRY='$recreg' PLAYBOOK_REVIEW_REGISTRY='$prrev' T3CODE_THREAD_ID=rec-operator bash '$hooks/playbook-registry.sh' review snapshot --pr o/r#11 --for rec-fresh rev-snap11 '$src' '$snap_base' '$snap_head') && test -d \"\$snap11\" && jq -e --arg a '$snap_base' --arg b '$snap_head' '.[\"rev-snap11\"] | .pr == \"o/r#11\" and .coordinator == \"rec-fresh\" and .base == \$a and .head == \$b' '$prrev' >/dev/null"
 refuses "review add --pr: a PR that is not owner/repo#number is refused" \
-  pr_as rec-fresh review add rev-pr10 "$tmp/pr9-snap" --pr o/r
+  pr_as rec-operator review add rev-pr10 "$tmp/pr9-snap" --pr o/r --for rec-pinned
 refuses "review add --pr: a registration with --pr and no caller is refused" \
-  pr_as "" review add rev-pr12 "$tmp/pr9-snap" --pr o/r#12
+  pr_as "" review add rev-pr12 "$tmp/pr9-snap" --pr o/r#12 --for rec-pinned
 check "review add without --pr: the entry names no PR, so it authorizes no verdict" \
   bash -c "env -i PATH='$PATH' HOME='$home' PLAYBOOK_COORDINATOR_REGISTRY='$recreg' PLAYBOOK_REVIEW_REGISTRY='$prrev' T3CODE_THREAD_ID=rec-fresh bash '$hooks/playbook-registry.sh' review add rev-plain9 '$tmp/pr9-snap' && jq -e '.[\"rev-plain9\"] | has(\"pr\") | not' '$prrev' >/dev/null"
 pr9_verdict=$(sed 's/^Tuple: 5 /Tuple: 9 /' <<<"$verdict_text")
 REC_REVIEWS=$prrev rec_expect allow "review add --pr: the verdict on the registered PR is allowed" "$pr9_verdict" rec-pinned record verdict-comment o/r#9
-pr_as rec-pinned review remove rev-pr9 >/dev/null
+pr_as rec-operator review remove rev-pr9 >/dev/null
 REC_REVIEWS=$prrev rec_expect deny "review add --pr: the verdict is refused once the entry is removed" "$pr9_verdict" rec-pinned record verdict-comment o/r#9
+
+# No self-registered review: a coordinator never registers a PR review, in any state and in either form,
+# so it cannot authorize its own verdict. Its own entries are unchanged by the refusals.
+pr_as rec-operator review add rev-pr9 "$tmp/pr9-snap" --pr o/r#9 --for rec-pinned >/dev/null
+cp "$prrev" "$tmp/prrev-before.json"
+refuses "self-registration: a coordinator's review add --pr for its own verdict is refused" \
+  pr_as rec-pinned review add rev-self9 "$tmp/pr9-snap" --pr o/r#9 --for rec-pinned
+refuses "self-registration: a coordinator's review snapshot --pr for its own verdict is refused" \
+  pr_as rec-fresh review snapshot --pr o/r#11 --for rec-fresh rev-self11 "$src" "$snap_base" "$snap_head"
+refuses "self-registration: a draining coordinator cannot register a PR review either" \
+  pr_as rec-drain review add rev-self-d "$tmp/pr9-snap" --pr o/r#9 --for rec-drain
+check "self-registration: the refused registrations write no entry and change nothing" \
+  bash -c "cmp -s '$prrev' '$tmp/prrev-before.json'"
+refuses "self-registration: a PR review must name its coordinator with --for" \
+  pr_as rec-operator review add rev-nofor "$tmp/pr9-snap" --pr o/r#9
+refuses "self-registration: --for names a thread that is not a registered coordinator" \
+  pr_as rec-operator review add rev-ghost "$tmp/pr9-snap" --pr o/r#9 --for not-a-coordinator
+refuses "self-registration: --for without --pr is refused" \
+  pr_as rec-operator review add rev-for-only "$tmp/pr9-snap" --for rec-pinned
+mkdir -p "$tmp/untupled-snap"
+refuses "self-registration: a snapshot root with no tuple cannot carry a PR review" \
+  pr_as rec-operator review add rev-untupled "$tmp/untupled-snap" --pr o/r#9 --for rec-pinned
+check "self-registration: a root with no tuple writes no entry" \
+  bash -c "! jq -e 'has(\"rev-untupled\")' '$prrev' >/dev/null"
+
+# Tuple binding: a verdict whose head or base differs from the registered entry is refused, and the
+# entry authorizes the one exact tuple. PR 9 is registered again above, for oid_a..oid_b (the snapshot's
+# own tuple).
+oid_c=$(printf 'c%.0s' {1..40})
+: >"$ghlog"
+REC_REVIEWS=$prrev rec_expect deny "tuple: a verdict on the same PR with another head is refused" \
+  "$(sed "s/^Tuple: 9 .*/Tuple: 9 $oid_a..$oid_c/" <<<"$pr9_verdict")" rec-pinned record verdict-comment o/r#9
+REC_REVIEWS=$prrev rec_expect deny "tuple: a verdict on the same PR with another base is refused" \
+  "$(sed "s/^Tuple: 9 .*/Tuple: 9 $oid_c..$oid_b/" <<<"$pr9_verdict")" rec-pinned record verdict-comment o/r#9
+check "tuple: the refused tuple verdicts post no PR comment" bash -c "! grep -q 'pr comment' '$ghlog'"
+REC_REVIEWS=$prrev rec_expect allow "tuple: the verdict on the exact registered base and head is allowed" \
+  "$pr9_verdict" rec-pinned record verdict-comment o/r#9
 
 # Verdict before teardown: the post needs the review entry, so it runs while the entry exists, and a
 # verdict is refused once `review remove` has taken the entry. Each case starts from its own copy.
