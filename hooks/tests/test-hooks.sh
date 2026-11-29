@@ -781,6 +781,8 @@ check "flow: the operator registers the predecessor P" as_thread "$flow" operato
 check "flow: P drains under marker M-FLOW" as_thread "$flow" P drain M-FLOW
 expect_deny "flow: draining P cannot message an unbound candidate" "$COORD" \
   "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"C","prompt":"go"}')" "${flow_p[@]}"
+expect_deny "flow: draining P cannot send its own renewal packet, so a rotation never resends while draining" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"P","message":"Renewal P"}')" "${flow_p[@]}"
 expect_deny "flow: draining P cannot run a recurring schedule" "$COORD" \
   "$(tool_call mcp__t3-code__schedule_task '{"schedule":{"type":"cron","expr":"0 * * * *"},"prompt":"M-FLOW"}')" "${flow_p[@]}"
 expect_deny "flow: draining P cannot run a one-shot schedule without the marker" "$COORD" \
@@ -3056,8 +3058,8 @@ readme=$here/../../README.md
 # f1: the shared gate runs on every scheduled run; a heartbeat is not found by its prompt prefix.
 check "pr15 f1: the template runs the shared stale-prompt gate on every scheduled run, whatever the first line" \
   grep -q -F -- 'runs on every scheduled run, whatever the first line of the prompt says' "$hb"
-check "pr15 f1: the template's gate names the v2 step names it checks" \
-  grep -q -F -- '"Stale check and shift record", "Rotation first" and "Wakeup pass"' "$hb"
+check "pr15 f1: the template's gate names the v3 step names it checks" \
+  grep -q -F -- '"Stale check and shift record", "Rotation first", "Shift-end and handoff gate" and "Wakeup pass"' "$hb"
 check "pr15 f1: the shared gate identifies a heartbeat by its scheduled event, not its first line" \
   grep -q -F -- 'judge it by that event, never by the prompt' "$skill"
 check "pr15 f1: the shared gate no longer identifies heartbeats by the prompt prefix" \
@@ -3117,8 +3119,8 @@ check "pr15 f6: the gate checks the stored prompt before any step of that text i
   grep -q -F -- 'before any step of that text is read as an instruction or run, whatever the stored text says' "$skill"
 check "pr15 f6: a legacy scheduled prompt runs none of its own steps, including retire, teardown, post or dispatch" \
   grep -q -F -- 'It runs none of its own steps, including a step that retires, tears down, posts or dispatches' "$skill"
-check "pr15 f6: the rollout deletes or rewrites every legacy heartbeat before v2 is adopted" \
-  grep -q -F -- 'every legacy heartbeat bound to this thread (one whose prompt lacks `Template version: 2`) is deleted or rewritten' "$skill"
+check "pr15 f6: the rollout deletes or rewrites every legacy heartbeat before v3 is adopted" \
+  grep -q -F -- 'every legacy heartbeat bound to this thread (one whose prompt lacks `Template version: 3`) is deleted or rewritten' "$skill"
 check "pr15 f6: the startup deletes a legacy heartbeat before the record repair" \
   grep -q -F -- 'deletes it first, before the record repair' "$skill"
 check "pr15 f6: the migration deletes the legacy heartbeat as its first step" \
@@ -3260,15 +3262,15 @@ check "f8 order: a legacy record is repaired only after step 5" \
 check "f8 order: the heartbeat step follows the valid record" \
   grep -q -F -- 'after step 6 so its first run finds a valid record' "$skill"
 check "f8 order: the heartbeat step relies on the startup having removed legacy schedules" \
-  grep -q -F -- 'Step 5 has already removed every legacy heartbeat bound to this thread, so this step schedules only the v2 one.' "$skill"
+  grep -q -F -- 'Step 5 has already removed every legacy heartbeat bound to this thread, so this step schedules only the v3 one.' "$skill"
 check "f8 order: the record reference names step 6" \
-  grep -q -F -- 'section 1, step 6, and section 5, step 4' "$shr"
+  grep -q -F -- 'section 1, step 6, and section 5).' "$shr"
 check "f8 order: the heartbeat reference names step 7" \
   grep -q -F -- 'Read this when you schedule the heartbeat (`SKILL.md` section 1, step 7)' "$hbref"
 check "f8 order: the heartbeat migration deletes the legacy schedule in the startup, before the record" \
   grep -q -F -- 'The startup does this in its step 5' "$hbref"
 check "f8 order: rotation states that a legacy prompt never reaches a pass" \
-  grep -q -F -- 'A legacy scheduled prompt (one without `Template version: 2`) never reaches these passes' "$rot"
+  grep -q -F -- 'A legacy scheduled prompt (one without `Template version: 3`) never reaches these passes' "$rot"
 check "f8 order: rotation names the startup's legacy step" \
   grep -q -F -- 'the startup deletes it before the record is read (`SKILL.md`, section 1, step 5)' "$rot"
 check "f8: rotation says status reads the registry once" \
@@ -3594,6 +3596,437 @@ check "release: council-review keeps the cap and the verification cycle after a 
   grep -q -F -- 'The cap (item 5) and the verification cycle (item 4) still apply to it.' "$cd_council"
 check "release: council-review counts the next trend check from the first cycle after that pass" \
   grep -q -F -- 'The next trend check counts from the first cycle after that pass.' "$cd_council"
+# ── Soft handoff scope cut: the orchestrate references state the cut rules ──
+# Scheduled tasks are recreated by the successor at takeover, read back, and only then the old
+# one is deleted; a conflict is held for the owner. Drain children match their launch intents one
+# to one by launch key; the recovery gate reads show coordinator.
+ho=$here/../../skills/orchestrate
+sr=$ho/references/shift-record.md
+hf=$ho/references/handoff.md
+rt=$ho/references/rotation.md
+sk=$ho/SKILL.md
+# lacks <regex> <file...>: true when no file matches the extended regex.
+lacks() {
+  local pat=$1
+  shift
+  ! grep -q -E -- "$pat" "$@"
+}
+
+check "cut: the takeover recreates the predecessor's scheduled tasks, then verifies and deletes" \
+  grep -q -F 'Recreate, verify, then delete the scheduled tasks' "$sr"
+check "cut: the successor recreates each task bound to its own thread with the same prompt and schedule" \
+  grep -q -F 'Create a task bound to the successor'"'"'s own thread, with the same title, prompt and schedule.' "$sr"
+check "cut: the readback must match title, prompt, schedule and the successor's thread" \
+  grep -q -F 'it must show the same title, prompt and schedule, bound to the successor.' "$sr"
+check "cut: the old task is deleted only after its readback passes" \
+  grep -q -F 'Only after b passes, delete the old task.' "$sr"
+check "cut: old and new scheduled tasks are matched by title, with no other identity" \
+  grep -q -F 'Old and new tasks are matched by title, and no other identity is kept.' "$sr"
+check "cut: a duplicate title, readback mismatch or failure holds the task" \
+  grep -q -F 'A duplicate title (more than one task with that title in a listing), a readback mismatch or failure, or a create or delete failure holds that task.' "$sr"
+check "cut: a conflict leaves the old task in place and is not retried" \
+  grep -q -F 'The successor leaves the old task in place, does not retry it' "$sr"
+check "cut: a held task line records both ids and the held state" \
+  grep -q -F 'writes `task | <old-id> -> <new-id> | <title> | held`' "$sr"
+check "cut: a recreated task line records the old id, the new id, the title and the state" \
+  grep -q -F 'task | <old-id> -> <new-id> | <title> | recreated' "$sr"
+check "cut: the side chat notice names each task line and asks the owner once about a held line" \
+  grep -q -F 'ask the owner once about each `held` line' "$sr"
+check "cut: the handoff reference recreates, verifies, deletes, and holds a conflict for the owner" \
+  grep -q -F 'recreates each of the predecessor' "$hf"
+check "cut: the handoff reference holds a conflict for the owner and leaves the old task" \
+  grep -q -F 'A conflict holds that task for the owner, and the old task stays in place.' "$hf"
+check "cut: the retire deletes no task held at takeover" \
+  grep -q -F 'except the heartbeat and any task held at takeover' "$rt"
+check "cut: the old list-for-owner and never-delete rules are gone" \
+  lacks 'List each scheduled task bound to the predecessor|listed or deleted|ask the owner what to do with each|never creates, adopts, rebinds|Nothing is replaced or deleted automatically|task \| <task-id> \| <title> \| <bound thread> \| <listed' "$sr" "$hf" "$rt" "$sk"
+check "cut: no replacement, source-task identity or pending state survives in the references" \
+  lacks 'source-task|pending, created|replacement task|adopt it as the replacement|created \| <replacement' "$sr" "$hf" "$rt" "$sk"
+
+check "drain: the launch key is the clientRequestId each launch call carried" \
+  grep -q -F 'the `clientRequestId` each launch call carried' "$hf"
+check "drain: a launching line carries its launch key before the task id is known" \
+  grep -q -F 'child | none | <launch key> | <ticket> | <host>' "$sr"
+check "drain: a launch key on two tasks, or no key in the listing, is reported, not guessed" \
+  grep -q -F 'a listing that does not show launch keys, matches nothing' "$hf"
+check "drain: a listed task no line matches is unmatched and not adopted" \
+  grep -q -F 'It is not adopted.' "$hf"
+check "drain: a live unmatched task keeps the drain open" \
+  grep -q -F 'A live `unmatched` task keeps the drain open' "$hf"
+check "drain: the complete condition counts unmatched lines as live" \
+  grep -q -F '`launching`, `running`, `unmatched` or `done`' "$hf"
+check "drain: no launch is matched to a task by its ticket" \
+  lacks 'by its ticket|matched to a listed task by its ticket' "$hf" "$sr" "$sk"
+
+check "recovery: the handoff roles read the exact entries from show coordinator" \
+  grep -q -F 'Read the exact entries from `playbook-registry.sh show coordinator`' "$hf"
+check "recovery: the handoff roles never decide from status" \
+  grep -q -F 'Every role decision uses these entries, never `status`.' "$hf"
+check "recovery: the unfinished-takeover gate reads this thread's exact entry from show coordinator" \
+  grep -q -F 'this thread'"'"'s exact entry in `playbook-registry.sh show coordinator` is `active`' "$sk"
+check "recovery: the unfinished-takeover gate has no task-line condition" \
+  lacks 'any `task \|` line is' "$sk"
+
+# ── Resumable handoff and unambiguous matching ──
+# Every drain and takeover step is keyed, so a process that stops between any two steps resumes
+# at the first step that is not done. Each owner question has a key and an Asked line. A task is
+# matched only by its launch key or by its intent line, never by its title alone.
+# before FILE FIRST SECOND: the first line holding FIRST comes before the first line holding SECOND.
+before() {
+  local a b
+  a=$(grep -n -F -m1 -- "$2" "$1" | cut -d: -f1)
+  b=$(grep -n -F -m1 -- "$3" "$1" | cut -d: -f1)
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+readme=$here/../../README.md
+
+check "resume: a task's key is its old id and its title" \
+  grep -q -F -- 'The key of each task is its old id and its title.' "$sr"
+check "resume: the intent line names the old id, a pending new id and the title" \
+  grep -q -F -- 'task | <old-id> -> pending | <title> | recreating' "$sr"
+check "resume: the intent line is written before the create" \
+  awk '/A fresh key first writes its intent line/ { i = index($0, "A fresh key first writes its intent line"); j = index($0, "Create a task bound to the successor'"'"'s own thread"); if (i > 0 && j > i) { ok = 1 } } END { exit (ok ? 0 : 1) }' "$sr"
+check "resume: an intent line is the durable proof that this run started the create" \
+  grep -q -F -- 'it is the durable proof that this run started the create' "$sr"
+check "resume: a create that never ran is run again" \
+  grep -q -F -- 'the create never ran' "$sr"
+check "resume: a create that ran but whose delete did not resumes at the delete" \
+  grep -q -F -- 'the create ran and the delete did not. Run b, then c.' "$sr"
+check "resume: a delete that ran writes the recreated line from the listing" \
+  grep -q -F -- 'the delete ran. Write the `recreated` line' "$sr"
+check "resume: a rerun skips only a key whose line is recreated or held" \
+  grep -q -F -- 'A rerun of this check skips any task whose line is `recreated` or `held`' "$sr"
+check "resume: the old and new pair of an interrupted run is not a duplicate-title hold" \
+  grep -q -F -- 'The old and new pair under an intent line is the expected shape of an interrupted run' "$sr"
+check "resume: a crash is no longer a duplicate-title hold on rerun" \
+  lacks 'a crash between a and c shows as a duplicate title' "$sr"
+check "resume: a held line names the successor-bound id, which retire then keeps" \
+  grep -q -F -- 'The retire passes both ids to the registry as `--keep-task`, and the teardown never deletes them' "$sr"
+check "resume: retire excludes both ids of an unresolved hold" \
+  grep -q -F -- 'excluded by both of its ids, its old id and any new id' "$rt"
+check "resume: retire reads the listing before it deletes" \
+  before "$rt" "then the host's scheduled-task listing." 'Delete each listed task bound to this thread'
+check "resume: a pending key is verified against the still-listed old task before it is persisted, and only a third same-title task holds it" \
+  awk '/On a `pending` key the replacement is not yet on the line/ { i = index($0, "On a `pending` key"); p = index($0, "The expected old and new pair, the old task bound to the predecessor and the new task bound to the successor, is not a duplicate."); t = index($0, "Only a third task with that title, beyond that pair, is a duplicate, and it holds the key."); j = index($0, "Then update the key'"'"'s intent line"); if (i > 0 && p > i && t > p && j > t) { ok = 1 } } END { exit (ok ? 0 : 1) }' "$sr"
+check "resume: the expected old and new pair of a pending key is not a duplicate" \
+  grep -q -F -- 'The expected old and new pair, the old task bound to the predecessor and the new task bound to the successor, is not a duplicate.' "$sr"
+check "resume: the pending path no longer calls any two same-title tasks a duplicate" \
+  lacks 'Two tasks with that title are a duplicate' "$sr"
+check "resume: a pending key has no id or fingerprint, so the old task is its only check" \
+  grep -q -F -- 'A `pending` line has no id or fingerprint yet' "$sr"
+check "resume: retire counts a task the listing no longer shows as deleted" \
+  grep -q -F -- 'A task the listing no longer shows counts as deleted' "$rt"
+check "resume: the heartbeat replacement is keyed by the template" \
+  grep -q -F -- 'schedule the current one only when none is on the template, then delete each legacy one' "$hf"
+check "resume: an active record with an open drain reruns Start steps 2 to 4" \
+  grep -q -F -- 'If the registry still reads `active`, run Start steps 2 to 4 again.' "$hf"
+check "resume: the successor launch key is derived from the marker (handoff)" \
+  grep -q -F -- 'with the launch key `handoff-<marker>` as its `clientRequestId`' "$hf"
+check "resume: the successor launch key is derived from the marker (orchestrate)" \
+  grep -q -F -- 'with the launch key `handoff-<marker>` as its `clientRequestId`' "$sk"
+check "resume: an open drain with no candidate reruns the launch with the same key" \
+  grep -q -F -- 'If it reads `draining` and no candidate is bound, run Start step 4 again with the same launch key.' "$hf"
+check "resume: a fenced cancel batch records its count before the registry call" \
+  before "$hf" 'post one record with `Cancel: <marker> | <n>`' 'run `playbook-registry.sh drain <marker> --cancelled`'
+check "resume: the fenced call moves the count from n to n+1 and nothing else" \
+  grep -q -F -- 'moves the count from `n` to `n+1` and changes nothing else' "$hf"
+check "resume: a cancel that fails never runs drain again" \
+  grep -q -F -- 'It never runs drain again.' "$hf"
+check "resume: the Cancel and Asked lines are copied with the ledger" \
+  grep -q -F -- 'every `Holds`, `Lanes`, `Decisions`, `Cancel` and `Asked` line' "$sr"
+check "resume: the Cancel line is in the validated record" \
+  grep -q -F -- 'Cancel: <handoff-marker> | <cancel_count before the batch>' "$sr"
+
+check "owner question: each kind of question has its own key" \
+  bash -c "grep -q -F -- '\`H-<old-id>\`' '$sr' && grep -q -F -- '\`U-<task-id>\`' '$sr' && grep -q -F -- '\`L-<launch key>\`' '$sr'"
+check "owner question: the Asked line is part of the validated record" \
+  grep -q -F -- 'Asked: <question key> | <ISO 8601 with offset>' "$sr"
+check "owner question: an unnotified question is asked again with the same key" \
+  grep -q -F -- 'asks each unnotified question again with the same key' "$sr"
+check "owner question: the hold and its notice are tracked apart" \
+  grep -q -F -- 'so the line is the hold and `Asked:` is only the notice' "$sr"
+check "owner question: an Asked record keeps Handoff and Shift ended" \
+  grep -q -F -- 'copies `Handoff` and `Shift ended`' "$sr"
+check "owner question: check 5 records Asked once the held notice is queued" \
+  grep -q -F -- 'Record its `Asked:` line once the notice is queued.' "$sr"
+check "owner question: every wake asks unnotified questions before it takes a branch" \
+  grep -q -F -- 'first ask again each owner question in the newest record that has no `Asked:` line' "$sk"
+check "owner question: a candidate never asks, because it is read-only" \
+  grep -q -F -- 'A candidate asks nothing, because it is read-only.' "$sk"
+
+check "match: the title is checked before any create" \
+  grep -q -F -- 'Before any create, list the tasks with that title.' "$sr"
+check "match: a successor task on a fresh run is a conflict, never adopted" \
+  grep -q -F -- 'including a successor-bound task with that title and no intent line (a fresh run did not create it): conflict.' "$sr"
+check "match: a conflict names the successor-bound id, so retire keeps it" \
+  grep -q -F -- 'is the id of the successor-bound task with that title if the listing shows one' "$sr"
+check "match: drain settles matched children only" \
+  grep -q -F -- '**Matched tasks only.**' "$hf"
+check "match: an unmatched task is never settled or cancelled" \
+  grep -q -F -- 'Never settle or cancel an unmatched task.' "$hf"
+check "match: a terminal unmatched task is reported, not adopted, and stops blocking" \
+  grep -q -F -- 'set its line to `reported`, which is finished and no longer blocks step d' "$hf"
+check "match: an unmatched line counts only while its task is live" \
+  grep -q -F -- 'An `unmatched` line counts only while its task is live.' "$hf"
+check "match: a reported line is finished" \
+  grep -q -F -- 'A line in `closed`, `cancelled` or `reported` is finished.' "$sr"
+
+check "notice: a drain blocker is asked by a Notice comment on the shift issue" \
+  grep -q -F -- 'ask the owner with a `Notice |` comment on `<shift-issue>`' "$hf"
+check "notice: a draining coordinator names the question in its wakeup report" \
+  grep -q -F -- 'it posts a `Notice |` comment on `<shift-issue>` and names the question in its wakeup report' "$sr"
+check "notice: the reason is the draining guard's refusal of side-chat sends" \
+  grep -q -F -- 'A draining coordinator cannot send to the side chat (the draining guard refuses it)' "$sr"
+check "notice: no handoff text sends a blocker to the side chat" \
+  lacks 'report it to the owner in the side chat|name it to the owner in the side chat|name the task and its title in the side chat' "$hf" "$sr"
+check "fix dispatch: the trend stop is checked before a fix launch, next to the round cap" \
+  grep -q -F -- 'check the round cap **before** launching, and the trend stop as well' "$sk"
+check "readme: a slice-retirement teardown deletes every listed bound task but the heartbeat and the kept tasks, heartbeat last" \
+  grep -q -F -- 'at a slice-retirement teardown, every listed task bound to the thread except the heartbeat and the `kept_tasks` of the registry entry, then the heartbeat last' "$readme"
+check "readme: the retire row documents --keep-task and the retired_by marker" \
+  grep -q -F -- '`coordinator retire <own-thread-id> [--keep-task <task-id>]...' "$readme"
+check "readme: the old mapping that deleted held tasks at retire is gone" \
+  lacks 'the heartbeat and held tasks at retire' "$readme"
+
+# The guard permits each call the handoff text makes while draining: the Notice comment, the
+# registry reads and drain, and the successor launch that carries its marker key. A side-chat send is refused.
+expect_allow "handoff: a draining coordinator may post its Notice comment on the shift issue" "$COORD" \
+  "$(bash_call 'gh issue comment 10 --body "Notice | U-task-1 needs an owner decision"')" "${drain_env[@]}"
+expect_allow "handoff: a draining coordinator may read its own registry entry" "$COORD" \
+  "$(bash_call 'playbook-registry.sh show coordinator')" "${drain_env[@]}"
+expect_allow "handoff: a draining coordinator may run the fenced drain" "$COORD" \
+  "$(bash_call 'playbook-registry.sh drain HANDOFF-42 --cancelled')" "${drain_env[@]}"
+expect_allow "handoff: a successor launch keyed by the marker passes while draining" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_launch '{"clientRequestId":"handoff-HANDOFF-42","prompt":"Handoff HANDOFF-42"}')" "${drain_env[@]}"
+expect_deny "handoff: a draining coordinator may not send a notice to the side chat" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"side-chat-1","message":"U-task-1"}')" "${drain_env[@]}"
+
+# ── PR #10 class fix: fail closed on retire, route a drain to the handoff gate, mark takeovers complete ──
+# Finding 1: the retire plans its deletes; the teardown deletes them only after the registry accepts the retire.
+check "pr10 f1: the retire step plans and deletes nothing" \
+  grep -q -F -- 'a. **Plan, delete nothing.**' "$rt"
+check "pr10 f1: the plan is one planned line per remaining task" \
+  grep -q -F -- '| <bound thread> | planned` line for each remaining task' "$rt"
+check "pr10 f1: nothing is deleted until the registry accepts the retire" \
+  grep -q -F -- 'Nothing is deleted until the registry accepts the retire.' "$rt"
+check "pr10 f1: the refused-retire text no longer says deleted tasks stay deleted" \
+  lacks 'Deleted tasks stay deleted' "$rt"
+check "pr10 f1: no deleted task line is written at retire" \
+  lacks '[|] deleted`' "$rt" "$sr"
+check "pr10 f1: the planned line is written only in the final record" \
+  grep -q -F -- 'a retire plan line, written only in the final record' "$sr"
+check "pr10 f1: the teardown reads the registry entry and the listing, never the record" \
+  grep -q -F -- 'It makes no registry write and reads no shift record.' "$rt"
+check "pr10 f1: an entry with no retirement kind keeps every task and reports it" \
+  grep -q -F -- 'teardown incomplete: retirement kind unknown' "$rt"
+check "pr10 f1: the teardown no longer depends on the planned lines of the record" \
+  lacks 'teardown incomplete: the planned tasks in the final shift record need the operator|then delete each remaining task of the planned lines' "$rt"
+check "pr10 f1: the heartbeat is deleted after the slice-retirement deletes" \
+  before "$rt" 'except the heartbeat and every id in the entry' '   d. Delete the heartbeat, last:'
+check "pr10 f1: a refused retire from the complete-slice branch continues at Each pass, step 5" \
+  grep -q -F -- 'invoked from the complete-slice branch (step 4), the pass continues at "Each pass", step 5.' "$rt"
+check "pr10 f1: a retire invoked from the shift-end step returns STOP" \
+  grep -q -F -- 'A retire invoked from step 3 (`Shift ended`) returns `STOP`' "$rt"
+check "pr10 f1: a refused retire leaves every scheduled task in place" \
+  grep -q -F -- 'so the refusal leaves every scheduled task in place' "$rt"
+expect_allow "pr10 f1: a retired coordinator may list its scheduled tasks at teardown" "$COORD" \
+  "$(tool_call mcp__t3-code__list_scheduled_tasks '{}')" "${rend_env[@]}"
+expect_deny "pr10 f1: a retired coordinator may not read the shift record, so a resumed teardown reads the registry and the listing" "$COORD" \
+  "$(bash_call 'gh issue view 7 --json comments')" "${rend_env[@]}"
+# Finding 2: an open handoff returns HANDOFF before any completeness read, retire or renewal.
+check "pr10 f2: HANDOFF is a defined result that runs the gate alone" \
+  grep -q -F -- '- `HANDOFF`: the handoff gate runs and nothing else.' "$rt"
+check "pr10 f2: an open handoff returns HANDOFF before any completeness read, retire or renewal" \
+  grep -q -F -- 'return `HANDOFF` now, so no completeness read, retire or renewal runs in this pass' "$rt"
+check "pr10 f2: the open-handoff conditions are the Handoff line, the draining or candidate state, and the takeover" \
+  grep -q -F -- 'the newest record has a `Handoff` line; the registry state from step 1 is `draining` or `candidate`' "$rt"
+check "pr10 f2: a stuck renewal starts the fenced handoff and sends no second packet" \
+  grep -q -F -- 'and no second packet is sent' "$rt"
+check "pr10 f2: PROCEED requires that no handoff is open" \
+  grep -q -F -- 'no handoff is open (step 3)' "$rt"
+check "pr10 f2: the rotation never resends a packet while a handoff is open" \
+  grep -q -F -- 'Step 3 has already returned for an open handoff, so none is open here.' "$rt"
+check "pr10 f2: the wakeup pass runs the gate alone on HANDOFF" \
+  grep -q -F -- 'On `HANDOFF`, run step 2 and stop the turn after it.' "$skill"
+check "pr10 f2: the heartbeat runs step 3 alone on HANDOFF" \
+  grep -q -F -- 'On `HANDOFF`, run step 3 only, then stop the turn.' "$hb"
+check "pr10 f2: the stuck-renewal fallback no longer uses the old STOP route" \
+  lacks 'use the fenced rotation' "$rt"
+# Finding 3: a takeover is complete only after its Takeover complete line, which is written last.
+check "pr10 f3: an unfinished takeover includes a record with no Takeover complete line" \
+  grep -q -F -- 'the newest record either does not name this thread as Active coordinator or has no `Takeover complete: <this thread id> <ISO 8601 with offset>` line' "$skill"
+check "pr10 f3: a heartbeat or a watch alone no longer finishes the takeover condition" \
+  lacks 'no heartbeat is bound to this thread' "$skill"
+check "pr10 f3: the successor's last check writes the Takeover complete line" \
+  grep -q -F -- '6. **Takeover complete.** Last, after check 5' "$sr"
+check "pr10 f3: the Takeover complete line is in the validated record" \
+  grep -q -F -- 'at most one `Takeover complete: <thread-id> <ISO 8601 with offset>` line may follow' "$sr"
+check "pr10 f3: every later record copies the Takeover complete line" \
+  grep -q -F -- 'the `Handoff` and `Takeover complete` lines' "$sr"
+check "pr10 f3: the handoff takeover writes the marker last, then runs the normal startup" \
+  grep -q -F -- 'and its last check writes `Takeover complete: <this thread id> <time>`. Only then does it run the normal startup' "$hf"
+check "pr10 f3: the rotation's unfinished-takeover test reads the marker too" \
+  grep -q -F -- 'has no `Takeover complete: <this thread id> <ISO 8601 with offset>` line' "$rt"
+# Finding 4: a recreate persists the verified replacement and its fingerprint before the old task is deleted.
+check "pr10 f4: the fingerprint is the SHA-256 of the old prompt, a newline and its schedule" \
+  grep -q -F -- 'The fingerprint is `sha256:` followed by the SHA-256 of the old task'"'"'s prompt, a newline and its schedule' "$sr"
+check "pr10 f4: the verified line is posted before the old task is deleted" \
+  before "$sr" 'update the key'"'"'s intent line to' 'Only after b passes, delete the old task.'
+check "pr10 f4: a resume checks the new task against the fingerprint on its line" \
+  grep -q -F -- 'Check the new task against the fingerprint on its line, then run c.' "$sr"
+check "pr10 f4: a verified line with only the new task is recreated once its fingerprint matches" \
+  grep -q -F -- 'once its readback matches the fingerprint on its line' "$sr"
+check "pr10 f4: a verified fingerprint that does not match is a conflict" \
+  grep -q -F -- 'A `verified` line whose fingerprint does not match the new task is a conflict as well.' "$sr"
+check "pr10 f4: a pending line with the new task and no old one is a conflict, with no fingerprint to compare" \
+  grep -q -F -- 'A `pending` line with the new task and no old one is a conflict too.' "$sr"
+check "pr10 f4: a rerun after the delete can still check the new task" \
+  grep -q -F -- 'so a rerun after this delete can still check the new task.' "$sr"
+check "pr10 f4: the verified line is a listed task state" \
+  grep -q -F -- 'verified <fingerprint>`: the verified replacement' "$sr"
+# Finding 5: the heartbeat template is v3, requires the gate step name, and a v2 prompt is stale.
+check "pr10 f5: the template's version line is Template version: 3" \
+  grep -q -x -F -- 'Template version: 3' "$hb"
+check "pr10 f5: no reference to Template version: 2 is left in the changed files" \
+  lacks 'Template version: 2' "$hb" "$skill" "$rt" "$hbref" "$sr"
+check "pr10 f5: the gate requires the Shift-end and handoff gate step name" \
+  grep -q -F -- 'the step names "Stale check and shift record", "Rotation first", "Shift-end and handoff gate" and "Wakeup pass"' "$hb"
+check "pr10 f5: the wakeup gate requires the v3 skeleton and the same four step names" \
+  grep -q -F -- 'the exact line `Template version: 3` and the step names of the v3 skeleton' "$skill"
+check "pr10 f5: a v2 prompt is stale and is deleted and recreated under Migration" \
+  grep -q -F -- 'That includes every v2 prompt, which is stale now.' "$skill"
+check "pr10 f5: the migration names a v2 prompt as a legacy heartbeat" \
+  grep -q -F -- 'or a v2 prompt) runs without the current gate' "$hbref"
+# Finding 6: the cross-references name the step they mean after the renumbering.
+check "pr10 f6: the refused retire from the complete-slice branch names the branch and continues at step 5" \
+  grep -q -F -- 'When this retire was invoked from the complete-slice branch (step 4), the pass continues at "Each pass", step 5.' "$rt"
+check "pr10 f6: the dangling 'its step 4' continuation is gone" \
+  bash -c "! grep -q -F -- 'This pass then continues (its step 4)' '$rt'"
+check "pr10 f6: the owner-question reference names the Successor checks section" \
+  grep -q -F -- 'check 2 and check 5 of "Successor checks after takeover", below' "$sr"
+check "pr10 f6: the dangling 'check 2 and check 5 above' reference is gone" \
+  lacks 'check 2 and check 5 above' "$sr"
+check "pr10 f6: the fenced handoff in the stuck fallback names its section and step" \
+  grep -q -F -- '`SKILL.md` section 5, Handoff, step 1' "$rt"
+
+# ── PR #10 round 2: marker bound to its thread, self-teardown after a handoff, v3 migration ──
+# Registry: a retire records retired_by and the held ids it must keep; a takeover and an abort
+# record their own kind, so the teardown can tell the retirements apart without the record.
+kt=$tmp/keep-task.json
+cat >"$kt" <<'JSON'
+{ "K-1": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-k" },
+  "K-2": { "state": "active", "draining": false, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "slice": "wave-k2" } }
+JSON
+kw=$tmp/keep-workers.json
+kr=$tmp/keep-reviews.json
+echo '{}' >"$kw"
+echo '{}' >"$kr"
+refuses "round2 retire: --keep-task without a task id is refused" \
+  retire_as "$kt" "$kw" "$kr" K-1 coordinator retire K-1 --keep-task --confirm-no-children --confirm-no-publishes
+refuses "round2 retire: a kept id with a space is refused" \
+  retire_as "$kt" "$kw" "$kr" K-1 coordinator retire K-1 --keep-task "task 1" --confirm-no-children --confirm-no-publishes
+check "round2 retire: two --keep-task ids are stored as kept_tasks" \
+  retire_as "$kt" "$kw" "$kr" K-1 coordinator retire K-1 --keep-task task-held-2 --keep-task task-held-1 --confirm-no-children --confirm-no-publishes
+check "round2 retire: the entry records retired_by retire and the kept ids, sorted" \
+  jq -e '.["K-1"].state == "retired" and .["K-1"].retired_by == "retire" and .["K-1"].kept_tasks == ["task-held-1","task-held-2"]' "$kt"
+check "round2 retire: a retire with no kept id stores an empty kept_tasks" \
+  retire_as "$kt" "$kw" "$kr" K-2 coordinator retire K-2 --confirm-no-children --confirm-no-publishes
+check "round2 retire: the empty list is recorded with retired_by retire" \
+  jq -e '.["K-2"].retired_by == "retire" and .["K-2"].kept_tasks == []' "$kt"
+# A legacy entry (retired before retired_by existed) stays without retired_by: a retire on it is a
+# no-op, so the teardown reads its kind as unknown rather than inferring one from successor.
+lg=$tmp/legacy-coord.json
+cat >"$lg" <<'JSON'
+{ "L-1": { "state": "retired", "draining": true, "generation": 1, "started_at": "2020-01-01T00:00:00Z", "cancel_count": 0, "successor": "C" } }
+JSON
+check "legacy: a retire on a legacy retired entry is accepted as a no-op" \
+  retire_as "$lg" "$kw" "$kr" L-1 coordinator retire L-1 --confirm-no-children --confirm-no-publishes
+check "legacy: the entry keeps its successor and gains no retired_by" \
+  jq -e '.["L-1"].successor == "C" and (.["L-1"] | has("retired_by") | not)' "$lg"
+check "round2 takeover: the predecessor records retired_by takeover" \
+  jq -e '.P.retired_by == "takeover" and .P.successor == "C"' "$flow"
+check "round2 abort: the bound candidate records retired_by abort" \
+  jq -e '.R.retired_by == "abort" and .R.state == "retired"' "$ab"
+expect_allow "round2 retire guard: an active coordinator may retire with kept task ids" "$COORD" \
+  "$(bash_call 'playbook-registry.sh coordinator retire T-1 --keep-task task-held-1 --confirm-no-children --confirm-no-publishes')" \
+  "${rg_t1[@]}"
+# Finding 1: the takeover record never carries a Takeover complete line, and the line names its thread.
+check "round2 f1: the takeover record never carries a Takeover complete line" \
+  grep -q -F -- 'This record never carries a `Takeover complete` line' "$sr"
+check "round2 f1: a Takeover complete line that names another thread makes the record invalid" \
+  grep -q -F -- 'a line that names another thread makes the record invalid' "$sr"
+check "round2 f1: the successor's last check writes the marker with its own thread id" \
+  grep -q -F -- 'adds `Takeover complete: <this thread id> <ISO 8601 with offset>`' "$sr"
+check "round2 f1: a repair that names another Active coordinator drops the marker" \
+  grep -q -F -- 'A repair that names another Active coordinator also removes any `Takeover complete` line' "$sr"
+check "round2 f1: a marker naming a predecessor never finishes this thread's takeover" \
+  grep -q -F -- "a marker that names a predecessor never finishes this thread's takeover" "$sk"
+check "round2 f1: no bare Takeover complete marker without a thread id is left" \
+  lacks 'Takeover complete:`' "$sr" "$hf" "$rt" "$sk"
+# Finding 3: recovery visits every unfinished ledger key, so a key whose old task is already gone resumes.
+check "round2 f3: recovery visits the listed tasks and every unfinished ledger key" \
+  grep -q -F -- 'The keys a run visits are the union of two sets' "$sr"
+check "round2 f3: an interrupted delete is found through its verified line" \
+  grep -q -F -- 'stopped before its `recreated` line no longer lists that task' "$sr"
+check "round2 f3: a verified key whose replacement is not listed is a conflict" \
+  grep -q -F -- 'and the recorded `<new-id>` is not listed, with or without the old task: conflict.' "$sr"
+check "round2 f3: a pending key whose old task is gone is a conflict, never a create" \
+  grep -q -F -- 'and the old task is not listed: conflict.' "$sr"
+check "round2 f3: the replacement is checked for id, binding, title and fingerprint" \
+  grep -q -F -- 'covers its `<new-id>` from the line, its binding to the successor, its title, and the fingerprint on the line' "$sr"
+# Finding 2: the teardown reads retired_by and kept_tasks, deletes by kind, and never needs the record.
+check "round2 f2: the kind of retirement is read from retired_by" \
+  grep -q -F -- "The entry's \`retired_by\` gives the kind of retirement" "$rt"
+check "round2 f2: a takeover is a takeover retirement that deletes nothing" \
+  grep -q -F -- '`takeover` is a **takeover retirement**' "$rt"
+check "round2 f2: an aborted candidate is not a takeover retirement and moved no task" \
+  grep -q -F -- '`abort` is an **aborted candidate**. It never took over, so no successor check ran for it and it moved no scheduled task' "$rt"
+check "round2 f2: the abort wording no longer says the candidate moved this thread's tasks" \
+  lacks "aborted handoff's candidate, has already moved" "$rt"
+check "round2 f2: a takeover retirement reports leftover tasks and deletes none" \
+  grep -q -F -- 'Delete nothing here. Report each task still bound to this thread as `leftover`' "$rt"
+check "round2 f2: retire is a slice retirement that deletes by listing and kept ids" \
+  grep -q -F -- '`retire` is a **slice retirement**' "$rt"
+check "round2 f2: a slice teardown keeps every kept task" \
+  grep -q -F -- "except the heartbeat and every id in the entry's \`kept_tasks\`" "$rt"
+check "round2 f2: an unregistered thread takes its kept ids from its final record" \
+  grep -q -F -- "its \`kept_tasks\` are the held ids of its final record in this run's context" "$rt"
+check "round2 f2: an ambiguous listed task is kept and reported" \
+  grep -q -F -- 'A listed task with no readable id or binding is ambiguous: keep it and report it.' "$rt"
+check "round2 f2: a retire with neither retired_by nor successor is unknown, so nothing is deleted" \
+  grep -q -F -- 'An entry with neither `retired_by` nor `successor` was retired before that field existed' "$rt"
+check "legacy: an entry with successor but no retired_by is unknown, and the teardown keeps every task" \
+  grep -q -F -- 'including a legacy entry such as `{"state":"retired","successor":"C"}`: its `successor` does not name the kind' "$rt"
+check "legacy: any missing or unrecognized retired_by is unknown, not only a missing one" \
+  grep -q -F -- 'is missing or is not `retire`, `takeover` or `abort`' "$rt"
+check "legacy: an unknown kind keeps the heartbeat and stops before step d" \
+  grep -q -F -- 'For any unknown kind, delete nothing, keep every task including the heartbeat, report `teardown incomplete: retirement kind unknown`, and stop before step d.' "$rt"
+check "kept heartbeat: a kept heartbeat is not deleted and is reported as intentionally kept" \
+  grep -q -F -- 'A kept heartbeat is not deleted, and the report says it is intentionally kept.' "$rt"
+check "kept heartbeat: the heartbeat delete skips the kept ids of step c" \
+  grep -q -F -- 'unless its id is one of the kept ids named in step c' "$rt"
+check "round2 f2: the retire passes the held ids as --keep-task" \
+  grep -q -F -- '--keep-task <id> ... --confirm-no-children --confirm-no-publishes' "$rt"
+check "round2 f2: the teardown makes no registry write and reads no shift record" \
+  grep -q -F -- 'It makes no registry write and reads no shift record.' "$rt"
+check "round2 f2: the final delta is reported in the reply, since a retired shell cannot post it" \
+  grep -q -F -- "Give the final delta report in this turn's reply. A retired shell cannot post it." "$rt"
+check "round2 f2: the README teardown row names the takeover case too" \
+  grep -q -F -- 'a takeover-retirement teardown deletes only the heartbeat' "$readme"
+# Finding 4: the migration installs v3 with the gate step, and the rollout names v3.
+check "round2 f4: the migration schedules the heartbeat from the v3 template" \
+  grep -q -F -- '3. The operator schedules a new heartbeat from the v3 template' "$hbref"
+check "round2 f4: the migrated prompt must carry the Shift-end and handoff gate step" \
+  grep -q -F -- 'A prompt without the "Shift-end and handoff gate" step is not v3' "$hbref"
+check "round2 f4: the wakeup rollout names v3" \
+  grep -q -F -- 'removes every legacy schedule before v3 is adopted' "$skill"
+check "round2 f4: no migration or rollout text installs or adopts v2" \
+  lacks 'from the v2 template|before v2 is adopted' "$hbref" "$skill" "$rt"
+# Abort: the abort record drops a pending renewal too, so the 60-minute fallback cannot reopen the handoff.
+check "round2 abort: the abort record drops any Rotation pending line" \
+  grep -q -F -- 'Post the record without the `Handoff` line and without any `Rotation pending` line' "$hf"
+check "round2 abort: the record rules list the abort record's removals" \
+  grep -q -F -- 'An **abort record** (`handoff.md`, Abort, step 3) removes the `Handoff` line and any `Rotation pending` line' "$sr"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
