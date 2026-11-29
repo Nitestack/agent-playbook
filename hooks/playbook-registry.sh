@@ -355,11 +355,19 @@ coordinator_retire() {
   printf 'retired: %s\n' "$tid"
 }
 
-# status [thread-id]: the lifecycle state of a coordinator, read only.
+# status [thread-id]: the lifecycle state of a coordinator, read only. Success prints the
+# state (exit 0). A failure exits 1 and prints one of these on stderr; callers tell them
+# apart by the text:
+#   no coordinator registry at <path>                 the file is absent: confirmed unregistered
+#   thread <id> is not registered                     the file is valid and has no entry: confirmed unregistered
+#   cannot read or parse the coordinator registry ... unknown: stop and report, never unregistered
+# Any other failure (for example, no caller thread id) is unknown as well.
 status() {
   local tid=${1:-}
   [ -n "$tid" ] || tid=$(require_caller)
-  [ -r "$coordinators" ] || die "no coordinator registry at $coordinators"
+  [ -e "$coordinators" ] || die "no coordinator registry at $coordinators"
+  jq -e 'type == "object"' "$coordinators" >/dev/null 2>&1 \
+    || die "cannot read or parse the coordinator registry at $coordinators"
   jq -e --arg t "$tid" 'has($t)' "$coordinators" >/dev/null 2>&1 \
     || die "thread $tid is not registered"
   jq -r --arg t "$tid" --arg now "$(now_iso)" "$JQ_STATE"'

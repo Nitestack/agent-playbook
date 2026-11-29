@@ -603,6 +603,33 @@ check "renew: keeps cancel_count and slice" jq -e '.["L-1"].cancel_count == 2 an
 check "renew: keeps the coordinator active" jq -e '.["L-1"].state == "active" and .["L-1"].draining == false' "$ren"
 as_thread "$ren" L-1 status >"$tmp/status-2"
 check "status: a fresh shift is not due for rotation" grep -qx 'ROTATE_DUE: no' "$tmp/status-2"
+# status_fails <name> <stderr pattern> <registry>: status must exit 1 with that message.
+status_fails() {
+  local name=$1 pat=$2 reg=$3 rc=0
+  as_thread "$reg" T-9 status >/dev/null 2>"$tmp/status-err" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -q -- "$pat" "$tmp/status-err"; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    echo "FAIL: $name -- exit $rc: $(cat "$tmp/status-err")"
+  fi
+}
+# A confirmed absent registry, an unusable one and a valid one without the thread are
+# three different answers. Only the first and third mean "unregistered".
+status_fails "status: an absent registry is reported as absent" "no coordinator registry at" "$tmp/absent-registry.json"
+printf '{"T-9": ' >"$tmp/broken-registry.json"
+status_fails "status: a registry that does not parse is reported as unreadable" \
+  "cannot read or parse the coordinator registry" "$tmp/broken-registry.json"
+mkdir "$tmp/dir-registry.json"
+status_fails "status: a registry that is a directory is reported as unreadable" \
+  "cannot read or parse the coordinator registry" "$tmp/dir-registry.json"
+status_fails "status: a valid registry without the thread says not registered" \
+  "thread T-9 is not registered" "$ren"
+printf '{"T-9": {"state": "retired", "draining": true, "retired_at": "2020-01-01T00:00:00Z"}}\n' \
+  >"$tmp/retired-registry.json"
+as_thread "$tmp/retired-registry.json" T-9 status >"$tmp/status-retired" 2>&1
+check "status: a retired thread exits 0" as_thread "$tmp/retired-registry.json" T-9 status
+check "status: a retired thread prints its state" grep -qx 'state: retired' "$tmp/status-retired"
 as_thread "$ren" L-1 drain M-ESC --cancelled >"$tmp/drain-esc" 2>&1
 check "drain: prints the drain deadline" grep -q '^drain_deadline: ' "$tmp/drain-esc"
 check "drain: escalates an owner whose shifts keep getting cancelled" grep -q '^ESCALATE_OWNER' "$tmp/drain-esc"

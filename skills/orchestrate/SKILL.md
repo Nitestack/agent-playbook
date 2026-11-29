@@ -12,7 +12,6 @@ An orchestrator is a **dispatcher, not a mechanic**. It owns scheduling, triage,
 - A shift **renews** when any trigger fires:
   - `shift_age >= 6h`, or
   - the thread's size passes `runs >= 60` or `items >= 600` since the generation's baseline.
-  Dispatch and compaction counts count only where the host reports them per generation (`references/rotation.md`).
 - The heartbeat runs the rotation pass every time (`references/rotation.md`) from host facts, so renewal needs no registry entry. Renewal is automatic and proactive, one per trigger, and it never waits for the thread to break. Section 5 says how.
 - A **complete slice retires** the coordinator instead (section 5, "Shift End").
 
@@ -122,7 +121,7 @@ Use this when the host can refresh context in the same thread (a fresh-context s
 The thread ID, guard registration, PR watches, heartbeat, side chat and live child callbacks all carry over. Healthy workers are not drained.
 
 ### Shift End: Retire
-When the slice is complete, the coordinator retires itself. The owner never unregisters it by hand. Follow `references/rotation.md`, "Slice complete: retire". The command is `playbook-registry.sh coordinator retire <thread-id> --confirm-no-children --confirm-no-publishes`. It refuses while any worker or review child is registered, and the two flags say that you checked the host's task listing and the publish records first.
+When the slice is complete, the coordinator retires itself. The owner never unregisters it by hand. Follow `references/rotation.md`, "Slice complete: retire". A successful retire is terminal: the pass then runs teardown only. The command is `playbook-registry.sh coordinator retire <thread-id> --confirm-no-children --confirm-no-publishes`. It refuses while any worker or review child is registered, and the two flags say that you checked the host's task listing and the publish records first.
 
 ### Fallback: Fenced New-Thread Rotation
 Use this only when the thread identity must change: the host lacks fresh context, the thread is wedged, or the model must switch.
