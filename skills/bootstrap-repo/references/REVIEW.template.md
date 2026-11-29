@@ -25,7 +25,7 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 
 - **Verdict:** `APPROVE`, `REQUEST_CHANGES` or `BLOCKED`. The first five lines are the record lines of `blind-review` section 5, in that order: `Verdict:`, `Tuple:`, `Reviewer:`, `Severity bar:`, `Read scope:`.
 - **Tuple:** `<PR> <base_oid>..<head_oid>`
-- **Reviewer:** `<provider> / <model> / <effort>`, the public label copied from the `Reviewer:` line in the brief. The launch route in the brief is private and is not posted.
+- **Reviewer (returned to the coordinator):** `<provider> / <model> / <effort> (<route>)`, copied verbatim from the `Reviewer:` line in the brief, launch route included. The coordinator matches it against the brief. This returned line is private and is never posted.
 - **Severity bar:** `<HIGH|MED|LOW> (source: <source>)`, copied from the `Severity bar:` line in the brief.
 - **Read scope:** `snapshot <root>; .git reads: none`, where `<root>` is the snapshot root the brief named.
 - **Verified Scope:** the files read and the commands run, each with its exit code, and the adversarial probes requested for the touched areas (`unmeasured`) or run.
@@ -33,5 +33,15 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 - **Class checklist:** each defect class of the brief, as `clean (<citation>)` or the finding IDs in it. Walk: `blind-review` section 4.
 - **Findings (defects only, numbered):** `F<n> [HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix, evidence`. A `HIGH` or `MED` blocks only with evidence; otherwise it is a question `[Q, suspected ...]`. A `LOW` needs no evidence and blocks only when the bar is `LOW`. A `NIT` never blocks. `pre-existing` code outside a changed hunk does not block. Severity scale and proof gate: `blind-review` section 4b.
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
+
+The coordinator posts the verdict in public form: `record verdict-comment` removes the launch route from the Reviewer line, so the PR shows the public label only. Posted example:
+
+```
+Verdict: APPROVE
+Tuple: <PR> <base_oid>..<head_oid>
+Reviewer: <provider> / <model> / <effort>
+Severity bar: <HIGH|MED|LOW> (source: <source>)
+Read scope: snapshot <root>; .git reads: none
+```
 
 A verdict without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid. A verdict counts only for the tuple it names.
