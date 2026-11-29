@@ -44,9 +44,13 @@ Confirm the state first: `gh pr view <pr> -R <owner>/<repo> --json state,mergeCo
 
 ```bash
 git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>   # explicit refspec: a bare fetch can leave origin/<default> stale
+oid=$(git -C "<worktree>" rev-parse --verify origin/<default>)
+fh=$(git -C "<worktree>" rev-parse --verify FETCH_HEAD)   # require $fh to equal $oid; stop the audit otherwise
 gh pr view <pr> -R <owner>/<repo> --json mergeCommit,baseRefName --jq '[.mergeCommit.oid, .baseRefName] | @tsv'   # first field must equal M, second must equal <default>
-git -C "<worktree>" merge-base --is-ancestor "$M" "origin/<default>"
+git -C "<worktree>" merge-base --is-ancestor "$M" "$oid"
 ```
+
+The audit reads no policy. It checks ancestry against the captured `$oid`, and it never re-resolves FETCH_HEAD or `origin/<default>` after that comparison.
 
 `P` must equal `<expected_base_oid>`. If it does not, the merge landed on a moved base: an incident (below).
 

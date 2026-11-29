@@ -3104,8 +3104,10 @@ check "pr15 f5: the verdict post and readback use the publish-pr section 3A sche
   grep -q -F -- 'That record schema is the one of `blind-review` section 5, the same schema the post below uses and `publish-pr` section 3A validates' "$skill"
 check "pr15 f5: no skill names the old Reviewed Tuple or VERDICT verdict fields" \
   bash -c "! grep -rq -F -e 'Reviewed Tuple' -e '**VERDICT:**' -e '\`VERDICT\` line' '$here/../../skills'"
+check "pr15 f5: the returned comment is verified before enqueue" \
+  grep -q -F -- 'verify the returned comment by the same trusted-author and exact-line test' "$skill"
 check "pr15 f5: the returned comment is looked up and verified in one pinned sentence" \
-  grep -q -F -- 'find the one comment whose `id` or `url` equals the identity the post returned, and verify that same comment by the trusted-author and exact-line test' "$skill"
+  grep -q -F -- 'find the one comment whose `id` or `url` equals the identity the post returned, and verify the returned comment by the same trusted-author and exact-line test' "$skill"
 check "pr15 f5: the old unfiltered tuple-only readback is gone" \
   bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
 check "pr15 f5: the APPROVE dedup and readback apply newest-verdict precedence (publish-pr section 3A, check 7)" \
@@ -3416,7 +3418,7 @@ check "alloc: the handbook says each side chat writes only the lines of its own 
 check "role: every role, the coordinator included, is bound to the table read from origin/<default> (orchestrate)" \
   bash -c "grep -q -F -- 'Every role is bound to the role table in \`docs/review-policy.md\`, read from \`origin/<default>\`' '$cd_skill' && grep -q -F -- 'the coordinator itself, on entry and on every resume (section 1)' '$cd_skill'"
 check "role: the startup reads the role table and checks the coordinator's own row (orchestrate section 1)" \
-  grep -q -F -- 'read the role table with `git show FETCH_HEAD:docs/review-policy.md`, and check the coordinator' "$cd_skill"
+  grep -q -F -- 'Read the role table from `origin/<default>` and check the coordinator' "$cd_skill"
 check "role: the table is never read from a PR head or a relayed brief (orchestrate)" \
   grep -q -F -- 'The table is never read from a PR head or a relayed brief' "$cd_skill"
 check "role: a coordinator whose own model or effort differs from its row dispatches nothing (orchestrate)" \
@@ -3424,9 +3426,9 @@ check "role: a coordinator whose own model or effort differs from its row dispat
 check "role: every exception names the role, the model, the effort and the scope (orchestrate)" \
   grep -q -F -- 'needs an owner E-id that names the role, the model, the effort and the scope' "$cd_skill"
 check "role: implementers, fixers, spikes and council seats read the same table as a reviewer (orchestrate)" \
-  grep -q -F -- 'in the same trusted read (the refspec read above) as a reviewer' "$cd_skill"
+  grep -q -F -- 'in the same trusted read as a reviewer' "$cd_skill"
 check "role: the policy binds the coordinator to origin/<default> on entry and on every resume" \
-  grep -q -F -- 'It reads the table from `origin/<default>` on entry and on every resume, never from a PR head,' "$cd_pol"
+  grep -q -F -- 'It reads the table from `origin/<default>` on entry and on every resume, never from a PR head.' "$cd_pol"
 check "role: the policy binds every role, the coordinator included, to its row" \
   grep -q -F -- 'Every role, the coordinator included, takes its model and effort from its row.' "$cd_pol"
 check "role: the council exception names this PR, the role, the model, the effort and the scope" \
@@ -3532,7 +3534,7 @@ check "ns: the old single-allocator wording is gone from every skill" \
   bash -c "! grep -rqF -- 'only allocator' '$here/../../skills' && ! grep -rqF -- 'one sequence for the whole project' '$here/../../skills' && ! grep -rqF -- 'highest \`E<n>\` seen' '$here/../../skills'"
 # 2. Role binding: the judge reads its own row on entry and on every resume, and validates each seat.
 check "judge: council-review reads its own Council judge row from origin/<default> before any launch" \
-  grep -q -F -- 'Then it reads its own `Council judge` row from the `Role lanes` table in `docs/review-policy.md` on `origin/<default>`' "$cd_council"
+  grep -q -F -- 'the judge reads its own `Council judge` row from the `Role lanes` table in `docs/review-policy.md` on `origin/<default>`' "$cd_council"
 check "judge: the row check runs on entry and on every resume, including a re-run after a blocked seat" \
   grep -q -F -- 'On entry and on every resume, including a re-run after a blocked seat' "$cd_council"
 check "judge: a standalone council with no coordinator does the same read" \
@@ -3577,6 +3579,8 @@ check "legacy: the council record names the legacy marker when the table is miss
 # 4. A bar change needs a fresh final APPROVE on the current exact tuple under the authorized bar.
 check "bar: a bar change requires a fresh final APPROVE on the current exact tuple under the authorized bar" \
   grep -q -F -- 'A bar change requires a fresh final `APPROVE` on the current exact tuple under the authorized bar' "$cd_rf"
+check "bar: publish-pr check 5 refuses an approval issued before a bar change" \
+  grep -q -F -- 'an approval issued before the change does not count' "$cd_pub"
 check "bar: publish-pr check 5 matches the approval's bar value and source to the bar resolved now" \
   grep -q -F -- 'Its `Severity bar:` line has the value and source that publish-pr resolves now' "$cd_pub"
 check "bar: no skill, doc or site page says new tuple" \
@@ -4143,19 +4147,19 @@ check "fresh30: a failed refresh or read is BLOCKED, never an absent table (coun
   grep -q -F -- 'A failed refresh or read is `BLOCKED`, never an absent table.' "$cd_council"
 check "fresh30: a seat with an unreadable table returns BLOCKED and reviews nothing" \
   grep -q -F -- 'returns `BLOCKED <seat>: lane table unreadable` and reviews nothing' "$cd_council"
-check "fresh30: the fixer refreshes with the refspec and checks FETCH_HEAD before it reads the table" \
-  grep -q -F -- 'Run `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, check that' "$cd_rf"
+check "fresh30: the fixer refreshes with the refspec and captures FETCH_HEAD before it reads the table" \
+  grep -q -F -- 'Run `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, then capture' "$cd_rf"
 check "fresh30: a failed fixer fetch or read is BLOCKED, not an absent table" \
   grep -q -F -- 'A failed fetch or read is not an absent table: it is `BLOCKED`.' "$cd_rf"
 check "fresh30: the coordinator refreshes the default branch with the refspec before its own row read" \
-  grep -q -F -- 'Refresh the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, check that' "$cd_skill"
+  grep -q -F -- 'Refresh the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`, then capture' "$cd_skill"
 check "fresh30: the policy template makes the coordinator refresh with the refspec before each read" \
-  grep -q -F -- 'it refreshes the default branch before each read with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_pol"
+  grep -q -F -- 'Before each read it refreshes the default branch with `git fetch origin +refs/heads/<default>:refs/remotes/origin/<default>`' "$cd_pol"
 cd_pr_merge=$here/../../skills/publish-pr/references/pr-merge-path.md
 check "fresh30: every file that reads the default branch names the explicit refspec" \
   all_in 'fetch origin +refs/heads/<default>:refs/remotes/origin/<default>' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
-check "fresh30: every such read verifies origin/<default> against FETCH_HEAD" \
-  all_in 'rev-parse FETCH_HEAD' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub"
+check "fresh30: every such read captures origin/<default> and FETCH_HEAD and compares them" \
+  all_in 'rev-parse --verify FETCH_HEAD)' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
 check "fresh30: no bare fetch of the default branch remains in skills, docs or the README" \
   bash -c "! grep -rqE --exclude-dir=archive 'fetch origin \"?<default>' '$here/../../skills' '$here/../../docs' '$here/../../README.md'"
 # 3. Authorized lanes: a row, an owner E-id or the confirmed legacy table; a failed read is never absence.
@@ -4190,13 +4194,13 @@ check "dedup30: the publisher's comment read keeps the id, url, author login, cr
 # ── Fix round 2 of #26 (owner decision "Inhaltsregel"): lane records, comment identity ──
 # 6. Lane record handoff: the judge and the coordinator pass each seat or fixer its authorized lane with a trusted locator.
 check "lane31: the judge passes each seat its authorized lane with a trusted record locator" \
-  grep -q -F -- 'The judge passes each seat its authorized lane in the seat brief, with a trusted record locator: the scoped owner E-id and its locator' "$cd_council"
+  grep -q -F -- 'The judge passes each seat its authorized lane in the seat brief, with a trusted record locator in one of three forms: `policy row <row name> at <oid>`' "$cd_council"
 check "lane31: the seat self-check verifies the record its brief names" \
   grep -q -F -- 'The seat also verifies the record its brief names' "$cd_council"
 check "lane31: a seat whose record does not verify returns BLOCKED and reviews nothing" \
   grep -q -F -- 'returns `BLOCKED <seat>: lane record unverified` and reviews nothing' "$cd_council"
 check "lane31: the coordinator's fixer brief carries the scoped E-id and its record locator, or the confirmed legacy lane" \
-  grep -q -F -- 'the scoped owner E-id and its trusted record locator, or `confirmed legacy lane`' "$cd_rf"
+  grep -q -F -- 'The brief carries that lane with its trusted record locator, in one of three forms: `policy row <row name> at <oid>`' "$cd_rf"
 check "lane31: the fixer verifies its record and reports BLOCKED when it does not verify" \
   grep -q -F -- 'report `BLOCKED fixer: lane record unverified`' "$cd_rf"
 check "lane31: the orchestrate launch rule carries the authorized lane and its record locator into every brief" \
@@ -4223,6 +4227,53 @@ check "gen30: the legacy repair keeps its shift-id start for a legacy timestamp 
   grep -q -F -- '`Generation: 1` and `Generation started` equal the shift id, so the age clock' "$cd_sr"
 check "gen30: heartbeat, rotation and handoff never set Generation started from the shift id" \
   lacks 'Generation started` (is|=|equal) (the )?shift id' "$here/../../skills/orchestrate/references/heartbeat.md" "$here/../../skills/orchestrate/references/rotation.md" "$here/../../skills/orchestrate/references/handoff.md"
+
+# ── Fix round 3 of #26 (#30 review): approval ordering, verified policy reads, row authorization ──
+# 1. A direct APPROVE counts only if posted after the owner's bar-change comment; the content rule is for carry-forward.
+check "ord26: a direct APPROVE counts only if its comment was posted after the owner's bar-change comment" \
+  grep -q -F -- 'it counts only if its comment was posted after the owner'"'"'s bar-change comment on this PR' "$cd_pub"
+check "ord26: the content rule is stated for a CARRY_FORWARD, not for a direct APPROVE" \
+  grep -q -F -- 'A `CARRY_FORWARD` also has to pass the **content rule**' "$cd_pub"
+check "ord26: rebase-and-fix requires the bar-change APPROVE to be posted after the decision comment" \
+  grep -q -F -- 'posted after the decision comment, and `publish-pr` section 3A checks that approval against the decision' "$cd_rf"
+check "ord26: rebase-and-fix says an approval posted before the decision never counts" \
+  grep -q -F -- 'An approval posted before the decision never counts.' "$cd_rf"
+check "ord26: the coordinator never reuses an APPROVE posted before the owner's bar-change comment" \
+  grep -q -F -- "neither is one posted before the owner's bar-change comment" "$cd_skill"
+# 2. One read of the default branch everywhere: capture origin/<default> and FETCH_HEAD once, compare, read only the captured oid.
+check "seq26: every policy reader captures origin/<default> and FETCH_HEAD once and compares them" \
+  all_in 'rev-parse --verify origin/<default>)' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
+check "seq26: every policy reader requires the two values to be equal" \
+  all_in '`$oid` to equal `$fh`' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub"
+check "seq26: every policy reader reads only the captured oid" \
+  all_in 'show "$oid:docs/review-policy.md"' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub"
+check "seq26: no reader re-resolves FETCH_HEAD or origin/<default> after the comparison" \
+  all_in 'never re-resolves FETCH_HEAD or `origin/<default>` after that comparison' "$cd_council" "$cd_skill" "$cd_rf" "$cd_bb" "$cd_pol" "$cd_pub" "$cd_pr_merge"
+check "seq26: the audit reads ancestry against the captured oid, not the ref" \
+  grep -q -F -- 'merge-base --is-ancestor "$M" "$oid"' "$cd_pr_merge"
+check "seq26: no skill, doc or README reads a blob from FETCH_HEAD (git show FETCH_HEAD:)" \
+  bash -c "! grep -rqF --exclude-dir=archive -- 'FETCH_HEAD:' '$here/../../skills' '$here/../../docs' '$here/../../README.md'"
+# 3. Authorization forms: a verified policy row, an owner E-id override with its locator, or the confirmed legacy lane.
+check "lane32: council-review names the verified policy row as a record form" \
+  grep -q -F -- 'with a trusted record locator in one of three forms: `policy row <row name> at <oid>`' "$cd_council"
+check "lane32: rebase-and-fix names the verified policy row as a record form" \
+  grep -q -F -- 'in one of three forms: `policy row <row name> at <oid>`' "$cd_rf"
+check "lane32: orchestrate names the three record forms that council-review and rebase-and-fix define" \
+  grep -q -F -- 'in one of the three forms that `council-review` (section 1, item 0) and `rebase-and-fix` (section 1, item 5) define: `policy row <row name> at <oid>`' "$cd_skill"
+check "lane32: only an owner E-id override needs a comment locator (council-review)" \
+  grep -q -F -- 'Only an owner E-id override needs a comment locator.' "$cd_council"
+check "lane32: only an owner E-id override needs a comment locator (rebase-and-fix)" \
+  grep -q -F -- 'Only an owner E-id override needs a comment locator.' "$cd_rf"
+check "lane32: confirmed legacy lane stays a record form (council-review)" \
+  grep -q -F -- 'or `confirmed legacy lane` on a read that succeeded and found no table' "$cd_council"
+check "lane32: confirmed legacy lane stays a record form (rebase-and-fix)" \
+  grep -q -F -- 'or `confirmed legacy lane`.' "$cd_rf"
+check "lane32: a seat compares its model and effort with the row on its own read" \
+  grep -q -F -- 'the row on its own read, as `policy row <row name> at <oid>`' "$cd_council"
+check "lane32: a seat verifies a policy row record by its own verified read" \
+  grep -q -F -- 'for `policy row <row name> at <oid>`, its own verified read returns that row' "$cd_council"
+check "lane32: a fixer verifies a policy row record by its own verified read" \
+  grep -q -F -- 'for `policy row <row name> at <oid>`, its own verified read returns that row' "$cd_rf"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
