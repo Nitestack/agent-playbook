@@ -3051,6 +3051,8 @@ check "pr15 f5: the returned comment is verified before enqueue" \
   grep -q -F -- 'verify the returned comment by the same trusted-author and exact-line test' "$skill"
 check "pr15 f5: the old unfiltered tuple-only readback is gone" \
   bash -c "! grep -q -F -- 'confirm one contains the tuple' '$skill'"
+check "pr15 f5: the APPROVE dedup and readback apply newest-verdict precedence (publish-pr section 3A, check 7)" \
+  grep -q -F -- 'The APPROVE must also be the newest verdict for the tuple (`publish-pr` section 3A, check 7)' "$skill"
 
 # ── Fix round 3 for PR #15: legacy schedules, unknown registry state, failed reads ──
 hbref=$here/../../skills/orchestrate/references/heartbeat.md
