@@ -2599,8 +2599,8 @@ check "council: a cap escalation holds when unanswered, also without a scope tra
   grep -q -F -- 'The default when unanswered is **HOLD**, also when no scope trade-off is involved' "$cr"
 check "council: a cycle past the cap cites its owner decision id before it launches" \
   grep -q -F -- 'Any answer that launches a cycle past the cap cites its E-id, recorded before that cycle launches' "$cr"
-check "council: the trade-off escalation is numbered and holds until answered" \
-  grep -q -F -- 'with a `(Recommended)` default for each item. **HOLD** until the owner answers' "$cr"
+check "council: the trade-off escalation is numbered, offers a (Recommended) option and holds until answered" \
+  grep -q -F -- 'with a `(Recommended)` option for each item. An unanswered item stays HOLD' "$cr"
 check "council: the seat-failure escalation is a numbered owner decision that holds" \
   grep -q -F -- '1. replace the seat, 2. accept a reduced quorum' "$cr"
 check "council: the summary records the cumulative cycle count and the open E-ids or HOLD" \
@@ -3275,6 +3275,325 @@ check "f8: rotation says status reads the registry once" \
   grep -q -F -- '`status` reads the registry once and checks membership and reports from that same copy' "$rot"
 check "f8: rotation says only an explicit missing key is unregistered" \
   grep -q -F -- 'Only an explicit missing key is unregistered.' "$rot"
+# ── Coordinator discipline: role lanes, owner decisions, status evidence, review briefs ──
+# Text-match cases for the rules written in the orchestrate, council-review, browser-verify,
+# blind-review, rebase-and-fix and bootstrap-repo skills. Each phrase is the exact wording of
+# its rule, so a rule that is reworded fails here until its case is updated on purpose.
+cd_skill=$here/../../skills/orchestrate/SKILL.md
+cd_dec=$here/../../skills/orchestrate/references/owner-decisions.md
+cd_dc=$here/../../skills/orchestrate/references/decisions-chat.md
+cd_pol=$here/../../skills/bootstrap-repo/references/review-policy.template.md
+cd_orch=$here/../../skills/bootstrap-repo/references/orchestration.template.md
+cd_council=$here/../../skills/council-review/SKILL.md
+cd_bv=$here/../../skills/browser-verify/SKILL.md
+cd_bb=$here/../../skills/blind-review/SKILL.md
+cd_rf=$here/../../skills/rebase-and-fix/SKILL.md
+# #20: role lanes. The coordinator reads the table and never writes it; a costlier lane needs an E-id.
+check "c20: the policy has a role table with coordinator, implementer, reviewer, judge and seat rows" \
+  bash -c "grep -q -F -- '## Role lanes' '$cd_pol' && grep -q -F -- '| Coordinator |' '$cd_pol' && grep -q -F -- '| Implementer |' '$cd_pol' && grep -q -F -- '| Reviewer |' '$cd_pol' && grep -q -F -- '| Council judge |' '$cd_pol' && grep -q -F -- '| Council seat, default |' '$cd_pol'"
+check "c20: the coordinator reads the role table and never writes it" \
+  grep -q -F -- 'Reads this table and never writes it.' "$cd_pol"
+check "c20: a costlier lane needs an owner E-id that names the role, the model, the effort and the scope" \
+  grep -q -F -- 'each need an owner E-id that names the role, the model, the effort and the scope' "$cd_pol"
+check "c20: an E-id never carries over to another PR" \
+  grep -q -F -- 'An E-id never carries over to another PR.' "$cd_pol"
+check "c20: a quota shortage is a HOLD that never moves a role up" \
+  grep -q -F -- 'HOLD and ask the owner. Never move a role up to a costlier lane.' "$cd_pol"
+check "c20: the default council is exactly one top-tier seat at medium effort" \
+  grep -q -F -- 'Exactly one seat on the top-tier model at `medium` effort.' "$cd_pol"
+check "c20: the role table names the council seat default" \
+  grep -q -F -- '`<top-tier model id>` for exactly one seat; the reviewer lane for every other seat' "$cd_pol"
+check "c20: the orchestrate role boundary carries the role lanes and the costlier-lane E-id rule" \
+  bash -c "grep -q -F -- '**Role lanes.**' '$cd_skill' && grep -q -F -- 'the coordinator never writes that table' '$cd_skill' && grep -q -F -- 'needs an owner E-id that names the role, the model, the effort and the scope' '$cd_skill' && grep -q -F -- 'it never moves a role up to a costlier lane' '$cd_skill'"
+check "c20: a council record lists each seat's model, effort, lane and authorizing row or E-id" \
+  grep -q -F -- '<seat>: <model> / <effort> / <lane> (authorized by <policy row or E-id>)' "$cd_council"
+check "c20: the council default is exactly one top-tier seat at medium effort" \
+  grep -q -F -- 'exactly one seat on the top-tier model at `medium` effort' "$cd_council"
+check "c20: a council is not silently extended: a costlier seat needs an E-id for this PR" \
+  grep -q -F -- 'that names this PR, the role, the model, the effort and the scope' "$cd_council"
+check "c20: the review brief carries the Defect classes line from the same policy read" \
+  grep -q -F -- 'The brief also carries the policy' "$cd_skill"
+check "c20: the policy template defines the Defect classes line as the review checklist" \
+  grep -q -F -- '**Defect classes.** The checklist that every full review walks' "$cd_pol"
+check "c20: a fix child launch checks the trend stop first" \
+  grep -q -F -- 'Also check the trend stop in that section before launching a fix child' "$cd_skill"
+# #21: status lines cite a record, UI verdicts need browser evidence, verdicts are not acceptance.
+check "c21: a status line cites its record, and reads unknown without one" \
+  bash -c "grep -q -F -- '**Status lines cite a record.**' '$cd_skill' && grep -q -F -- 'write \`unknown\`, never \`running\` or \`done\`' '$cd_skill'"
+check "c21: a reviewer, council or UI verdict is never reported as owner acceptance (orchestrate)" \
+  grep -q -F -- 'is never reported as owner acceptance' "$cd_skill"
+check "c21: a reviewer, council or UI verdict is not owner acceptance (owner-decisions)" \
+  grep -q -F -- 'A reviewer verdict, a council verdict and a UI verdict are not owner acceptance.' "$cd_dec"
+check "c21: a UI verdict counts only with browser evidence on the exact candidate build" \
+  grep -q -F -- 'A UI verdict counts only with this evidence on the exact candidate build: the build SHA, the routes checked, and screenshot paths or a recording.' "$cd_bv"
+check "c21: a headless curl or an HTTP 200 is not UI evidence (browser-verify)" \
+  grep -q -F -- 'A headless `curl` or an HTTP 200 is not evidence.' "$cd_bv"
+check "c21: a headless curl or an HTTP 200 is not UI evidence (council-review)" \
+  grep -q -F -- 'A headless `curl` or an HTTP 200 is not evidence.' "$cd_council"
+check "c21: the council evidence for UI is the browser-verify evidence on the build SHA" \
+  grep -q -F -- 'is the `browser-verify` evidence on the exact build SHA' "$cd_council"
+check "c21: a council verdict is never presented as owner acceptance (council-review)" \
+  grep -q -F -- 'A council verdict is never presented as owner acceptance.' "$cd_council"
+check "c21: an option lists the capabilities and risks it gains or loses, each with its source" \
+  bash -c "grep -q -F -- 'For each option, list the capabilities it gains and the risks it carries or removes.' '$cd_dec' && grep -q -F -- 'Each item cites its source' '$cd_dec'"
+check "c21: a risk is reported at the size its source shows" \
+  grep -q -F -- 'Report each risk at the size the source shows.' "$cd_dec"
+check "c21: a question states its capabilities and risks with sources (decisions-chat)" \
+  grep -q -F -- 'each with its source (`owner-decisions.md`, section 7)' "$cd_dc"
+# #22: owner words are quoted with their source, and an interpretation is not applied.
+check "c22: a relayed decision is the owner's quoted words with their source" \
+  grep -q -F -- 'exact words in double quotes, then its source' "$cd_dec"
+check "c22: the side chat quotes the owner's words with their source (decisions-chat)" \
+  grep -q -F -- 'it quotes the words in double quotes with their source' "$cd_dc"
+check "c22: a reading the owner did not say is marked Interpretation (unconfirmed)" \
+  grep -q -F -- 'Interpretation (unconfirmed):' "$cd_dec"
+check "c22: an unconfirmed interpretation is not applied as a rule" \
+  grep -q -F -- 'An unconfirmed interpretation is not applied as a rule.' "$cd_dec"
+check "c22: the quote rule binds helper and side-chat agents too" \
+  grep -q -F -- 'This applies to every agent that relays a decision' "$cd_dec"
+check "c22: the orchestrate brief example quotes the owner with its source" \
+  grep -q -F -- 'Quote an owner decision verbatim with its E-id and its source' "$cd_skill"
+# #23: ask only real decisions, silence is not consent, no manual owner work, one E-number sequence.
+check "c23: the owner is asked only real decisions; a source that answers it is cited instead" \
+  grep -q -F -- 'If one of them answers the question, decide it yourself and cite the source' "$cd_dec"
+check "c23: silence is not consent: an unanswered change stays on HOLD" \
+  grep -q -F -- 'An unanswered change stays on HOLD.' "$cd_dec"
+check "c23: no skill takes the recommendation on a change when the owner is silent" \
+  bash -c "! grep -rqF -- 'without an answer I take the recommendation' '$here/../../skills'"
+check "c23: council-review no longer takes a (Recommended) default on silence" \
+  bash -c "! grep -qF -- 'with a \`(Recommended)\` default for each item' '$cd_council' && grep -q -F -- 'An unanswered item stays HOLD' '$cd_council'"
+check "c23: manual owner work is never offered as an option" \
+  grep -q -F -- 'Never offer manual owner work' "$cd_dec"
+check "c23: E-ids are namespaced per shift; a shift's side chat allocates only in its own namespace" \
+  grep -q -F -- 'allocates ids only in its own namespace' "$cd_dec"
+check "c23: the ledger line format carries the namespaced id, and an assigned id is never reused" \
+  bash -c "grep -q -F -- 'E-ledger | E-<shift>-<n> | shift <shift-id>' '$cd_dec' && grep -q -F -- 'An id that was once assigned is never reused.' '$cd_dec'"
+check "c23: the handbook names the project-wide decision ledger" \
+  grep -q -F -- 'Decision ledger:' "$cd_orch"
+check "c23: E-ids are unique across the project in the side-chat reference" \
+  grep -q -F -- 'unique across the project' "$cd_dc"
+check "c23: the orchestrate skill points to the owner-decisions rules before it asks, relays or assigns" \
+  grep -q -F -- 'Read it before you ask, relay or assign.' "$cd_skill"
+# (a) blind-review: the evidence field is required for HIGH and MED, optional for LOW.
+check "a: a blind-review finding's evidence part is required for HIGH and MED and optional for LOW" \
+  grep -q -F -- 'The evidence part is required for `HIGH` and `MED` and optional for `LOW` (section 4b).' "$cd_bb"
+# (b) MED accept: one rule in rebase-and-fix and in council-review.
+check "b: rebase-and-fix accepts a MED only with a recorded reason and an owner E-id" \
+  grep -q -F -- 'accept a remaining `MED` only with a recorded reason and an owner E-id' "$cd_rf"
+check "b: council-review accepts a MED only with a recorded reason and an owner E-id" \
+  grep -q -F -- 'accepted only with a recorded reason and an owner E-id' "$cd_council"
+# (c) the brief checklist: the Defect classes line is copied, and the trend stop is checked before a fix child.
+check "c: the brief carries the policy's Defect classes line" \
+  grep -q -F -- 'carries the policy'"'"'s `Defect classes:` line' "$cd_skill"
+
+# ── Fix round 1 of #25: one allocator, role binding, trend wording, accept, classes, follow-up ──
+cd_pub=$here/../../skills/publish-pr/SKILL.md
+cd_bs=$here/../../skills/bootstrap-repo/SKILL.md
+# 1. One E-number allocator: the side chat assigns every id, and no post-then-reread yield remains.
+check "alloc: the side chat allocates ids only in its own namespace (owner-decisions)" \
+  grep -q -F -- 'allocates ids only in its own namespace' "$cd_dec"
+check "alloc: the post-then-reread yield step is removed (owner-decisions)" \
+  bash -c "! grep -q -F -- 'Read the list again' '$cd_dec' && ! grep -q -F -- 'your number yields' '$cd_dec'"
+check "alloc: the side chat returns a reserved id only after its ledger line is posted" \
+  grep -q -F -- 'Only after that comment is posted, return the reserved id to the requester.' "$cd_dec"
+check "alloc: a requester posts no E-id question until the reserved id is returned to it" \
+  grep -q -F -- 'The requester posts no question that carries an E-id until the reserved id is returned to it' "$cd_dec"
+check "alloc: only the side chat posts ledger lines, for its own namespace (owner-decisions)" \
+  grep -q -F -- 'Only the side chat posts ledger lines for its namespace.' "$cd_dec"
+check "alloc: decisions-chat has an Allocation section with the Allocate request and the reserved reply" \
+  bash -c "grep -q -F -- '## Allocation' '$cd_dc' && grep -q -F -- 'Allocate <request-id> | slice <slice>' '$cd_dc' && grep -q -F -- 'E-<shift>-<n> reserved for <request-id>' '$cd_dc'"
+check "alloc: the coordinator posts no E-id question before the reply names the id (decisions-chat)" \
+  grep -q -F -- 'The coordinator posts no question that carries an E-id until that reply names the id.' "$cd_dc"
+check "alloc: the side chat handles requests one at a time, so no id is issued twice (decisions-chat)" \
+  grep -q -F -- 'two requests never receive the same id' "$cd_dc"
+check "alloc: the orchestrate skill keeps one allocator per namespace, with no lock across chats" \
+  grep -q -F -- 'Two chats never share a namespace, so no lock spans chats.' "$cd_skill"
+check "alloc: the handbook says each side chat writes only the lines of its own namespace" \
+  grep -q -F -- 'writes only the lines of its own namespace' "$cd_orch"
+# 2. Role binding: every role, the coordinator included, is bound to the table on origin/<default>.
+check "role: every role, the coordinator included, is bound to the table read from origin/<default> (orchestrate)" \
+  bash -c "grep -q -F -- 'Every role is bound to the role table in \`docs/review-policy.md\`, read from \`origin/<default>\`' '$cd_skill' && grep -q -F -- 'the coordinator itself, on entry and on every resume (section 1)' '$cd_skill'"
+check "role: the startup reads the role table and checks the coordinator's own row (orchestrate section 1)" \
+  grep -q -F -- 'Read the role table from `origin/<default>` and check the coordinator' "$cd_skill"
+check "role: the table is never read from a PR head or a relayed brief (orchestrate)" \
+  grep -q -F -- 'The table is never read from a PR head or a relayed brief' "$cd_skill"
+check "role: a coordinator whose own model or effort differs from its row dispatches nothing (orchestrate)" \
+  grep -q -F -- 'dispatches nothing until an owner E-id names the mismatch' "$cd_skill"
+check "role: every exception names the role, the model, the effort and the scope (orchestrate)" \
+  grep -q -F -- 'needs an owner E-id that names the role, the model, the effort and the scope' "$cd_skill"
+check "role: implementers, fixers, spikes and council seats read the same table as a reviewer (orchestrate)" \
+  grep -q -F -- 'in the same trusted read as a reviewer' "$cd_skill"
+check "role: the policy binds the coordinator to origin/<default> on entry and on every resume" \
+  grep -q -F -- 'It reads the table from `origin/<default>` on entry and on every resume, never from a PR head.' "$cd_pol"
+check "role: the policy binds every role, the coordinator included, to its row" \
+  grep -q -F -- 'Every role, the coordinator included, takes its model and effort from its row.' "$cd_pol"
+check "role: the council exception names this PR, the role, the model, the effort and the scope" \
+  grep -q -F -- 'that names this PR, the role, the model, the effort and the scope' "$cd_council"
+check "role: the bootstrap skill says every role reads the Role lanes table from the default branch" \
+  grep -q -F -- 'reads that table from the default branch, never from a PR head' "$cd_bs"
+# 3. Trend wording in orchestrate equals rebase-and-fix section 2b.
+check "trend: orchestrate states the pair as two consecutive final REQUEST_CHANGES verdicts with intersecting classes" \
+  grep -q -F -- 'two consecutive final verdicts, both `REQUEST_CHANGES`, whose blocking classes intersect' "$cd_skill"
+check "trend: orchestrate resets the pair on any verdict in between" \
+  grep -q -F -- 'Any verdict in between resets the pair.' "$cd_skill"
+check "trend: orchestrate no longer pairs the last two REQUEST_CHANGES by a shared class" \
+  bash -c "! grep -q -F -- 'the last two \`REQUEST_CHANGES\` verdicts share a defect class' '$cd_skill'"
+check "trend: rebase-and-fix section 2b keeps the consecutive final-verdict pair" \
+  grep -q -F -- 'compare the two most recent consecutive final verdicts on the PR' "$cd_rf"
+# 4. An accept is a recorded disposition, never a gate override; publish-pr section 3A agrees.
+check "accept: an accept is a recorded disposition, not a gate override (rebase-and-fix)" \
+  grep -q -F -- 'Accepting a finding is a recorded disposition, not a gate override.' "$cd_rf"
+check "accept: a blocking finding at the effective bar still needs a fresh final verdict (rebase-and-fix)" \
+  grep -q -F -- 'still needs a fresh final verdict under the bar the owner authorized' "$cd_rf"
+check "accept: a bar change is a separate recorded decision (rebase-and-fix)" \
+  grep -q -F -- 'If the owner changes the bar, that is a separate recorded decision (E-id) that names the new value.' "$cd_rf"
+check "accept: an accept never turns a REQUEST_CHANGES into an approval (publish-pr section 3A)" \
+  grep -q -F -- 'accept of a finding never turns a `REQUEST_CHANGES` into an approval' "$cd_pub"
+check "accept: an accepted finding is not a bar change (publish-pr section 3A)" \
+  grep -q -F -- 'Accepting an individual finding (`rebase-and-fix` section 2b) is not a bar change' "$cd_pub"
+# 5. One severity scale: blind-review's HIGH, MED, LOW and NIT, with no MEDIUM label anywhere in skills.
+check "severity: council-review names no CRITICAL or MEDIUM label" \
+  bash -c "! grep -q -F -- 'MEDIUM' '$cd_council' && ! grep -q -F -- 'CRITICAL' '$cd_council'"
+check "severity: no skill uses the MEDIUM label" \
+  bash -c "! grep -rqF -- 'MEDIUM' '$here/../../skills'"
+# 6. The proof gate applies to council findings too.
+check "proof: a council HIGH or MED blocks only with a probe, a failing test or a named call path" \
+  grep -q -F -- 'A `HIGH` or `MED` blocks only with a probe, a failing test or a named call path' "$cd_council"
+check "proof: a council finding without proof is a non-blocking question that keeps its suspected severity" \
+  grep -q -F -- 'Without one it is a non-blocking question, `[Q, suspected HIGH|MED]`, which keeps its suspected severity and never blocks.' "$cd_council"
+# 7. The brief carries the Defect classes line; full cycles return a cited class checklist.
+check "classes: the council brief carries the Defect classes line with its source" \
+  grep -q -F -- 'the line `Defect classes: <list> (source: <policy path@default-branch sha | default>)`' "$cd_council"
+check "classes: every full council cycle returns a class checklist" \
+  grep -q -F -- 'Each full cycle (the whole artifact, as cycle 1 always is) returns a class checklist' "$cd_council"
+check "classes: a clean class without a citation is invalid (council)" \
+  grep -q -F -- 'A `clean` without a citation is invalid.' "$cd_council"
+check "classes: every blocking council finding names its class" \
+  grep -q -F -- 'Every blocking finding names its class.' "$cd_council"
+check "classes: the council class sweep uses the classes the blocking findings name" \
+  grep -q -F -- 'The sweep uses the classes that the prior blocking findings name' "$cd_council"
+check "classes: findings under other never match in the council trend stop" \
+  grep -q -F -- 'Findings under `other` never match.' "$cd_council"
+# 8. The council trend stop runs before every fix pass, independently of the cap.
+check "trend: the council trend stop runs before every fix pass" \
+  grep -q -F -- 'Trend stop, before every fix pass.' "$cd_council"
+check "trend: the council trend stop runs independently of the cap" \
+  grep -q -F -- 'This check runs independently of the cap (item 5)' "$cd_council"
+check "trend: two cycles with intersecting blocking classes lead to HOLD" \
+  grep -q -F -- 'When the two sets intersect in at least one class, launch no fix pass and set **HOLD**, whatever the cycle count is.' "$cd_council"
+check "trend: the council escalation names the intersecting classes, both cycles and the finding IDs" \
+  grep -q -F -- 'Escalate to the owner with the intersecting classes, both cycle numbers and the finding IDs in those classes.' "$cd_council"
+check "trend: the council pair first exists from cycle 2" \
+  grep -q -F -- 'The pair exists from cycle 2 on' "$cd_council"
+# Follow-up: the side chat keeps each unacknowledged quote's source and re-sends it.
+check "follow-up: an unacknowledged answer is stored with the owner's words, the quote's source and the record issue" \
+  grep -q -F -- "stores the owner's exact words, the quote's source (the side-chat thread id and message position) and the record issue." "$cd_dc"
+check "follow-up: an answer enters Unacked with its source before it relays" \
+  grep -q -F -- 'their source, before it relays anything' "$cd_dc"
+check "follow-up: a re-send keeps the E-id, the exact words and their source" \
+  grep -q -F -- 'with its E-id, its exact words and their source' "$cd_dc"
+check "follow-up: the Unacked line keeps the record issue and the quote's source" \
+  grep -q -F -- "with the record issue and the quote's source for each" "$cd_dc"
+check "follow-up: the durable Decision comment carries the E-id's exact words and their source" \
+  grep -q -F -- 'and their source (the side-chat thread id and message position, or the comment URL)' "$cd_dc"
+
+# ── Fix round 2 of #25: namespaced E-ids, judge row check, legacy lanes, bar change, trend release ──
+cd_bs2=$here/../../skills/bootstrap-repo/SKILL.md
+cd_orch2=$here/../../skills/bootstrap-repo/references/orchestration.template.md
+cd_sr=$here/../../skills/orchestrate/references/shift-record.md
+# 1. E-ids are namespaced per shift: E-<shift>-<n>, one chat per namespace, legacy E<n> stays valid.
+check "ns: a new E-id is E-<shift>-<n>, where <shift> is the shift id (owner-decisions)" \
+  grep -q -F -- 'allocates ids only in its own namespace: `E-<shift>-<n>`' "$cd_dec"
+check "ns: <n> counts from 1 within the chat" \
+  grep -q -F -- 'counts from 1 within that chat' "$cd_dec"
+check "ns: two chats never share a namespace, so no cross-chat lock is needed" \
+  grep -q -F -- 'Two chats never share a namespace, so two chats can never produce the same id and no cross-chat lock is needed.' "$cd_dec"
+check "ns: requests within one chat are served one at a time (owner-decisions)" \
+  grep -q -F -- 'Within one chat, requests are served one at a time.' "$cd_dec"
+check "ns: bare E<n> ids from before the change are legacy ids, stay valid and are never newly assigned" \
+  grep -q -F -- 'Bare `E<n>` ids assigned before this change are legacy ids. They stay valid and keep their meaning, and no new bare id is assigned.' "$cd_dec"
+check "ns: the project ledger lists the ids of every namespace, legacy ids included" \
+  grep -q -F -- 'lists the ids of every namespace, legacy ids included' "$cd_dec"
+check "ns: the allocator counts only its own namespace; legacy ids and other namespaces do not count" \
+  grep -q -F -- 'Legacy ids and other namespaces do not count.' "$cd_dec"
+check "ns: the ledger line reserves E-<shift>-<n> with its shift id (owner-decisions step 3)" \
+  grep -q -F -- 'Post one comment: `E-ledger | E-<shift>-<n> | shift <shift-id> | <ISO 8601 with offset>`.' "$cd_dec"
+check "ns: the record key stays <shift-id>/<E-id>, so records from before the change still match" \
+  grep -q -F -- 'The record key for a decision stays `<shift-id>/<E-id>`' "$cd_dec"
+check "ns: decisions-chat questions use the namespaced id, unique across the project" \
+  grep -q -F -- 'Each question has an id in this chat'"'"'s namespace, `E-<shift>-<n>`, unique across the project' "$cd_dc"
+check "ns: the orchestrate question id is the namespaced E-<shift>-<n> (orchestrate 4a)" \
+  grep -q -F -- 'Each question has an id in its shift'"'"'s namespace, `E-<shift>-<n>`' "$cd_skill"
+check "ns: the handbook keys questions E-<shift>-<n> and keeps legacy ids valid" \
+  grep -q -F -- 'questions keyed `E-<shift>-<n>` in the shift' "$cd_orch2"
+check "ns: the old single-allocator wording is gone from every skill" \
+  bash -c "! grep -rqF -- 'only allocator' '$here/../../skills' && ! grep -rqF -- 'one sequence for the whole project' '$here/../../skills' && ! grep -rqF -- 'highest \`E<n>\` seen' '$here/../../skills'"
+# 2. Role binding: the judge reads its own row on entry and on every resume, and validates each seat.
+check "judge: council-review reads its own Council judge row from origin/<default> before any launch" \
+  grep -q -F -- 'the judge reads its own `Council judge` row from the `Role lanes` table in `docs/review-policy.md` on `origin/<default>`' "$cd_council"
+check "judge: the row check runs on entry and on every resume, including a re-run after a blocked seat" \
+  grep -q -F -- 'On entry and on every resume, including a re-run after a blocked seat' "$cd_council"
+check "judge: a standalone council with no coordinator does the same read" \
+  grep -q -F -- 'A standalone council with no coordinator does the same read.' "$cd_council"
+check "judge: on a mismatch the judge launches no seat and asks for an E-id naming role, model, effort and scope" \
+  grep -q -F -- 'On a mismatch the judge launches no seat. It asks the owner for an E-id that names the role, the model, the effort and the scope' "$cd_council"
+check "judge: each seat is validated against its own row by the same trusted read before launch" \
+  grep -q -F -- 'Each seat is validated against its own row by the same trusted read before its launch' "$cd_council"
+check "judge: the top-tier seat is checked against the council seat row, the others against the reviewer rows" \
+  grep -q -F -- 'the top-tier seat against the `Council seat, default` row, and every other seat against the reviewer rows' "$cd_council"
+check "judge: a seat whose model or effort differs is not launched" \
+  grep -q -F -- 'A seat whose model or effort differs is not launched' "$cd_council"
+check "judge: the council record states the judge row check or the legacy marker" \
+  grep -q -F -- 'The record also states the judge' "$cd_council"
+check "judge: orchestrate says a council judge runs the same check on entry and every resume" \
+  grep -q -F -- 'A council judge, standalone or not, runs the same check on entry and on every resume' "$cd_skill"
+check "judge: the policy template binds the council judge to its row on entry and every resume" \
+  grep -q -F -- 'The council judge, standalone or not, reads its own `Council judge` row the same way' "$cd_pol"
+check "judge: the handbook says its Role lanes table binds the council judge too" \
+  grep -q -F -- 'binds every role, the coordinator and the council judge included' "$cd_orch2"
+# 3. A policy with no Role lanes table is legacy: lanes in effect, a marker in the record, no upgrade, one ask.
+check "legacy: a missing table means the lanes in effect are used and the shift record says missing (legacy)" \
+  grep -q -F -- 'records `Role lanes: missing (legacy)` in the shift record' "$cd_skill"
+check "legacy: the coordinator does not upgrade any model or effort while the table is missing" \
+  grep -q -F -- 'does not upgrade any model or effort' "$cd_skill"
+check "legacy: the coordinator asks the owner once for an approved table, with a pre-filled proposal" \
+  grep -q -F -- 'It asks the owner once, through the side chat, to approve a table, and offers a pre-filled proposal' "$cd_skill"
+check "legacy: the proposal changes nothing until it is approved and merged on the default branch" \
+  grep -q -F -- 'The proposal changes nothing until the owner approves it and it is merged on the default branch.' "$cd_skill"
+check "legacy: the shift record validation allows the Role lanes line before any pending line" \
+  grep -q -F -- 'Role lanes: missing (legacy)` (optional, at most once, before any pending line)' "$cd_sr"
+check "legacy: the shift record copies the Role lanes line only while the table is missing" \
+  grep -q -F -- 'drops it once an owner-approved table is merged there' "$cd_sr"
+check "legacy: the startup writes the Role lanes marker into the record while the table is missing" \
+  grep -q -F -- 'the record also carries `Role lanes: missing (legacy)` after them' "$cd_skill"
+check "legacy: bootstrap has a migration note for an existing policy with no Role lanes table" \
+  grep -q -F -- '**Migration (an existing policy with no `Role lanes` table):**' "$cd_bs2"
+check "legacy: the bootstrap migration note upgrades nothing" \
+  grep -q -F -- 'The proposal upgrades nothing.' "$cd_bs2"
+check "legacy: the council record names the legacy marker when the table is missing" \
+  grep -q -F -- 'or `Role lanes: missing (legacy)`' "$cd_council"
+# 4. A bar change needs a fresh final APPROVE on the current exact tuple under the authorized bar.
+check "bar: a bar change requires a fresh final APPROVE on the current exact tuple under the authorized bar" \
+  grep -q -F -- 'A bar change requires a fresh final `APPROVE` on the current exact tuple under the authorized bar' "$cd_rf"
+check "bar: publish-pr check 5 refuses an approval issued before a bar change" \
+  grep -q -F -- 'an approval issued before the change does not count' "$cd_pub"
+check "bar: no skill, doc or site page says new tuple" \
+  bash -c "! grep -rqF -- 'new tuple' '$here/../../skills' && ! grep -qF -- 'new tuple' '$here/../../docs/universal-blueprint.md' && ! grep -qF -- 'new tuple' '$here/../../site/index.html'"
+# 5. A trend HOLD is released for exactly one fix pass by a recorded owner E-id; the cap still applies.
+check "release: rebase-and-fix releases a trend HOLD for exactly one fix pass by a recorded owner E-id" \
+  grep -q -F -- 'A recorded owner E-id that names this fix pass releases the HOLD for exactly that one pass.' "$cd_rf"
+check "release: the released pass still answers to the cap and yields a new final verdict" \
+  grep -q -F -- 'The cap still applies, and the pass' "$cd_rf"
+check "release: the next trend check counts from the first final verdict posted after that pass" \
+  grep -q -F -- 'The next trend check counts from the first final verdict posted after that pass' "$cd_rf"
+check "release: orchestrate releases a trend HOLD for that one pass only, and the cap still applies" \
+  grep -q -F -- 'A recorded owner E-id that names the fix pass releases that one pass only, and the cap still applies' "$cd_skill"
+check "release: council-review releases a trend HOLD for exactly one fix pass by a recorded owner E-id" \
+  grep -q -F -- 'A recorded owner E-id that names the fix pass releases the HOLD for exactly that one pass.' "$cd_council"
+check "release: council-review keeps the cap and the verification cycle after a release" \
+  grep -q -F -- 'The cap (item 5) and the verification cycle (item 4) still apply to it.' "$cd_council"
+check "release: council-review counts the next trend check from the first cycle after that pass" \
+  grep -q -F -- 'The next trend check counts from the first cycle after that pass.' "$cd_council"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
