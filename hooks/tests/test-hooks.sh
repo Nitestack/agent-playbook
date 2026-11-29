@@ -5229,7 +5229,7 @@ check "am17: the reference says a failed audit posts nothing" \
 check "am17: the recomputed tree check runs from git, not from the record's text" \
   all_in 'git rev-parse <Landed>^{tree}' "$am_sc"
 check "am17: the deletion is a compare-and-delete on the verified head" \
-  all_in 'git update-ref -d refs/heads/<branch> <Head>' "$am_sc"
+  all_in 'git update-ref --no-deref -d refs/heads/<branch> <Head>' "$am_sc"
 check "am17: the merged-PR criterion alone deletes nothing for a non-ancestor tip" \
   all_in 'It deletes nothing by itself when the tip is not an ancestor of the default branch.' "$am_sc"
 check "am17: the audited-merge criterion is the only deletion path for a non-ancestor tip" \
@@ -5398,18 +5398,20 @@ am_remove_holder() { git -C "$am_repo" worktree remove "$am_holder" && am_holder
 check "am17 f1 check 8: the inventoried holder is removed without --force, and none holds race" \
   am_remove_holder
 
-# am_delete_audited <branch> <head> <between>: steps 9.1 to 9.3 of safe-cleanup, with the function
-# <between> run after check 8 and before the delete. Exit 0: deleted. Exit 3: a holder appeared, so the
-# ref was put back and the item is kept. Exit 2: the restore was refused. Exit 1: the ref was not at Head.
+# am_delete_audited <branch> <head> <between>: the symbolic-name refusal and steps 9.1 to 9.3 of
+# safe-cleanup, with the function <between> run after check 8 and before the delete. Exit 0: deleted.
+# Exit 3: a holder appeared, so the ref was put back and the item is kept. Exit 2: the restore was
+# refused. Exit 1: the ref was not at Head. Exit 4: the name is symbolic, so it is kept untouched.
 am_delete_audited() {
   local b=$1 h=$2 between=$3 listing
+  if git -C "$am_repo" symbolic-ref -q "refs/heads/$b" >/dev/null; then return 4; fi
   [ "$(git -C "$am_repo" rev-parse --verify -q "refs/heads/$b")" = "$h" ] || return 1
   "$between"
-  git -C "$am_repo" update-ref -d "refs/heads/$b" "$h" || return 1
+  git -C "$am_repo" update-ref --no-deref -d "refs/heads/$b" "$h" || return 1
   if listing=$(git -C "$am_repo" worktree list --porcelain) && ! grep -qx -F -- "branch refs/heads/$b" <<<"$listing"; then
     return 0
   fi
-  git -C "$am_repo" update-ref "refs/heads/$b" "$h" "" || return 2
+  git -C "$am_repo" update-ref --no-deref "refs/heads/$b" "$h" "" || return 2
   return 3
 }
 am_nothing() { :; }
@@ -5433,7 +5435,7 @@ check "am17 f1 control: the deleted branch is gone" am_ref_absent race2
 check "am17 f1 window: git refuses a checkout of a branch deleted before it starts, so only one in flight can slip past" \
   am_not git -C "$am_follow" checkout -q race2
 check "am17 f1 pin: the sequence names the compare-and-delete, the porcelain listing and the create-only restore" \
-  all_in 'git update-ref refs/heads/<branch> <Head> ""' "$am_sc"
+  all_in 'git update-ref --no-deref refs/heads/<branch> <Head> ""' "$am_sc"
 check "am17 f1 pin: the listing is the porcelain form, read for a branch line" \
   all_in 'git worktree list --porcelain' "$am_sc"
 check "am17 f1 pin: the skill says git does not refuse a delete of a checked-out ref, and states the residual window" \
@@ -5473,6 +5475,91 @@ check "am17 f1 publish: the old rule that a failed readback only goes in the rec
   bash -c "! grep -q -F -- 'A failed post or readback goes in the publish record.' '$cd_pub'"
 check "am17 f1 reference: a failed post or readback of a passing audit leaves the publish record open" \
   all_in 'A failed post or readback of a passing audit leaves the publish record open: retry the comment and its readback, never the merge.' "$cd_pr_merge"
+
+# ── Fix round 2 (#17): maintenance window, no-deref ref ops, trusted publisher ──
+# Item 1: the audited deletion runs only inside an operator-confirmed maintenance window. A checkout
+# that resolves the branch before the delete and writes its HEAD after the relist is excluded by that
+# window, not by the listing. The fixtures below cover the refusal paths; the window is a doc pin.
+check "am17 f2 window: the audited deletion is confined to a maintenance window" \
+  all_in 'Maintenance window (required for checks 8 and 9).' "$am_sc"
+check "am17 f2 window: the operator confirms that no agent session, worktree checkout or ref writer is active" \
+  all_in 'no agent session, worktree checkout or ref writer is active' "$am_sc"
+check "am17 f2 window: without that explicit confirmation the item is KEEP" \
+  all_in 'Without that explicit confirmation the item is KEEP.' "$am_sc"
+check "am17 f2 window: the confirmation is asked in the rule 1 confirmation step" \
+  all_in 'maintenance-window confirmation' "$am_sc"
+check "am17 f2 window: an agent cannot supply the confirmation, and an earlier one does not carry over" \
+  all_in 'An agent cannot supply that confirmation, and a confirmation from an earlier run does not carry over.' "$am_sc"
+check "am17 f2 window: the report quotes the operator's confirmation" \
+  all_in 'The report quotes the operator'"'"'s confirmation in the operator'"'"'s own words.' "$am_sc"
+check "am17 f2 window: a checkout that publishes HEAD after the relist is excluded by the window, not the listing" \
+  all_in 'The maintenance window excludes that writer, because the operator'"'"'s confirmation says no checkout is active.' "$am_sc"
+check "am17 f2 window: the relist is kept as a second line of defence" \
+  all_in 'the delete and the relist are a second line of defence' "$am_sc"
+check "am17 f2 window: the residual wording is gone from safe-cleanup" \
+  bash -c "! grep -q -i -F -- 'residual' '$am_sc' && ! grep -q -F -- 'One window remains' '$am_sc'"
+# Item 2: a symbolic branch name is kept and never deleted; deletions and restores use --no-deref.
+check "am17 f2 symbolic: rule 2 keeps a symbolic branch name and reports it, whatever its target" \
+  all_in 'Exit 0 means the name is a symbolic ref to another branch: keep the item and report it, whatever its target.' "$am_sc"
+check "am17 f2 symbolic: check 9 tests the name with git symbolic-ref -q before any delete" \
+  all_in 'git symbolic-ref -q refs/heads/<branch>` must exit 1' "$am_sc"
+check "am17 f2 no-deref: the deletion is git update-ref --no-deref -d with the verified head" \
+  all_in 'git update-ref --no-deref -d refs/heads/<branch> <Head>' "$am_sc"
+check "am17 f2 no-deref: the restore is git update-ref --no-deref, create-only" \
+  all_in 'git update-ref --no-deref refs/heads/<branch> <Head> ""' "$am_sc"
+check "am17 f2 no-deref: no safe-cleanup command uses the dereferencing update-ref form" \
+  bash -c "! grep -q -F -- 'git update-ref -d refs/heads/' '$am_sc' && ! grep -q -F -- 'git update-ref refs/heads/' '$am_sc'"
+# Fixture: a symbolic name whose target, foreign2, sits at Head. A dereferencing delete would remove
+# foreign2; the audited path refuses the name before any delete (exit 4) and foreign2 stays put.
+am_c branch foreign2 "$am_head"
+git -C "$am_repo" symbolic-ref refs/heads/symtopic refs/heads/foreign2
+am_symbolic_is() { [ "$(git -C "$am_repo" symbolic-ref -q "refs/heads/$1")" = "refs/heads/$2" ]; }
+check "am17 f2 symbolic fixture: symtopic is a symbolic ref to foreign2, which sits at Head" \
+  am_symbolic_is symtopic foreign2
+check "am17 f2 symbolic fixture: the audited path refuses the symbolic name (exit 4) before any delete" \
+  am_status_is 4 am_delete_audited symtopic "$am_head" am_nothing
+check "am17 f2 symbolic fixture: the target branch is untouched at Head" \
+  am_branch_is foreign2 "$am_head"
+check "am17 f2 symbolic fixture: the symbolic name survives the refusal" \
+  am_symbolic_is symtopic foreign2
+# Mechanism: the dereferencing form reaches the target of a symbolic name; the --no-deref form does not.
+am_c branch foreign3 "$am_head"
+git -C "$am_repo" symbolic-ref refs/heads/symtopic3 refs/heads/foreign3
+check "am17 f2 mechanism: git update-ref -d without --no-deref deletes the target of a symbolic name" \
+  bash -c "git -C '$am_repo' update-ref -d refs/heads/symtopic3 '$am_head' && ! git -C '$am_repo' rev-parse --verify -q refs/heads/foreign3 >/dev/null"
+am_c branch foreign4 "$am_head"
+git -C "$am_repo" symbolic-ref refs/heads/symtopic4 refs/heads/foreign4
+check "am17 f2 mechanism: git update-ref --no-deref -d deletes only the symbolic name" \
+  bash -c "git -C '$am_repo' update-ref --no-deref -d refs/heads/symtopic4 '$am_head' && ! git -C '$am_repo' symbolic-ref -q refs/heads/symtopic4 >/dev/null"
+check "am17 f2 mechanism: the --no-deref deletion leaves the target branch at Head" \
+  am_branch_is foreign4 "$am_head"
+# The restore is create-only: it creates an absent name, and it is refused when the name exists.
+check "am17 f2 restore: update-ref --no-deref with an empty old value creates an absent name" \
+  am_c update-ref --no-deref refs/heads/restored2 "$am_head" ""
+check "am17 f2 restore: the same create-only restore is refused when the name exists" \
+  am_not am_c update-ref --no-deref refs/heads/restored2 "$am_head" ""
+# Item 3: a dedicated publisher checks its own login before a squash or rebase publish starts.
+check "am17 f2 publisher: section 3, item 10 checks the publisher's own login before a squash or rebase" \
+  all_in 'Publisher account (squash and rebase).' "$cd_pub"
+check "am17 f2 publisher: the login is read with gh api user --jq .login" \
+  all_in 'gh api user --jq .login' "$cd_pub"
+check "am17 f2 publisher: an untrusted login stops the publish before the merge starts" \
+  all_in 'do not start the squash or rebase publish' "$cd_pub"
+check "am17 f2 publisher: the trusted set is the Shift record authors line of docs/orchestration.md" \
+  all_in 'the logins on the `Shift record authors:` line of `docs/orchestration.md`' "$cd_pub"
+check "am17 f2 publisher: the trusted set is the one safe-cleanup and item 10 use" \
+  all_in 'This is the same set that `safe-cleanup` and section 3, item 10 use.' "$cd_pub"
+check "am17 f2 publisher: the pre-merge re-check repeats item 10" \
+  all_in 'Re-run section 3 items 2 to 8 and 10, and section 3A, against live state.' "$cd_pub"
+# Item 4: comment recovery applies to squash and rebase only; a merge commit closes on the audit alone.
+check "am17 f2 merge commit: section 7 scopes the comment recovery to a squash or rebase" \
+  all_in 'For a squash or rebase, read the comments first, then post the merge audit record of 6.5' "$cd_pub"
+check "am17 f2 merge commit: section 7 closes a merge commit on the passing audit alone" \
+  all_in 'For a merge commit there is no record to post or read back: the passing audit alone closes `PUBLISHED`' "$cd_pub"
+check "am17 f2 merge commit: step 5 makes no readback for a merge commit" \
+  all_in 'A merge commit posts no record and makes no readback' "$cd_pub"
+check "am17 f2 merge commit: the reference says a merge commit posts no record and needs no readback" \
+  all_in 'A merge commit posts no record and needs no readback' "$cd_pr_merge"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"
