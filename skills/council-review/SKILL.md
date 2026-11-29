@@ -14,8 +14,8 @@ Use this for high-impact proposals, architecture shifts, security boundaries and
    - the goal, the hard constraints and the non-goals,
    - the exact diff or draft document at a named revision (commit or snapshot digest), and the repository context it needs,
    - a rubric on the `blind-review` scale (`blind-review` section 4b): `HIGH` / `MED` / `LOW` / `NIT`. This replaces the old `CRITICAL` / `HIGH` / `MEDIUM` scale (`CRITICAL` is `HIGH`, `MEDIUM` is `MED`). Each blocking finding has a location (`file:line` or section), a concrete failure scenario, a missing proof or a contradiction. Verdict: `CONSENSUS` (no open finding at or above the bar) or `REVISE`,
-   - the line `Severity bar: <HIGH|MED|LOW> (source: <policy path@default-branch sha | owner decision id | default>)`. The judge resolves it as `blind-review` section 1 does: the default-branch policy, then a recorded owner decision, then `MED`. Seats apply the brief's value and copy the line into their verdict. A verdict whose line differs is rejected,
-   - from cycle 2 on, the cycle number and the prior blocking findings (section 3.6).
+   - the line `Severity bar: <HIGH|MED|LOW> (source: <policy path@default-branch sha | owner decision id | default>)`. The judge resolves it as `blind-review` section 1 does. A recorded owner decision overrides the review policy (`docs/review-policy.md`, read from the default branch). The policy's `Severity bar` line applies only when no decision sets the bar, and the default `MED` applies only when neither sets one. Seats apply the brief's value and copy the line into their verdict. A verdict whose line differs is rejected,
+   - from cycle 2 on, the cumulative cycle number (section 3.5) and the prior blocking findings (section 3.6).
 4. Run the panel as a relayed discussion (section 1a). In round 1 keep reviewers blind to each other's output, to avoid groupthink.
 
 ## 1a. Relayed Discussion (Host-Independent)
@@ -39,21 +39,19 @@ Seats exchange positions only through the judge. Seats never share a directory o
 ## 3. Bounded Convergence
 1. Apply all validated fixes in one revised artifact. Record what changed and what was rejected, with reasons.
 2. Stop when every seat in the owner-approved panel returns `CONSENSUS` in the current cycle, which usually takes two or three rounds. A reduced quorum counts only when the owner has accepted it under section 3a. Until then, the council does not reach consensus.
-3. If a real trade-off remains (scope, UX, credentials, cost or policy), stop debating. Escalate a numbered decision list to the owner, with a `(Recommended)` default for each item.
-4. **Revisions start a new cycle.** R1–R3 are pinned to one artifact revision. When the artifact is revised, verify the revised artifact with a **fresh cycle** on a fresh board of cold seats. The brief may name the changed sections as the focus. Do not carry relayed text across cycles.
-5. **Cycle cap.** A cycle starts when a board launches on a new artifact revision. A blocked seat re-run on the same revision is not a new cycle. Before launching cycle N, check N against the cap: **3 by default**, or the value the repo's policy sets for councils (`docs/review-policy.md`, read from the default branch), or another number the owner sets by a recorded owner decision (E-id). If N is past the cap, launch nothing and escalate to the owner with:
-   - the cycle count and the blocking findings per cycle by severity,
-   - the trend: converging, flat or diverging,
-   - the open `HIGH` findings with their locations,
-   - options with their consequences: accept the remaining `MED` and `LOW` findings with a recorded reason, descope, split, change the bar, or close.
-   The default when unanswered is **HOLD**: the proposal is not adopted and no new cycle starts. Never default to continue. A scope cut, split or bar change needs its E-id recorded before the cycle that applies it.
+3. If a real trade-off remains (scope, UX, credentials, cost or policy), stop debating. Escalate a numbered decision list to the owner, with a `(Recommended)` default for each item. **HOLD** until the owner answers.
+4. **Revisions start a new cycle.** R1–R3 are pinned to one artifact revision. When the artifact is revised, verify the revised artifact with a **fresh cycle** on a fresh board of cold seats. The brief may name the changed sections as the focus, but a changed-sections board is still a cycle and is counted under item 5. Do not carry relayed text across cycles.
+5. **Cycle cap, counted per proposal.** The judge owns the count and records it in the council record. It is cumulative for one proposal across all its revisions and delta reviews: the first board is cycle 1, and every later board on a revised artifact takes the next number. A changed-sections review never restarts at cycle 1, and a seat cannot set or reset the count. A cycle starts when a board launches on a new artifact revision. A blocked seat re-run on the same revision is not a new cycle. Before launching cycle N, check N against the cap: **3 by default**, or the value the repo's policy sets for councils (`docs/review-policy.md`, read from the default branch). A recorded owner decision (E-id) overrides the policy value, and the default 3 applies only when neither sets one. If N is past the cap, launch nothing and escalate to the owner with:
+   - the cumulative cycle count, the blocking findings per cycle by severity, and the trend: converging, flat or diverging,
+   - a numbered decision list with one item per open finding at or above the bar. Each item states its location and severity, and has a `(Recommended)` disposition: `fix`, `follow-up issue` or `accept` (with a recorded reason).
+   The default when unanswered is **HOLD**, also when no scope trade-off is involved: the proposal is not adopted and no new cycle starts. Never default to continue. Any answer that launches a cycle past the cap cites its E-id, recorded before that cycle launches. A scope cut, split or bar change needs its E-id too.
 6. **From cycle 2, fix the whole class.** The fix pass that produces cycle N (N ≥ 2) targets the defect class of each prior blocking finding, not only its instance. Sweep the whole artifact for sibling sites of the same defect (same pattern, section or claim family), fix them in the same revision, and name the sweep in the summary. The new board's brief lists the prior blocking findings. Each seat confirms each one resolved, with evidence from the revised artifact, or refutes it, and then looks for new defects. The list is a checklist to verify, not a conclusion to adopt.
 
 ## 3a. A Seat That Cannot Run
 A seat can fail to run: quota exhausted, an outage, an expired login. Record it, then stop:
 1. Write `BLOCKED <seat>: <reason>, <ISO 8601 time with offset>` in the judge's record and in the summary.
 2. **Never substitute a model silently.** Do not hand the seat's brief to another model, provider or seat.
-3. Escalate it as an owner decision: replace the seat, or accept a reduced quorum. Name the seat and the reason. Until the owner answers, the council does not reach consensus on a reduced panel.
+3. Escalate it as a numbered owner decision, with a `(Recommended)` option: 1. replace the seat, 2. accept a reduced quorum. Name the seat and the reason. **HOLD** until the owner answers: the council does not reach consensus on a reduced panel.
 
 ## 4. Deliverable
-A short council summary: the cycles run and the cap, the `Severity bar:` line used, each reviewer's final verdict, the key defects found and resolved (with the class sweep), the rejected findings with reasons, any blocked seats with their reasons and the owner's choice, and the open owner decisions.
+A short council summary: the cumulative cycle count and the cap (as recorded in the council record), the `Severity bar:` line and its source, each reviewer's final verdict, the key defects found and resolved (with the class sweep), the rejected findings with reasons, any blocked seats with their reasons and the owner's choice, and the open owner decisions (E-ids, or HOLD).
