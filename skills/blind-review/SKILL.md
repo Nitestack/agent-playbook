@@ -93,5 +93,15 @@ Every finding carries exactly one severity. A finding is **blocking** when its s
 - **Evidence labels:** `observed` is either the reviewer's own read of a snapshot file or a probe-child result attributed to its run; each `observed` item records its command, its exit code (a read records its path instead) and a freshness check: it ran in this review, and a probe ran on a scratch copy of `<snapshot>/tree` whose tree digest equals the recorded tree digest. `observed` without that check is a finding. `inferred` is reasoned from code you read, with the reasoning named. `unmeasured` is not checked.
 - **Findings (defects only, numbered):** `[HIGH|MED|LOW|NIT] file:line: defect, impact, minimal fix` (section 4b).
 - **Re-Review Disposition (on a new head):** `FIXED (<sha>)` or `OPEN` for each earlier finding.
+- **Carry-forward record (not a review).** For a `MECHANICAL_CARRY_FORWARD` (`rebase-and-fix` section 4), the coordinator posts this as one PR comment. No reviewer read the new head, so it has no `Reviewer:` line:
+  ```
+  Verdict: CARRY_FORWARD
+  Tuple: <PR> <new_base_oid>..<new_head_oid>
+  From: <old_base_oid>..<old_head_oid>, APPROVE comment <comment URL>
+  Classification: MECHANICAL_CARRY_FORWARD
+  Evidence: <ordered patch-id pairs, one per commit>; base delta paths: <list>
+  Recorded by: <coordinator account>
+  ```
+  `publish-pr` section 3A accepts it only when the linked comment is a valid trusted `APPROVE` for the old tuple and the evidence re-verifies.
 
 A verdict without the `Reviewer:`, `Severity bar:` and `Read scope:` lines is invalid. A verdict counts only for the tuple it names, and it counts for a merge only once it is posted on the PR as a verdict record. A new head needs new approval evidence: a new review of that head, or the evidence the `rebase-and-fix` classification defines.
