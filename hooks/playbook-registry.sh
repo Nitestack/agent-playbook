@@ -5,7 +5,7 @@
 #   playbook-registry.sh coordinator add <thread-id> [slice] [--marker <handoff-marker>]
 #   playbook-registry.sh coordinator remove <thread-id>
 #   playbook-registry.sh coordinator retire <own-thread-id> [--keep-task <task-id>]... --confirm-no-children --confirm-no-publishes
-#   playbook-registry.sh coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>   (operator only; a registered coordinator is refused)
+#   playbook-registry.sh coordinator pin <thread-id> <slice> [<host>/]<owner>/<repo>#<shift-issue>   (operator only; a registered coordinator is refused)
 #   playbook-registry.sh status [thread-id]
 #   playbook-registry.sh renew
 #   playbook-registry.sh drain <handoff-marker> [--cancelled]
@@ -25,7 +25,7 @@
 #     coordinator's verdicts on that PR (see "Records"); the review registry has no other PR link.
 #   playbook-registry.sh review add <thread-id> <snapshot-root> [--pr <owner>/<repo>#<n>]
 #   playbook-registry.sh review remove --branch <branch> [--keep-branch] | --path <snapshot-root> [--no-force] | <thread-id>
-#   playbook-registry.sh record shift-comment|verdict-comment <owner>/<repo>#<number>   (body on stdin)
+#   playbook-registry.sh record shift-comment|verdict-comment [<host>/]<owner>/<repo>#<number>   (body on stdin)
 #   playbook-registry.sh show coordinator|review|worker
 #
 # The calling thread is $PLAYBOOK_THREAD_ID, else $T3CODE_THREAD_ID.
@@ -33,8 +33,10 @@
 # `record` posts one of the coordinator's own records through gh, so no file is written. The
 # body comes on stdin, for example: echo '<body>' | playbook-registry.sh record shift-comment o/r#27
 # It needs the entry's pins: the operator sets them once with `coordinator pin <thread-id> <slice>
-# <owner>/<repo>#<shift-issue>`, which records the repo, the shift issue and the slice the records
-# are checked against. A coordinator never pins, and an unpinned entry refuses every record. A
+# [<host>/]<owner>/<repo>#<shift-issue>`, which records the host, the repo, the shift issue and the
+# slice the records are checked against. A target with no host is on github.com. Every post names the
+# pinned host (`--repo <host>/<owner>/<repo>`), so no gh default host is ever used. A coordinator
+# never pins, and an unpinned entry refuses every record. A
 # verdict goes only to a PR that this coordinator registered with `review snapshot` or `review add`
 # and `--pr`: the registration authorizes it, and no PR label is read. The body is validated before
 # the post, and the post runs under the coordinators lock. A verdict's post also runs under the
@@ -602,7 +604,7 @@ takeover() {
       else
         .[$t] = ({state: "active", draining: false, generation: ((.[$p].generation // 1) + 1),
                   started_at: $now, cancel_count: (.[$p].cancel_count // 0), predecessor: $p, slice: $s}
-                 + (.[$p] | {record_repo, shift_issue} | with_entries(select(.value != null and .value != ""))))
+                 + (.[$p] | {record_host, record_repo, shift_issue} | with_entries(select(.value != null and .value != ""))))
         | .[$p] += {state: "retired", draining: true, retired_at: $now, successor: $t, retired_by: "takeover"}
       end
   ' --arg t "$tid" --arg p "$pred" --arg m "$marker" --arg now "$(now_iso)"; then
@@ -833,14 +835,18 @@ build_snapshot() {
 # sets it before a registration, and every registration merges it into the entry.
 REVIEW_PR_JSON='{}'
 
-# review_pr_bind <owner>/<repo>#<number>: the PR the review is for, and the thread that registers it.
-# The entry carries pr and coordinator, and record_write authorizes a verdict only for an entry whose
-# pr names the PR and whose coordinator is the verdict's author. A caller is required.
+# review_pr_bind [<host>/]<owner>/<repo>#<number>: the PR the review is for, and the thread that
+# registers it. The entry carries pr and coordinator, and record_write authorizes a verdict only for an
+# entry whose pr names the PR and whose coordinator is the verdict's author. A github.com PR keeps the
+# hostless key that entries have always had; any other host is written with its host prefix. A caller
+# is required.
 review_pr_bind() {
-  local tid
+  local tid pr
   record_parse "$1"
   tid=$(require_caller)
-  REVIEW_PR_JSON=$(jq -nc --arg p "$REC_REPO#$REC_NUM" --arg c "$tid" '{pr: $p, coordinator: $c}')
+  pr="$REC_REPO#$REC_NUM"
+  [ "$REC_HOST" = github.com ] || pr="$REC_HOST/$pr"
+  REVIEW_PR_JSON=$(jq -nc --arg p "$pr" --arg c "$tid" '{pr: $p, coordinator: $c}')
 }
 
 # register_review <thread-id> <root> <package-id>: point the reviewer at its snapshot.
@@ -1413,18 +1419,21 @@ REC_TS='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{
 REC_TOK='[^[:space:]|]+'
 REC_N='[0-9]+'
 REC_WHY=""
+REC_HOST=""
 REC_REPO=""
 REC_NUM=""
 BODY=""
 
-# record_parse <owner>/<repo>#<number>: sets REC_REPO and REC_NUM, or dies. The repo part cannot
-# be "." or "..", so the target always names a repository.
+# record_parse [<host>/]<owner>/<repo>#<number>: sets REC_HOST, REC_REPO and REC_NUM, or dies. A
+# target with no host is on github.com. The repo part cannot be "." or "..", so the target always
+# names a repository.
 record_parse() {
-  if ! [[ $1 =~ ^([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]*)$ ]]; then
-    die "the target must be <owner>/<repo>#<number>, not $1"
+  if ! [[ $1 =~ ^(([A-Za-z0-9][A-Za-z0-9.-]*)/)?([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]*)$ ]]; then
+    die "the target must be [<host>/]<owner>/<repo>#<number>, not $1"
   fi
-  REC_REPO=${BASH_REMATCH[1]}
-  REC_NUM=${BASH_REMATCH[2]}
+  REC_HOST=${BASH_REMATCH[2]:-github.com}
+  REC_REPO=${BASH_REMATCH[3]}
+  REC_NUM=${BASH_REMATCH[4]}
 }
 
 # record_die <message>: releases the coordinators lock, then exits.
@@ -1575,17 +1584,19 @@ record_verdict_check() {
   return 0
 }
 
-# review_registered <owner>/<repo>#<number> <thread-id>: 0 when the review registry holds an entry
-# whose pr names that PR and whose coordinator is the thread. That entry is the authorization: it
-# exists while the review is registered (`review remove` deletes it), and no PR label is read. A
-# review registry that cannot be read refuses.
+# review_registered [<host>/]<owner>/<repo>#<number> <thread-id>: 0 when the review registry holds an
+# entry whose pr names that PR and whose coordinator is the thread. Both keys carry their host, and an
+# entry whose pr has no host (written before hosts were recorded) is on github.com. That entry is the
+# authorization: it exists while the review is registered (`review remove` deletes it), and no PR label
+# is read. A review registry that cannot be read refuses.
 review_registered() {
   local doc
   [ -e "$reviews" ] || return 1
   doc=$(cat -- "$reviews" 2>/dev/null) || return 1
   printf '%s' "$doc" | jq -e -s --arg p "$1" --arg c "$2" \
-    'length == 1 and (.[0] | type) == "object"
-     and ([.[0][] | objects | select(.pr == $p and .coordinator == $c)] | length > 0)' >/dev/null 2>&1
+    'def canon: if test("^[^/]+/[^/]+/[^/]+#") then . else "github.com/" + . end;
+     length == 1 and (.[0] | type) == "object"
+     and ([.[0][] | objects | select((((.pr // "") | canon) == ($p | canon)) and .coordinator == $c)] | length > 0)' >/dev/null 2>&1
 }
 
 # record_state_recheck <thread-id> <state>: run under the lock, just before the post. It reads the
@@ -1597,7 +1608,7 @@ record_state_recheck() {
   [ "$now_state" = "$2" ] || record_die "this coordinator changed to ${now_state:-unknown} while the record was checked; nothing is posted"
 }
 
-# record_write <kind> <owner>/<repo>#<number>: posts the caller's record.
+# record_write <kind> [<host>/]<owner>/<repo>#<number>: posts the caller's record.
 #   shift-comment    a `Shift record |` comment on the shift issue. Allowed while the coordinator is
 #                    active or draining, because a handoff posts its lines while it drains.
 #   verdict-comment  a `Verdict:` comment on a PR that this coordinator registered (review_registered).
@@ -1609,7 +1620,7 @@ record_state_recheck() {
 # entry check and the post, so a concurrent `review remove` waits for the post or is refused. The state
 # is checked again just before the post. Nothing is written to the registry.
 record_write() {
-  local kind=$1 target=$2 tid entry st first pin_repo pin_issue slice
+  local kind=$1 target=$2 tid entry st first pin_host pin_repo pin_issue slice
   tid=$(require_caller)
   case $kind in
     shift-comment | verdict-comment) ;;
@@ -1629,20 +1640,22 @@ record_write() {
     shift-comment:active | shift-comment:draining | verdict-comment:active) ;;
     *) record_die "record $kind is not allowed while this coordinator is $st" ;;
   esac
+  pin_host=$(printf '%s' "$entry" | jq -r '.record_host // "github.com"')
   pin_repo=$(printf '%s' "$entry" | jq -r '.record_repo // ""')
   pin_issue=$(printf '%s' "$entry" | jq -r '.shift_issue // ""')
   slice=$(printf '%s' "$entry" | jq -r '.slice // ""')
   if [ -z "$pin_repo" ] || [ -z "$pin_issue" ] || [ -z "$slice" ]; then
-    record_die "this coordinator has no pinned record target; the operator pins it once with: playbook-registry.sh coordinator pin <thread-id> <slice> <owner>/<repo>#<shift-issue>"
+    record_die "this coordinator has no pinned record target; the operator pins it once with: playbook-registry.sh coordinator pin <thread-id> <slice> [<host>/]<owner>/<repo>#<shift-issue>"
   fi
-  [ "$pin_repo" = "$REC_REPO" ] || record_die "this shift records only in $pin_repo, not $REC_REPO"
+  [ "$pin_host" = "$REC_HOST" ] && [ "$pin_repo" = "$REC_REPO" ] \
+    || record_die "this shift records only in $pin_host/$pin_repo, not $REC_HOST/$REC_REPO"
   if [ "$kind" = shift-comment ] && [ "$pin_issue" != "$REC_NUM" ]; then
     record_die "this shift's record issue is #$pin_issue, not #$REC_NUM"
   fi
   if [ "$kind" = shift-comment ]; then
     record_shift_check "$BODY" "$tid" "$slice" || record_die "the shift record is invalid: $REC_WHY; nothing is posted"
     record_state_recheck "$tid" "$st"
-    printf '%s\n' "$BODY" | timeout "$REC_POST_TIMEOUT" gh issue comment "$REC_NUM" --repo "$REC_REPO" --body-file - \
+    printf '%s\n' "$BODY" | timeout "$REC_POST_TIMEOUT" gh issue comment "$REC_NUM" --repo "$REC_HOST/$REC_REPO" --body-file - \
       || record_die "gh could not post the shift record to #$REC_NUM, or it timed out; it may have posted, so read the issue before you retry"
   else
     record_verdict_check "$BODY" "$REC_NUM" || record_die "the verdict is invalid: $REC_WHY; nothing is posted"
@@ -1650,18 +1663,18 @@ record_write() {
     # `review remove` (which takes only the reviews lock) waits for the post or is refused. It cannot
     # delete the entry that authorizes the verdict between the check and the post.
     lock_take_second "$reviews" || record_die "cannot take the lock $reviews.lock: it is held, or its stale lock could not be broken; nothing is posted"
-    review_registered "$REC_REPO#$REC_NUM" "$tid" \
-      || record_die "PR #$REC_NUM in $REC_REPO has no review entry that this coordinator registered (review snapshot or review add with --pr); nothing is posted"
+    review_registered "$REC_HOST/$REC_REPO#$REC_NUM" "$tid" \
+      || record_die "PR #$REC_NUM in $REC_HOST/$REC_REPO has no review entry that this coordinator registered (review snapshot or review add with --pr); nothing is posted"
     record_state_recheck "$tid" "$st"
-    printf '%s\n' "$BODY" | timeout "$REC_POST_TIMEOUT" gh pr comment "$REC_NUM" --repo "$REC_REPO" --body-file - \
+    printf '%s\n' "$BODY" | timeout "$REC_POST_TIMEOUT" gh pr comment "$REC_NUM" --repo "$REC_HOST/$REC_REPO" --body-file - \
       || record_die "gh could not post the verdict to #$REC_NUM, or it timed out; it may have posted, so read the PR before you retry"
   fi
   lock_release
 }
 
-# coordinator_pin <thread-id> <slice> <owner>/<repo>#<shift-issue>: the operator's command. It sets
-# the record target of a live coordinator, and it is set once: a pin that names other values is
-# refused. The slice is the entry's own slice, or, for an entry enrolled without one (an older startup), the slice the
+# coordinator_pin <thread-id> <slice> [<host>/]<owner>/<repo>#<shift-issue>: the operator's command.
+# It sets the record target of a live coordinator (its host, repo and shift issue), and it is set
+# once: a pin that names other values is refused. The slice is the entry's own slice, or, for an entry enrolled without one (an older startup), the slice the
 # operator gives here (the startup's `coordinator add` may omit it). Setting it refuses a slice that
 # another active or draining entry owns, the same rule as enrollment. The guard refuses
 # `coordinator pin` for every coordinator, and this command refuses it too when the caller is a
@@ -1684,16 +1697,16 @@ coordinator_pin() {
     elif ((.[$t].slice // "") == "") and any(to_entries[]; .key != $t
           and ((.value | st) == "active" or (.value | st) == "draining") and ((.value.slice // "") == $s)) then
       error("coordinator pin: slice \($s) already has an active or draining owner")
-    elif ((.[$t].record_repo // "") != "" and .[$t].record_repo != $r)
+    elif ((.[$t].record_repo // "") != "" and (.[$t].record_repo != $r or (.[$t].record_host // "github.com") != $h))
       or ((.[$t].shift_issue // "") != "" and ((.[$t].shift_issue | tostring) != $n))
-    then error("coordinator pin: \($t) is already pinned to \(.[$t].record_repo // "") #\(.[$t].shift_issue // ""); a pin is set once")
-    else .[$t] += {slice: $s, record_repo: $r, shift_issue: ($n | tonumber)}
+    then error("coordinator pin: \($t) is already pinned to \(.[$t].record_host // "github.com")/\(.[$t].record_repo // "") #\(.[$t].shift_issue // ""); a pin is set once")
+    else .[$t] += {slice: $s, record_host: $h, record_repo: $r, shift_issue: ($n | tonumber)}
     end
-  ' --arg t "$tid" --arg s "$slice" --arg r "$REC_REPO" --arg n "$REC_NUM"; then
+  ' --arg t "$tid" --arg s "$slice" --arg h "$REC_HOST" --arg r "$REC_REPO" --arg n "$REC_NUM"; then
     record_die "could not pin $tid"
   fi
   lock_release
-  printf 'pinned: %s records in %s#%s, slice %s\n' "$tid" "$REC_REPO" "$REC_NUM" "$slice"
+  printf 'pinned: %s records in %s/%s#%s, slice %s\n' "$tid" "$REC_HOST" "$REC_REPO" "$REC_NUM" "$slice"
 }
 
 # ── Dispatch ───────────────────────────────────────────────────────────

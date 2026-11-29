@@ -30,9 +30,9 @@
 #     allowed to change the repository (see worktree_add_allowed),
 #   - run read-only gh (pr view/list/diff/checks/status, issue view/list/status,
 #     run list/view, repo view), `gh issue create` and GET-only `gh api`,
-#     `gh issue comment` only on the shift issue of its pins, on the pinned repo, with --body
-#     (see issue_comment_allowed; a Notice or Decision line goes there, a record goes through
-#     `record`),
+#     `gh issue comment` only on the shift issue of its pins, on the pinned host and repo named
+#     as -R <host>/<owner>/<repo>, with --body (see issue_comment_allowed; a Notice or Decision
+#     line goes there, a record goes through `record`),
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
 #     `sudo [-n] -u publisher <broker>`),
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
@@ -40,7 +40,7 @@
 #     --branch form),
 #     coordinator add, coordinator retire of its own thread, and coordinator remove of any
 #     other entry that is not retired,
-#     record shift-comment and record verdict-comment with a <owner>/<repo>#<number> target
+#     record shift-comment and record verdict-comment with a [<host>/]<owner>/<repo>#<number> target
 #     (see record_allowed; the body comes on stdin, and the registry validates and posts it;
 #     `coordinator pin` is never allowed to a coordinator: the operator pins the record target),
 #   - send a child a message with `t3_thread_send` in mode queue or auto; mode steer or
@@ -124,28 +124,31 @@ entry_state() {
   jq -r '.state // (if .draining == true then "draining" else "active" end)' <<<"$1"
 }
 
-# record_allowed: W is `playbook-registry.sh record <kind> <owner>/<repo>#<number>`, with nothing
-# after the target. The body comes on stdin, which the registry reads, checks and posts with gh.
+# record_allowed: W is `playbook-registry.sh record <kind> [<host>/]<owner>/<repo>#<number>`, with
+# nothing after the target. The body comes on stdin, which the registry reads, checks and posts with gh.
 # The target must have exactly the registry's shape, so no shell expansion can change it after this
-# check (a `$`, glob or space fails the pattern). The entry must carry all three pins the operator
-# sets with `coordinator pin`: a repo, a shift issue and a slice. Without them every record is
-# refused, so a coordinator never binds its own target. The target must agree with the pins: the
-# pinned repo, and for shift-comment the pinned issue. Sets REASON and returns 1 on refusal. The
-# registry validates the body, the PR's review entry and the entry's state again, under its lock.
+# check (a `$`, glob or space fails the pattern). A target with no host is on github.com, as the pin
+# is. The entry must carry all three pins the operator sets with `coordinator pin`: a repo, a shift
+# issue and a slice. Without them every record is refused, so a coordinator never binds its own
+# target. The target must agree with the pins: the pinned host and repo, and for shift-comment the
+# pinned issue. Sets REASON and returns 1 on refusal. The registry validates the body, the PR's review
+# entry and the entry's state again, under its lock, and posts to the pinned host by name.
 record_allowed() {
-  local kind=${W[2]:-} target=${W[3]:-} pin_repo pin_issue pin_slice repo num
-  local re='^([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]*)$'
+  local kind=${W[2]:-} target=${W[3]:-} pin_host pin_repo pin_issue pin_slice host repo num
+  local re='^(([A-Za-z0-9][A-Za-z0-9.-]*)/)?([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*)#([1-9][0-9]*)$'
   expansion_free || return 1
   if [ "${#W[@]}" -ne 4 ]; then
-    REASON="record takes exactly: record <kind> <owner>/<repo>#<number>, with the body on stdin"
+    REASON="record takes exactly: record <kind> [<host>/]<owner>/<repo>#<number>, with the body on stdin"
     return 1
   fi
   if ! [[ $target =~ $re ]]; then
-    REASON="record target must be <owner>/<repo>#<number>: $target"
+    REASON="record target must be [<host>/]<owner>/<repo>#<number>: $target"
     return 1
   fi
-  repo=${BASH_REMATCH[1]}
-  num=${BASH_REMATCH[2]}
+  host=${BASH_REMATCH[2]:-github.com}
+  repo=${BASH_REMATCH[3]}
+  num=${BASH_REMATCH[4]}
+  pin_host=$(jq -r '.record_host // "github.com"' <<<"$entry")
   pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
   pin_issue=$(jq -r '.shift_issue // ""' <<<"$entry")
   pin_slice=$(jq -r '.slice // ""' <<<"$entry")
@@ -153,8 +156,8 @@ record_allowed() {
     REASON="this shift has no pinned record target; the operator pins it with playbook-registry.sh coordinator pin"
     return 1
   fi
-  if [ "$pin_repo" != "$repo" ]; then
-    REASON="this shift records only in $pin_repo, not $repo"
+  if [ "$pin_host" != "$host" ] || [ "$pin_repo" != "$repo" ]; then
+    REASON="this shift records only in $pin_host/$pin_repo, not $host/$repo"
     return 1
   fi
   if [ "$kind" = shift-comment ] && [ "$pin_issue" != "$num" ]; then
@@ -341,13 +344,16 @@ worktree_add_allowed() {
 }
 
 # issue_comment_allowed: W is `gh issue comment`. A coordinator comments in one place only: the
-# shift issue of its pins, on the pinned repo. The repo is named with -R (or --repo), so the shell's
-# default repository is never used, the issue by its number, and the text with --body (or -b). The
-# body file, editor, web and edit forms are refused. A shift record and a verdict are the registry's
-# to post, so a body that starts with either prefix is refused here. An unpinned shift has no target
-# and posts nothing. Sets REASON and returns 1 when refused.
+# shift issue of its pins, on the pinned host and repo. The repo is named with -R (or --repo) as
+# <host>/<owner>/<repo>, the host always explicit, so neither the shell's default repository nor its
+# default host is ever used. A hostless -R <owner>/<repo> is refused even on a github.com pin, and
+# a GH_HOST prefix is refused as a variable assignment. The issue is named by its number, and the text
+# with --body (or -b). The body file, editor, web and edit forms are refused. A shift record and a
+# verdict are the registry's to post, so a body that starts with either prefix is refused here. An
+# unpinned shift has no target and posts nothing. Sets REASON and returns 1 when refused.
 issue_comment_allowed() {
-  local i w n=${#W[@]} pin_repo pin_issue repo="" repos=0 bodies=0 body="" pos=()
+  local i w n=${#W[@]} pin_host pin_repo pin_issue repo="" repos=0 bodies=0 body="" pos=()
+  pin_host=$(jq -r '.record_host // "github.com"' <<<"$entry")
   pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
   pin_issue=$(jq -r '.shift_issue // ""' <<<"$entry")
   if [ -z "$pin_repo" ] || [ -z "$pin_issue" ]; then
@@ -386,18 +392,25 @@ issue_comment_allowed() {
         body=${w#-b}
         ;;
       -*)
-        REASON="gh issue comment option $w is not allowed; a coordinator passes -R <pinned repo>, the shift issue number and --body <text>"
+        REASON="gh issue comment option $w is not allowed; a coordinator passes -R <pinned host>/<owner>/<repo>, the shift issue number and --body <text>"
         return 1
         ;;
       *) pos+=("$w") ;;
     esac
   done
   if [ "${pos[0]:-}" != issue ] || [ "${pos[1]:-}" != comment ] || [ "${#pos[@]}" -ne 3 ]; then
-    REASON="gh issue comment takes exactly: issue comment <shift-issue> -R <pinned repo> --body <text>"
+    REASON="gh issue comment takes exactly: issue comment <shift-issue> -R <pinned host>/<pinned owner>/<repo> --body <text>"
     return 1
   fi
-  if [ "$repos" -ne 1 ] || [ "$repo" != "$pin_repo" ]; then
-    REASON="a coordinator comments only on $pin_repo; name it with -R $pin_repo"
+  if [ "$repos" -ne 1 ]; then
+    REASON="a coordinator names exactly one -R $pin_host/$pin_repo, with the host"
+    return 1
+  fi
+  if [ "$repo" != "$pin_host/$pin_repo" ]; then
+    case $repo in
+      */*/*) REASON="a coordinator comments only on $pin_host/$pin_repo; name it with -R $pin_host/$pin_repo" ;;
+      *) REASON="a coordinator names the host in -R: -R $pin_host/$pin_repo, not the hostless -R $repo" ;;
+    esac
     return 1
   fi
   if [ "${pos[2]}" != "$pin_issue" ]; then
@@ -927,10 +940,10 @@ mcp_gate() {
   esac
   case $name in
     comment_on_issue | pull_request_respond)
-      deny "coordinator-guard: $tool is closed for coordinators. Post the record with playbook-registry.sh record shift-comment or record verdict-comment <owner>/<repo>#<number> (body on stdin; orchestrate section 4). A Notice or Decision line goes as gh issue comment -R <owner>/<repo> <shift-issue> --body <text>."
+      deny "coordinator-guard: $tool is closed for coordinators. Post the record with playbook-registry.sh record shift-comment or record verdict-comment [<host>/]<owner>/<repo>#<number> (body on stdin; orchestrate section 4). A Notice or Decision line goes as gh issue comment -R <host>/<owner>/<repo> <shift-issue> --body <text>, with the pinned host named."
       ;;
     pull_request_review)
-      deny "coordinator-guard: $tool would approve or submit a review. A coordinator never does: its verdict is a registry record, playbook-registry.sh record verdict-comment <owner>/<repo>#<number>."
+      deny "coordinator-guard: $tool would approve or submit a review. A coordinator never does: its verdict is a registry record, playbook-registry.sh record verdict-comment [<host>/]<owner>/<repo>#<number>."
       ;;
     set_issue_state)
       deny "coordinator-guard: $tool would close or reopen an issue; that is the owner's call."
