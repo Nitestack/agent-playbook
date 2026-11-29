@@ -1669,6 +1669,48 @@ check "locked: once unlocked, --no-force removes the clean worktree" \
 check "locked: the unlocked worktree and its snapshot are gone" test ! -e "$lk_wt" -a ! -e "$lk_snap"
 check "locked: the unlocked worktree's registration is gone" jq -e --arg k "$lk_wt" 'has($k) | not' "$wrev"
 
+# An absent review worktree: its directory was removed, but git still has its record. The non-forcing
+# teardown cannot read a status from a missing directory, so git decides: unlocked, git removes the
+# record and the registration goes; locked, git refuses and nothing is unregistered. The snapshot
+# sits in the removed directory, so no in-directory check applies. Each variant gets its own worktree
+# because a removal is one-shot. A read-only snapshot needs chmod before rm -rf.
+abs_mk() {
+  wregistry bash "$hooks/playbook-registry.sh" review snapshot --worktree "$wsrc" "$wbase" "$whead" 2>"$tmp/check-err" | sed -n 1p
+}
+abs_nf=$(abs_mk) || abs_nf=""
+check "absent: a review worktree is built for the no-force case" test -n "$abs_nf" -a -d "$abs_nf/.playbook-review/tree"
+chmod -R u+w -- "$abs_nf" && rm -rf -- "$abs_nf"
+check "absent: the directory is gone and git still lists the worktree" \
+  bash -c "test ! -e '$abs_nf' && git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_nf'"
+check "absent: --no-force removes the registration once git accepts the removal" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_nf" --no-force
+check "absent: git no longer lists the removed worktree" \
+  bash -c "! git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_nf'"
+check "absent: the no-force teardown removes the registration" jq -e --arg k "$abs_nf" 'has($k) | not' "$wrev"
+
+abs_fc=$(abs_mk) || abs_fc=""
+check "absent: a review worktree is built for the forced case" test -n "$abs_fc" -a -d "$abs_fc/.playbook-review/tree"
+chmod -R u+w -- "$abs_fc" && rm -rf -- "$abs_fc"
+check "absent: the forced teardown removes the registration" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_fc"
+check "absent: the forced teardown leaves git no record of the worktree" \
+  bash -c "! git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_fc'"
+check "absent: the forced teardown removes the registration entry" jq -e --arg k "$abs_fc" 'has($k) | not' "$wrev"
+
+abs_lk=$(abs_mk) || abs_lk=""
+check "absent locked: a review worktree is built for the lock case" test -n "$abs_lk" -a -d "$abs_lk/.playbook-review/tree"
+git -C "$wsrc" worktree lock "$abs_lk"
+chmod -R u+w -- "$abs_lk" && rm -rf -- "$abs_lk"
+refuses "absent locked: --no-force refuses a locked worktree whose directory is gone" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_lk" --no-force
+check "absent locked: the refusal keeps the registration" jq -e --arg k "$abs_lk" 'has($k)' "$wrev"
+check "absent locked: the refusal keeps git's record of the locked worktree" \
+  bash -c "git -C '$wsrc' worktree list --porcelain | grep -qx 'worktree $abs_lk'"
+git -C "$wsrc" worktree unlock "$abs_lk"
+check "absent locked: once unlocked, --no-force removes the registration" \
+  wregistry bash "$hooks/playbook-registry.sh" review remove --path "$abs_lk" --no-force
+check "absent locked: the unlocked teardown removes the registration entry" jq -e --arg k "$abs_lk" 'has($k) | not' "$wrev"
+
 # ── Branch keys: a child T3 Code launches on a branch is bound by that branch ──
 # T3 Code creates the child's worktree at launch on the named branch, so the registry
 # keys "branch:<name>" and the guards match the branch of the session directory. A
@@ -1892,6 +1934,44 @@ check "locked branch: once unlocked, --keep-branch tears the review down" \
 check "locked branch: the unlocked teardown keeps the branch" \
   git -C "$bkrepo" rev-parse -q --verify refs/heads/review/5-lock
 check "locked branch: the unlocked teardown deletes the snapshot" test ! -e "$lock_root"
+# An absent branch worktree (its directory removed, git still has the record): the teardown leaves the
+# check to git, which removes the unlocked record. Both --keep-branch and the default teardown
+# unregister, and a locked record is refused before anything is unregistered.
+git -C "$bkrepo" worktree add -q -b review/6-abs "$bk/wt-abs" "$bkhead"
+abs_root=$(bkreg_run review snapshot --branch review/6-abs "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || abs_root=""
+check "absent branch: the snapshot is registered" test -n "$abs_root" -a -d "$abs_root/tree"
+rm -rf -- "$bk/wt-abs"
+check "absent branch: the default teardown succeeds with the directory gone" \
+  bkreg_run review remove --branch review/6-abs
+check "absent branch: the registration is gone" jq -e 'has("branch:review/6-abs") | not' "$bkrev"
+check "absent branch: git no longer lists the removed worktree" \
+  bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-abs'"
+check "absent branch: the snapshot is deleted" test ! -e "$abs_root"
+git -C "$bkrepo" worktree add -q -b review/7-abs-kb "$bk/wt-abs-kb" "$bkhead"
+abs_kb_root=$(bkreg_run review snapshot --branch review/7-abs-kb "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || abs_kb_root=""
+check "absent keep-branch: the snapshot is registered" test -n "$abs_kb_root" -a -d "$abs_kb_root/tree"
+rm -rf -- "$bk/wt-abs-kb"
+check "absent keep-branch: --keep-branch succeeds with the directory gone" \
+  bkreg_run review remove --branch review/7-abs-kb --keep-branch
+check "absent keep-branch: the registration is gone" jq -e 'has("branch:review/7-abs-kb") | not' "$bkrev"
+check "absent keep-branch: git no longer lists the removed worktree" \
+  bash -c "! git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-abs-kb'"
+check "absent keep-branch: the branch is kept" git -C "$bkrepo" rev-parse -q --verify refs/heads/review/7-abs-kb
+git -C "$bkrepo" worktree add -q -b review/8-abs-lock "$bk/wt-abs-lock" "$bkhead"
+abs_lock_root=$(bkreg_run review snapshot --branch review/8-abs-lock "$bkrepo" "$bkbase" "$bkhead" 2>"$tmp/check-err") || abs_lock_root=""
+check "absent locked branch: the snapshot is registered" test -n "$abs_lock_root" -a -d "$abs_lock_root/tree"
+git -C "$bkrepo" worktree lock "$bk/wt-abs-lock"
+rm -rf -- "$bk/wt-abs-lock"
+refuses "absent locked branch: --keep-branch refuses a locked record whose directory is gone" \
+  bkreg_run review remove --branch review/8-abs-lock --keep-branch
+check "absent locked branch: the refusal keeps the registration" jq -e 'has("branch:review/8-abs-lock")' "$bkrev"
+check "absent locked branch: the refusal keeps the branch" git -C "$bkrepo" rev-parse -q --verify refs/heads/review/8-abs-lock
+check "absent locked branch: the refusal keeps git's record" \
+  bash -c "git -C '$bkrepo' worktree list --porcelain | grep -qx 'worktree $bk/wt-abs-lock'"
+git -C "$bkrepo" worktree unlock "$bk/wt-abs-lock"
+check "absent locked branch: once unlocked, --keep-branch tears the review down" \
+  bkreg_run review remove --branch review/8-abs-lock --keep-branch
+check "absent locked branch: the unlocked teardown removes the registration" jq -e 'has("branch:review/8-abs-lock") | not' "$bkrev"
 refuses "keep-branch: --keep-branch needs --branch" bkreg_run review remove --path "$tmp" --keep-branch
 refuses "keep-branch: --keep-branch cannot follow a thread id" bkreg_run review remove rv-x --keep-branch
 refuses "keep-branch: a bare --keep-branch is refused" bkreg_run review remove --keep-branch

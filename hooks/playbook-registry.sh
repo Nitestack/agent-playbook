@@ -96,9 +96,10 @@
 # created with `git worktree add --detach`, instead of making one. `review remove
 # --path <worktree-root>` removes the snapshot, the registration and the worktree.
 # `review remove --path <worktree-root> --no-force` is the non-forcing form that safe-cleanup
-# uses. It first refuses a locked worktree or one that holds anything beyond the snapshot;
-# only then does it delete the snapshot and run `git worktree remove` without --force. A refusal
-# exits 1, and the worktree, its snapshot and its registration all stay, so the child stays guarded.
+# uses. It first refuses a locked worktree or, while its directory exists, one that holds anything
+# beyond the snapshot; only then does it delete the snapshot and run `git worktree remove` without
+# --force. A refusal exits 1, and the worktree, its snapshot and its registration all stay, so the
+# child stays guarded.
 
 set -euo pipefail
 here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
@@ -980,8 +981,9 @@ review_snapshot() {
 # entry has one, and last the entry itself.
 # A worktree git would refuse stops the teardown before anything is changed. The snapshot sits
 # inside the worktree (review_worktree), so the check is made first, not by git: with no-force = 1
-# (safe-cleanup) the worktree must be unlocked and hold nothing but the snapshot, and only then is
-# the snapshot deleted and the worktree removed without --force. The forced teardown refuses only
+# (safe-cleanup) the worktree must be unlocked and, while its directory exists, hold nothing but the
+# snapshot; only then is the snapshot deleted and the worktree removed without --force. An absent
+# directory has no status to read, so git alone decides there. The forced teardown refuses only
 # a locked worktree, which --force does not override. A refusal exits 1, and the worktree, the
 # entry and the snapshot all stay, so the child stays guarded.
 review_remove_key() {
@@ -998,7 +1000,9 @@ review_remove_key() {
   fi
   if [ -n "$wt" ] && [ -n "$common" ]; then
     if [ "$no_force" = 1 ]; then
-      if worktree_locked "$common" "$wt" || ! worktree_clean "$wt"; then
+      # With the directory gone there is no status to read: git alone decides (it refuses a lock,
+      # and removes an unlocked record), and the entry is dropped only after git has succeeded.
+      if worktree_locked "$common" "$wt" || { [ -e "$wt" ] && ! worktree_clean "$wt"; }; then
         lock_release
         die "review worktree $wt is dirty, locked or not removable without --force; it is kept and stays registered, and its snapshot is kept too"
       fi
