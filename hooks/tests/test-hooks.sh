@@ -4922,24 +4922,24 @@ check "record: a refused unpinned record writes nothing to the registry" reg_sam
 # The operator pins the entry once. The operator's shell has an empty thread id; a registered
 # coordinator may not pin, whatever it names.
 cp "$recseed" "$recreg"
-rec_refuse "pin: a registered coordinator may not pin its own entry" rec-fresh coordinator pin rec-fresh M1 o/r#27
-rec_refuse "pin: a registered coordinator may not pin another entry" rec-pinned coordinator pin rec-fresh M1 o/r#27
-rec_refuse "pin: a slice the entry does not have is refused" "" coordinator pin rec-fresh M2 o/r#27
+rec_refuse "pin: a registered coordinator may not pin its own entry" rec-fresh coordinator pin rec-fresh M1 github.com/o/r#27
+rec_refuse "pin: a registered coordinator may not pin another entry" rec-pinned coordinator pin rec-fresh M1 github.com/o/r#27
+rec_refuse "pin: a slice the entry does not have is refused" "" coordinator pin rec-fresh M2 github.com/o/r#27
 check "pin: a refused pin writes nothing" reg_same "$recreg" "$(cksum <"$recseed")"
-rec_refuse "pin: an unregistered thread cannot be pinned" "" coordinator pin stranger M1 o/r#27
-rec_refuse "pin: a retired entry cannot be pinned" "" coordinator pin rec-ret M1 o/r#27
-rec_refuse "pin: a target without a number is refused" "" coordinator pin rec-fresh M1 o/r
+rec_refuse "pin: an unregistered thread cannot be pinned" "" coordinator pin stranger M1 github.com/o/r#27
+rec_refuse "pin: a retired entry cannot be pinned" "" coordinator pin rec-ret M1 github.com/o/r#27
+rec_refuse "pin: a target without a number is refused" "" coordinator pin rec-fresh M1 github.com/o/r
 check "pin: the operator pins the entry to its slice, repo and shift issue" \
-  rec_as "" coordinator pin rec-fresh M1 o/r#27
+  rec_as "" coordinator pin rec-fresh M1 github.com/o/r#27
 check "pin: the pins are on the entry" \
   jq -e '.["rec-fresh"].record_repo == "o/r" and .["rec-fresh"].shift_issue == 27 and .["rec-fresh"].slice == "M1"' "$recreg"
-rec_refuse "pin: a pin is set once, another issue is refused" "" coordinator pin rec-fresh M1 o/r#28
-rec_refuse "pin: a pin is set once, another repo is refused" "" coordinator pin rec-fresh M1 o/other#27
-check "pin: the same pin again is a no-op" rec_as "" coordinator pin rec-fresh M1 o/r#27
-check "pin: an unsliced entry takes the slice the operator gives" rec_as "" coordinator pin rec-noslice M3 o/r#27
+rec_refuse "pin: a pin is set once, another issue is refused" "" coordinator pin rec-fresh M1 github.com/o/r#28
+rec_refuse "pin: a pin is set once, another repo is refused" "" coordinator pin rec-fresh M1 github.com/o/other#27
+check "pin: the same pin again is a no-op" rec_as "" coordinator pin rec-fresh M1 github.com/o/r#27
+check "pin: an unsliced entry takes the slice the operator gives" rec_as "" coordinator pin rec-noslice M3 github.com/o/r#27
 check "pin: the slice is set on the unsliced entry, with its pins" \
   jq -e '.["rec-noslice"].slice == "M3" and .["rec-noslice"].record_repo == "o/r" and .["rec-noslice"].shift_issue == 27' "$recreg"
-rec_refuse "pin: an unsliced entry may not take a slice an active owner already has" "" coordinator pin rec-nosl2 M1 o/r#27
+rec_refuse "pin: an unsliced entry may not take a slice an active owner already has" "" coordinator pin rec-nosl2 M1 github.com/o/r#27
 check "pin: the refused slice is not set" jq -e '.["rec-nosl2"] | has("slice") | not' "$recreg"
 
 # The documented startup, end to end: `coordinator add` with the slice, the operator's pin, then the
@@ -4947,7 +4947,7 @@ check "pin: the refused slice is not set" jq -e '.["rec-nosl2"] | has("slice") |
 check "startup: the thread enrolls with its slice" rec_as rec-new coordinator add rec-new M4
 check "startup: the enrolled entry is active with that slice" \
   jq -e '.["rec-new"].slice == "M4" and .["rec-new"].state == "active"' "$recreg"
-check "startup: the operator pins the entry" rec_as "" coordinator pin rec-new M4 o/r#40
+check "startup: the operator pins the entry" rec_as "" coordinator pin rec-new M4 github.com/o/r#40
 : >"$ghlog"
 : >"$ghbody"
 rec_expect allow "startup: the first shift record posts after add with slice and pin" "$(rec_body rec-new M4)" rec-new record shift-comment o/r#40
@@ -4955,13 +4955,13 @@ check "startup: the first record posts to issue 40" grep -q -x -F -- 'issue comm
 check "startup: the first record is the body that was checked" cmp -s "$ghbody" <(rec_body rec-new M4)
 check "startup (no slice): the thread enrolls with no slice" rec_as rec-new2 coordinator add rec-new2
 rec_expect deny "startup (no slice): an unpinned unsliced entry records nothing" "$(rec_body rec-new2 M5)" rec-new2 record shift-comment o/r#41
-check "startup (no slice): the operator pins it and gives the slice" rec_as "" coordinator pin rec-new2 M5 o/r#41
+check "startup (no slice): the operator pins it and gives the slice" rec_as "" coordinator pin rec-new2 M5 github.com/o/r#41
 rec_expect allow "startup (no slice): the first record posts with the slice the operator gave" "$(rec_body rec-new2 M5)" rec-new2 record shift-comment o/r#41
 
 # Once pinned, the coordinator's own records are allowed on the pinned target. The registry copy is
 # reset first, so this block sees rec-fresh exactly as the pins above left it.
 cp "$recseed" "$recreg"
-rec_as "" coordinator pin rec-fresh M1 o/r#27 >/dev/null
+rec_as "" coordinator pin rec-fresh M1 github.com/o/r#27 >/dev/null
 : >"$ghlog"
 : >"$ghbody"
 : >"$ghlock"
@@ -5039,10 +5039,20 @@ cat >"$hostrev" <<'JSON'
 JSON
 cp "$hostseed" "$recreg"
 rec_expect deny "host pin: a legacy pin with no host refuses a record on any host until its host is confirmed" "$(rec_body rec-pinned)" rec-pinned record shift-comment ghe.example.com/o/r#27
+# A pin stores a host only when the operator names it. A hostless confirmation of a legacy pin (or a
+# hostless fresh pin) would store github.com, so it is refused, the registry stays byte-identical, and
+# the legacy pin still refuses a hostless record. The explicit github.com confirmation below still works.
+cp "$recreg" "$tmp/host-before.json"
+rec_refuse "host pin: a hostless confirmation of a legacy pin is refused" "" coordinator pin rec-pinned M1 o/r#27
+check "host pin: the hostless confirmation says the host must be named" grep -q -F 'host named' "$tmp/rec-err"
+check "host pin: the refused hostless confirmation leaves the registry byte-identical" cmp -s "$recreg" "$tmp/host-before.json"
+rec_expect deny "host pin: a hostless record on the legacy pin is still refused after the refused confirmation" "$(rec_body rec-pinned)" rec-pinned record shift-comment o/r#27
+rec_refuse "host pin: a hostless fresh pin is refused" "" coordinator pin rec-fresh M1 o/r#27
+check "host pin: the refused hostless fresh pin leaves the registry byte-identical" cmp -s "$recreg" "$tmp/host-before.json"
 check "host pin: the operator pins a shift to an Enterprise host" rec_as "" coordinator pin rec-fresh M1 ghe.example.com/o/r#27
 check "host pin: the pin records the host, the repo and the issue" \
   jq -e '.["rec-fresh"].record_host == "ghe.example.com" and .["rec-fresh"].record_repo == "o/r" and .["rec-fresh"].shift_issue == 27' "$recreg"
-rec_refuse "host pin: a github.com pin is refused once the Enterprise host is set" "" coordinator pin rec-fresh M1 o/r#27
+rec_refuse "host pin: a github.com pin is refused once the Enterprise host is set" "" coordinator pin rec-fresh M1 github.com/o/r#27
 rec_refuse "host pin: another Enterprise host is refused once a host is set" "" coordinator pin rec-fresh M1 other.example.com/o/r#27
 check "host pin: a legacy pin takes its github.com host when the operator pins it again" \
   rec_as "" coordinator pin rec-pinned M1 github.com/o/r#27
@@ -5123,7 +5133,7 @@ JSON
 cp "$e2eseed" "$recreg"
 echo '{}' >"$e2erev"
 check "e2e: the operator pins the Enterprise shift" rec_as "" coordinator pin rec-e2e M7 ghe.example.com/o/r#7
-check "e2e: the operator pins the github.com shift" rec_as "" coordinator pin rec-gh M8 o/r#8
+check "e2e: the operator pins the github.com shift" rec_as "" coordinator pin rec-gh M8 github.com/o/r#8
 REC_REVIEWS="$e2erev" rec_refuse "e2e: a hostless --pr is refused for the Enterprise shift at registration" \
   rec-e2e review snapshot --pr o/r#5 rev-e2e-hostless "$src" "$snap_base" "$snap_head"
 REC_REVIEWS="$e2erev" rec_refuse "e2e: a github.com --pr is refused for the Enterprise shift at registration" \

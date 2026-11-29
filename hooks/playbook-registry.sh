@@ -1691,6 +1691,9 @@ record_write() {
 # coordinator_pin <thread-id> <slice> <host>/<owner>/<repo>#<shift-issue>: the operator's command.
 # It sets the record target of a live coordinator (its host, repo and shift issue). The pin is set once.
 #   - An unpinned entry takes the host, repo and issue given.
+#   - The host must be named: a target with no host is refused, because a pin is the only write of a
+#     host and a hostless target would store github.com, a host nobody named. This holds for a fresh
+#     pin and for a legacy pin's confirmation alike, and a refusal writes nothing.
 #   - A legacy pin (a repo and an issue, but no host, written before hosts were recorded) takes the
 #     host given, once, and only when its repo and issue match the command. Confirming it is the only
 #     way a legacy pin gets a host; the repo and the issue are never changed by it.
@@ -1706,6 +1709,9 @@ coordinator_pin() {
   [ -n "$tid" ] || die "coordinator pin needs the thread id"
   [ -n "$slice" ] || die "coordinator pin needs the slice"
   record_parse "$target"
+  # The host is named or the pin is refused, before the lock and any write: record_parse alone would
+  # read a hostless target as github.com, and the pin would store that host.
+  [[ $target == */*/* ]] || die "coordinator pin needs the host named, <host>/<owner>/<repo>#<shift-issue>, not $target; a target with no host is never stored as github.com"
   caller=$(thread_id)
   lock_take "$coordinators"
   if [ -n "$caller" ]; then
