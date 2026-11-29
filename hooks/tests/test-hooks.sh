@@ -37,11 +37,12 @@ mkdir -p "$glob"
 echo one >"$glob/a.txt"
 echo two >"$glob/b.txt"
 
-# Coordinator registry: one live, one draining with a handoff marker.
+# Coordinator registry: one live, one draining with a handoff marker. Both are pinned to o/r, so a
+# shell comment on their shift issue is the only comment they may post (issue_comment_allowed).
 cat >"$tmp/coordinators.json" <<'JSON'
 {
-  "coord-1": { "draining": false },
-  "coord-drain": { "draining": true, "handoff_marker": "HANDOFF-42" }
+  "coord-1": { "draining": false, "record_repo": "o/r", "shift_issue": 3, "slice": "M1" },
+  "coord-drain": { "draining": true, "handoff_marker": "HANDOFF-42", "record_repo": "o/r", "shift_issue": 10, "slice": "M1" }
 }
 JSON
 
@@ -183,7 +184,7 @@ expect_allow "coord: Read is allowed" "$COORD" "$(tool_call Read '{"file_path":"
 # Read-only shell and gh are allowed.
 for c in 'ls -la' 'git status --short' 'git log --oneline -n 3' 'git diff HEAD~1' 'git worktree list' \
   'git branch --list' 'rg TODO' 'gh pr view 12' 'gh pr list --state open' \
-  'gh issue create --title t --body b' 'gh issue comment 3 --body x' 'gh api repos/o/r/pulls' \
+  'gh issue create --title t --body b' 'gh issue comment 3 -R o/r --body x' 'gh api repos/o/r/pulls' \
   'gh api -X GET repos/o/r' 'echo "cargo test"' 'publish-broker status' \
   'sudo -n -u publisher publish-broker --dry-run' 'cd /tmp && ls'; do
   expect_allow "coord: read-only allowed: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
@@ -195,7 +196,8 @@ for c in 'cargo test' 'pnpm install' 'npm run build' 'git commit -m x' 'git push
   'gh api -X POST repos/o/r/issues' 'gh api -XPATCH repos/o/r' 'gh api repos/o/r -f title=x' \
   'gh api repos/o/r -F x=1' 'gh api --input body.json repos/x' 'gh api --method DELETE repos/x' \
   'echo hi > out.txt' 'echo $(whoami)' 'FOO=1 ls' '/usr/bin/git status' 'sudo rm -rf /' \
-  'git -c core.hooksPath=/x status' 'ls ; cargo build' 'cat x | sh'; do
+  'git -c core.hooksPath=/x status' 'ls ; cargo build' 'cat x | sh' \
+  'gh issue comment 3 --body x' 'gh issue comment 3 -R o/other --body x'; do
   expect_deny "coord: denied: $c" "$COORD" "$(bash_call "$c")" "${COORD_ENV[@]}"
 done
 
@@ -723,7 +725,7 @@ check "retire: no lock directory is left behind" test ! -e "$rt.lock"
 # Guard: a coordinator may retire only its own thread. A retired one runs nothing but reads.
 rg=$tmp/retire-guard.json
 cp "$rt" "$rg"
-jq '.["T-1"] = {state: "active", draining: false, generation: 2, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}
+jq '.["T-1"] = {state: "active", draining: false, generation: 2, started_at: "2020-01-01T00:00:00Z", cancel_count: 0, record_repo: "o/r", shift_issue: 7, slice: "S-7"}
     | .["T-2"] = {state: "active", draining: false, generation: 1, started_at: "2020-01-01T00:00:00Z", cancel_count: 0}' \
   "$rg" >"$tmp/retire-guard.tmp" && mv "$tmp/retire-guard.tmp" "$rg"
 rg_t1=(PLAYBOOK_COORDINATOR_REGISTRY="$rg" T3CODE_THREAD_ID=T-1)
@@ -743,7 +745,7 @@ rend=$tmp/retire-end.json
 rend_env=(PLAYBOOK_COORDINATOR_REGISTRY="$rend" T3CODE_THREAD_ID=T-1)
 cp "$rg" "$rend"
 expect_allow "shift end: the final record is posted while the coordinator is active" "$COORD" \
-  "$(bash_call 'gh issue comment 7 --body "Shift ended: 2020-01-01T00:00:00+00:00"')" "${rend_env[@]}"
+  "$(bash_call 'gh issue comment 7 -R o/r --body "Shift ended: 2020-01-01T00:00:00+00:00"')" "${rend_env[@]}"
 check "shift end: the retire is accepted after the record" \
   retire_as "$rend" "$rw" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
 check "shift end: the entry is retired" jq -e '.["T-1"].state == "retired"' "$rend"
@@ -770,7 +772,7 @@ refuses "shift end: a retire is refused while a worker is registered" \
   retire_as "$rrefuse" "$rwk" "$rr" T-1 coordinator retire T-1 --confirm-no-children --confirm-no-publishes
 check "shift end: the refused coordinator stays active" jq -e '.["T-1"].state == "active"' "$rrefuse"
 expect_allow "shift end: the active coordinator may post the correcting record" "$COORD" \
-  "$(bash_call 'gh issue comment 7 --body "Shift record for the slice, without an end"')" \
+  "$(bash_call 'gh issue comment 7 -R o/r --body "Shift record for the slice, without an end"')" \
   PLAYBOOK_COORDINATOR_REGISTRY="$rrefuse" T3CODE_THREAD_ID=T-1
 
 # Full flow: drain -> bind-candidate -> candidate -> takeover -> retired.
@@ -2996,6 +2998,158 @@ expect_deny_with "coord: sed -i names the sed rule in its reason" "sed is allowe
 expect_deny_with "coord: a redirection to a file is refused by the parser" "output redirection" \
   "$COORD" "$(bash_call 'grep -n -i TODO a.txt > out.txt')" "${COORD_ENV[@]}"
 
+# ── Coordinator MCP allowlist: one list per state, and the shell comment on the shift issue ──
+# A registered coordinator may call only the MCP tools on its state's list (mcp_listed). A tool on no
+# list is denied with its name. Comments are closed to it: its records go through `record`. Each
+# state below has a pinned entry (m-act, m-drain, m-cand, m-ret) and one unpinned (m-nopin).
+mcp_reg=$tmp/mcp-states.json
+cat >"$mcp_reg" <<'JSON'
+{
+  "m-act": { "state": "active", "generation": 1, "slice": "M1", "record_repo": "o/r", "shift_issue": 3 },
+  "m-nopin": { "state": "active", "generation": 1 },
+  "m-drain": { "state": "draining", "draining": true, "handoff_marker": "HM-29", "candidate": "m-cand", "slice": "M1", "record_repo": "o/r", "shift_issue": 3 },
+  "m-cand": { "state": "candidate", "predecessor": "m-drain", "handoff_marker": "HM-29", "slice": "M1", "record_repo": "o/r", "shift_issue": 3 },
+  "m-ret": { "state": "retired", "retired_by": "retire", "slice": "M1", "record_repo": "o/r", "shift_issue": 3 }
+}
+JSON
+mcp_act=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-act)
+mcp_nopin=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-nopin)
+mcp_drn=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-drain)
+mcp_cand=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-cand)
+mcp_ret=(PLAYBOOK_COORDINATOR_REGISTRY="$mcp_reg" T3CODE_THREAD_ID=m-ret)
+
+# Active: reads, dispatch, scheduling, PR watch and link, cancel and settle, and create_issue.
+for t in t3_thread_read t3_thread_list list_thread_issues list_thread_pull_requests list_issues read_issue \
+  pull_request_read pull_request_list ci_logs task_status list_scheduled_tasks t3_environment_links \
+  orchestrator_capabilities read_pull_request_guide delegate_task invoke_subagent create_threads \
+  t3_thread_launch run_scheduled_task_now t3_queue schedule_task delete_scheduled_task \
+  watch_pull_request unwatch_pull_request link_pull_request link_pull_requests link_issue task_cancel \
+  create_issue request_model_lane; do
+  expect_allow "mcp active: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_act[@]}"
+done
+expect_allow "mcp active: a queued message to a child is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"child-1","mode":"queue","message":"x"}')" "${mcp_act[@]}"
+expect_allow "mcp active: an interrupt with stop cancels a child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1","stop":true}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: an interrupt without stop is refused" "stop: true" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1"}')" "${mcp_act[@]}"
+expect_allow "mcp active: organize with action settle settles a finished child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"settle"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: organize with action archive is refused" "action settle" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"archive"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: organize with no action is refused" "action settle" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1"}')" "${mcp_act[@]}"
+
+# Active: comments, reviews, issue state, PR writes, deletes and archives, and every unlisted name are
+# denied, each with a reason that names the tool or the rule.
+expect_deny_with "mcp active: comment_on_issue is closed, and the reason names record" "playbook-registry.sh record" \
+  "$COORD" "$(tool_call mcp__t3-code__comment_on_issue '{"number":3,"body":"x"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: pull_request_respond is closed, and the reason names record" "playbook-registry.sh record" \
+  "$COORD" "$(tool_call mcp__t3-code__pull_request_respond '{"number":3,"body":"x"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: pull_request_review cannot approve" "approve or submit a review" \
+  "$COORD" "$(tool_call mcp__t3-code__pull_request_review '{"number":3,"event":"APPROVE"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: set_issue_state cannot close an issue" "close or reopen an issue" \
+  "$COORD" "$(tool_call mcp__t3-code__set_issue_state '{"number":3,"state":"closed"}')" "${mcp_act[@]}"
+for t in pull_request_create pull_request_update; do
+  expect_deny_with "mcp active: $t cannot write a PR" "create or change a PR" "$COORD" \
+    "$(tool_call "mcp__t3-code__$t" '{"number":3}')" "${mcp_act[@]}"
+done
+expect_deny_with "mcp active: t3_project_delete is denied" "delete or archive" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_project_delete '{"projectId":"p"}')" "${mcp_act[@]}"
+expect_deny_with "mcp active: a thread delete is denied" "delete or archive" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_delete '{"threadId":"child-1"}')" "${mcp_act[@]}"
+for t in t3_environment_unlink t3_thread_update t3_thread_send_attachments ci_rerun write_pull_request_guides \
+  made_up_tool; do
+  expect_deny_with "mcp active: $t is not on the active list, and the reason names it" "mcp__t3-code__$t" \
+    "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_act[@]}"
+done
+expect_deny_with "mcp active: an unknown forge tool is denied by name" "mcp__github__made_up_write" \
+  "$COORD" "$(tool_call mcp__github__made_up_write '{}')" "${mcp_act[@]}"
+
+# Candidate: reads, scheduling and PR watch and link for the takeover checks. Nothing that dispatches,
+# sends, cancels, settles, comments or creates.
+for t in t3_thread_read list_issues read_issue pull_request_read list_scheduled_tasks schedule_task \
+  delete_scheduled_task watch_pull_request unwatch_pull_request link_issue; do
+  expect_allow "mcp candidate: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_cand[@]}"
+done
+for t in delegate_task invoke_subagent create_threads t3_thread_launch run_scheduled_task_now t3_queue \
+  t3_thread_send task_cancel create_issue request_model_lane comment_on_issue pull_request_review \
+  set_issue_state t3_project_delete made_up_tool; do
+  expect_deny "mcp candidate: $t is denied" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_cand[@]}"
+done
+expect_deny "mcp candidate: an interrupt with stop is still denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1","stop":true}')" "${mcp_cand[@]}"
+expect_deny "mcp candidate: organize settle is still denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"settle"}')" "${mcp_cand[@]}"
+
+# Draining: reads, the marked launch, the one-shot schedule with the marker, messages to the bound
+# candidate, cancel and settle, and PR watch and link. Dispatch, comments and deletes are denied.
+for t in t3_thread_read list_issues read_issue list_scheduled_tasks delete_scheduled_task \
+  watch_pull_request unwatch_pull_request link_pull_request task_cancel; do
+  expect_allow "mcp draining: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_drn[@]}"
+done
+expect_allow "mcp draining: the successor launch carrying the marker is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_launch '{"prompt":"successor HM-29"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: a launch without the marker is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_launch '{"prompt":"new work"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: a one-shot schedule carrying the marker is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__schedule_task '{"schedule":{"type":"once","at":"2030-01-01T00:00:00Z"},"prompt":"resume HM-29"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: a recurring schedule is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__schedule_task '{"schedule":{"type":"cron","expr":"0 * * * *"},"prompt":"HM-29"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: a message to the bound candidate is allowed" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"m-cand","message":"take over"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: a message to another thread is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_send '{"threadId":"child-1","message":"x"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: an interrupt with stop cancels a child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1","stop":true}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: an interrupt without stop is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_interrupt '{"threadId":"child-1"}')" "${mcp_drn[@]}"
+expect_allow "mcp draining: organize with action settle settles a finished child" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1","action":"settle"}')" "${mcp_drn[@]}"
+expect_deny "mcp draining: organize without settle is denied" "$COORD" \
+  "$(tool_call mcp__t3-code__t3_thread_organize '{"threadId":"child-1"}')" "${mcp_drn[@]}"
+for t in delegate_task invoke_subagent create_threads run_scheduled_task_now t3_queue create_issue \
+  request_model_lane comment_on_issue pull_request_review set_issue_state t3_project_delete made_up_tool; do
+  expect_deny "mcp draining: $t is denied" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_drn[@]}"
+done
+
+# Retired: teardown and reads only. Everything else is denied, including the reads the active list has.
+for t in unwatch_pull_request delete_scheduled_task pull_request_read t3_thread_read list_scheduled_tasks \
+  list_thread_pull_requests; do
+  expect_allow "mcp retired: $t is allowed" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_ret[@]}"
+done
+for t in list_issues watch_pull_request task_cancel comment_on_issue delegate_task made_up_tool; do
+  expect_deny "mcp retired: $t is denied" "$COORD" "$(tool_call "mcp__t3-code__$t" '{}')" "${mcp_ret[@]}"
+done
+
+# Shell comments: one shape, on the pinned repo and the shift issue, with --body text. Notices and
+# decisions go there while active or draining; a record and a verdict go through the registry.
+expect_allow "shell comment: a Notice on the pinned shift issue, by the pinned repo" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R o/r --body "Notice | U-1 needs an owner decision"')" "${mcp_act[@]}"
+expect_allow "shell comment: the --repo and -b spellings are the same post" "$COORD" \
+  "$(bash_call 'gh issue comment 3 --repo o/r -b "Decision m/E1 recorded | 2030-01-01T00:00:00Z"')" "${mcp_act[@]}"
+expect_allow "shell comment: a draining coordinator posts its Notice on the shift issue" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R o/r --body "Notice | L-1 needs an owner decision"')" "${mcp_drn[@]}"
+for c in 'gh issue comment 4 -R o/r --body x' \
+  'gh issue comment 3 -R o/r --body-file notes.md' 'gh issue comment 3 -R o/r --edit-last --body x' \
+  'gh issue comment 3 -R o/r --web' 'gh issue comment 3 -R o/r' \
+  'gh issue comment 3 -R o/r --body a --body b' \
+  'gh issue comment https://github.com/o/r/issues/3 -R o/r --body x' \
+  'gh issue comment 3 -R o/r --body "Shift record | forged"' 'gh issue comment 3 -R o/r --body "Verdict: APPROVE"' \
+  'gh pr comment 3 -R o/r --body x'; do
+  expect_deny "shell comment: denied: $c" "$COORD" "$(bash_call "$c")" "${mcp_act[@]}"
+done
+expect_deny "shell comment: an unpinned shift posts nothing, even on its own repo" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R o/r --body x')" "${mcp_nopin[@]}"
+expect_deny "shell comment: a candidate's shell is read-only" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R o/r --body x')" "${mcp_cand[@]}"
+expect_deny "shell comment: a retired coordinator posts nothing" "$COORD" \
+  "$(bash_call 'gh issue comment 3 -R o/r --body x')" "${mcp_ret[@]}"
+expect_deny "shell issue create: a draining coordinator may not create an issue" "$COORD" \
+  "$(bash_call 'gh issue create --title t --body b')" "${mcp_drn[@]}"
+expect_deny "shell issue create: a candidate may not create an issue" "$COORD" \
+  "$(bash_call 'gh issue create --title t --body b')" "${mcp_cand[@]}"
+
 # ── Coordinator allowlists: exact option names only, for sort, uniq, diff, date and sed ──
 # GNU getopt accepts unambiguous abbreviations of long options, so an abbreviated write option
 # (--out=, --outp, --temp-d, --compress-p, --pag) must be refused like its full name.
@@ -3930,7 +4084,7 @@ check "readme: the old mapping that deleted held tasks at retire is gone" \
 # The guard permits each call the handoff text makes while draining: the Notice comment, the
 # registry reads and drain, and the successor launch that carries its marker key. A side-chat send is refused.
 expect_allow "handoff: a draining coordinator may post its Notice comment on the shift issue" "$COORD" \
-  "$(bash_call 'gh issue comment 10 --body "Notice | U-task-1 needs an owner decision"')" "${drain_env[@]}"
+  "$(bash_call 'gh issue comment 10 -R o/r --body "Notice | U-task-1 needs an owner decision"')" "${drain_env[@]}"
 expect_allow "handoff: a draining coordinator may read its own registry entry" "$COORD" \
   "$(bash_call 'playbook-registry.sh show coordinator')" "${drain_env[@]}"
 expect_allow "handoff: a draining coordinator may run the fenced drain" "$COORD" \
@@ -5608,6 +5762,27 @@ check "host33: safe-cleanup defines the host of an item without a PR from the ta
   all_in 'any host it needs is the target repository URL `https://<host>/<owner>/<repo>`' "$am_sc"
 check "host33: the unchanged verdict-comment read in publish-pr 3A binds GH_HOST and -R inline" \
   all_in 'GH_HOST=<host> gh pr view <pr> -R <owner>/<repo> --json comments' "$cd_pub"
+# ── Coordinator MCP allowlist (#29): docs and the #28 follow-ups ──
+check "mcp docs: the README and SKILL.md no longer call the native PR comment tool unrestricted" \
+  lacks 'not restricted to the registry rule yet' "$readme" "$sk"
+check "mcp docs: the README says the coordinator guard denies the native PR comment to a coordinator" \
+  grep -q -F -- 'The coordinator guard denies this tool to a coordinator on every state' "$readme"
+check "mcp docs: SKILL.md says the guard denies the native PR comment on every state" \
+  grep -q -F -- 'the coordinator guard denies that tool to a coordinator on every state.' "$sk"
+check "mcp docs: decisions-chat posts a decision on the shift issue, not the Source line's issue" \
+  grep -q -F -- 'the **record issue**, which is always `<shift-issue>`' "$cd_dc"
+check "mcp docs: decisions-chat no longer records on the Source line's issue" \
+  lacks 'the issue in its Source line, or `<shift-issue>` when the Source is a PR' "$cd_dc"
+check "mcp docs: decisions-chat names the one shell form a coordinator uses for a decision" \
+  grep -q -F -- 'gh issue comment -R <owner>/<repo> <shift-issue> --body "<comment>"' "$cd_dc"
+check "mcp docs: the Notice path names the one shell form a draining coordinator uses" \
+  grep -q -F -- 'gh issue comment -R <owner>/<repo> <shift-issue> --body "Notice | ..."' "$sr"
+check "mcp docs: the README break-lock sentence says only stale-primary writes are refused" \
+  grep -q -F -- 'only the writes that must break a stale primary lock are refused' "$readme"
+check "lock fallback: the generic lock message no longer blames a live writer" \
+  lacks 'another live writer holds it' "$hooks/playbook-registry.sh"
+check "lock fallback: the generic lock message names both possible causes" \
+  grep -q -F -- 'it is held, or its stale lock could not be broken' "$hooks/playbook-registry.sh"
 
 # ── Summary ────────────────────────────────────────────────────────
 echo "test-hooks: $pass passed, $fail failed"

@@ -28,7 +28,10 @@
 #     $PLAYBOOK_WORKTREES_ROOT, <branch> must not be protected, and nothing else is
 #     allowed to change the repository (see worktree_add_allowed),
 #   - run read-only gh (pr view/list/diff/checks/status, issue view/list/status,
-#     run list/view, repo view), `gh issue create|comment` and GET-only `gh api`,
+#     run list/view, repo view), `gh issue create` and GET-only `gh api`,
+#     `gh issue comment` only on the shift issue of its pins, on the pinned repo, with --body
+#     (see issue_comment_allowed; a Notice or Decision line goes there, a record goes through
+#     `record`),
 #   - run the publish broker (`publish-broker`, `publish-broker.sh`, also as
 #     `sudo [-n] -u publisher <broker>`),
 #   - run `playbook-registry.sh` renew, drain, status, show, review add|snapshot|
@@ -41,20 +44,32 @@
 #     `coordinator pin` is never allowed to a coordinator: the operator pins the record target),
 #   - send a child a message with `t3_thread_send` in mode queue or auto; mode steer or
 #     restart is refused (a child's task changes by cancel and a new launch).
+#   - MCP tools, each on the active list in mcp_listed: reads, dispatch, child cancel and
+#     settle, scheduling, PR watch and link, create_issue, request_model_lane.
 # draining: new dispatches (delegate_task, invoke_subagent, create_threads,
 #   Agent/Task, run_scheduled_task_now, t3_queue) are denied. The handoff successor
 #   may be launched only with the entry's "handoff_marker" in the call input, the
 #   bound "candidate" may be messaged, a one-shot schedule may carry the marker,
-#   publish-broker may only run `status`, and the registry accepts bind-candidate,
-#   abort, status, show, review remove and `record shift-comment` (the handoff lines
-#   of the shift record). Worker and snapshot registrations are frozen, because a
-#   registration removed while its child runs unguards it.
-# candidate: dispatch-disabled. No Agent/Task, delegate, subagent, launch, send,
-#   scheduled run, queue or publish-broker. The registry accepts takeover, status,
-#   show, and its own `coordinator add` (a no-op). Read tools and read-only shell remain.
+#   a child may be cancelled and a finished child settled, publish-broker may only
+#   run `status`, and the registry accepts bind-candidate, abort, status, show,
+#   review remove and `record shift-comment` (the handoff lines of the shift record).
+#   The shell may post a Notice on the shift issue (issue_comment_allowed). Worker and
+#   snapshot registrations are frozen, because a registration removed while its child
+#   runs unguards it.
+# candidate: dispatch-disabled and read-only. No Agent/Task, delegate, subagent, launch,
+#   send, scheduled run, queue, cancel, settle, comment or publish-broker. The registry
+#   accepts takeover, status, show, and its own `coordinator add` (a no-op). Reads,
+#   scheduling and PR watch and link remain for the takeover checks.
 # retired: inert. Only teardown and read tools (unwatch_pull_request,
-#   delete_scheduled_task, pull_request_read, t3_thread_read, list_*, Read, Grep,
-#   Glob) and shell lines that run `playbook-registry.sh show|status` pass.
+#   delete_scheduled_task, pull_request_read, t3_thread_read, list_scheduled_tasks,
+#   list_thread_pull_requests, Read, Grep, Glob) and shell lines that run
+#   `playbook-registry.sh show|status` pass.
+#
+# MCP tools are an explicit allowlist per state (mcp_listed). A tool on no list for its state
+# is denied with its name. Comments are closed to a coordinator on every state: comment_on_issue
+# and pull_request_respond are denied, and the coordinator posts its records through
+# `playbook-registry.sh record`. It also cannot approve or submit a review, close or reopen an
+# issue, create or update a PR, or delete or archive a project, thread or environment.
 #
 # Everything else is denied: file edits, cargo/pnpm/npm builds, git push/commit/
 # checkout/rebase/merge, gh pr merge, `gh pr checks --watch`, forge MCP tools
@@ -318,6 +333,83 @@ worktree_add_allowed() {
   return 0
 }
 
+# issue_comment_allowed: W is `gh issue comment`. A coordinator comments in one place only: the
+# shift issue of its pins, on the pinned repo. The repo is named with -R (or --repo), so the shell's
+# default repository is never used, the issue by its number, and the text with --body (or -b). The
+# body file, editor, web and edit forms are refused. A shift record and a verdict are the registry's
+# to post, so a body that starts with either prefix is refused here. An unpinned shift has no target
+# and posts nothing. Sets REASON and returns 1 when refused.
+issue_comment_allowed() {
+  local i w n=${#W[@]} pin_repo pin_issue repo="" repos=0 bodies=0 body="" pos=()
+  pin_repo=$(jq -r '.record_repo // ""' <<<"$entry")
+  pin_issue=$(jq -r '.shift_issue // ""' <<<"$entry")
+  if [ -z "$pin_repo" ] || [ -z "$pin_issue" ]; then
+    REASON="this shift has no pinned record target, so gh issue comment posts nothing; the operator pins it with playbook-registry.sh coordinator pin"
+    return 1
+  fi
+  for ((i = 1; i < n; i++)); do
+    w=${W[i]}
+    case $w in
+      -R | --repo)
+        if ((i + 1 >= n)); then REASON="gh issue comment $w needs a value"; return 1; fi
+        repos=$((repos + 1))
+        repo=${W[i + 1]}
+        i=$((i + 1))
+        ;;
+      --repo=*)
+        repos=$((repos + 1))
+        repo=${w#--repo=}
+        ;;
+      -R?*)
+        repos=$((repos + 1))
+        repo=${w#-R}
+        ;;
+      -b | --body)
+        if ((i + 1 >= n)); then REASON="gh issue comment $w needs a value"; return 1; fi
+        bodies=$((bodies + 1))
+        body=${W[i + 1]}
+        i=$((i + 1))
+        ;;
+      --body=*)
+        bodies=$((bodies + 1))
+        body=${w#--body=}
+        ;;
+      -b?*)
+        bodies=$((bodies + 1))
+        body=${w#-b}
+        ;;
+      -*)
+        REASON="gh issue comment option $w is not allowed; a coordinator passes -R <pinned repo>, the shift issue number and --body <text>"
+        return 1
+        ;;
+      *) pos+=("$w") ;;
+    esac
+  done
+  if [ "${pos[0]:-}" != issue ] || [ "${pos[1]:-}" != comment ] || [ "${#pos[@]}" -ne 3 ]; then
+    REASON="gh issue comment takes exactly: issue comment <shift-issue> -R <pinned repo> --body <text>"
+    return 1
+  fi
+  if [ "$repos" -ne 1 ] || [ "$repo" != "$pin_repo" ]; then
+    REASON="a coordinator comments only on $pin_repo; name it with -R $pin_repo"
+    return 1
+  fi
+  if [ "${pos[2]}" != "$pin_issue" ]; then
+    REASON="a coordinator comments only on its shift issue #$pin_issue, not ${pos[2]}"
+    return 1
+  fi
+  if [ "$bodies" -ne 1 ]; then
+    REASON="gh issue comment takes exactly one --body text"
+    return 1
+  fi
+  case $body in
+    "Shift record |"* | "Verdict:"*)
+      REASON="a shift record or a verdict is posted with playbook-registry.sh record shift-comment or record verdict-comment, which checks it first"
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 # gh_allowed: W is a gh command. Sets REASON and returns 1 when it is not allowed.
 gh_allowed() {
   local i=1 n=${#W[@]} w group="" verb="" method=""
@@ -359,8 +451,23 @@ gh_allowed() {
     done
   fi
   case "$group $verb" in
+    "issue comment")
+      if [ "$STATE" != active ] && [ "$STATE" != draining ]; then
+        REASON="gh issue comment needs an active or draining coordinator; this one is $STATE"
+        return 1
+      fi
+      issue_comment_allowed
+      return
+      ;;
+    "issue create")
+      if [ "$STATE" != active ]; then
+        REASON="gh issue create needs an active coordinator; this one is $STATE"
+        return 1
+      fi
+      return 0
+      ;;
     "pr view" | "pr list" | "pr diff" | "pr checks" | "pr status" | \
-      "issue view" | "issue list" | "issue status" | "issue create" | "issue comment" | \
+      "issue view" | "issue list" | "issue status" | \
       "run list" | "run view" | "repo view")
       return 0
       ;;
@@ -698,13 +805,136 @@ bash_gate() {
   exit 0
 }
 
-# retired_gate: an inert coordinator keeps only teardown, reads and registry inspection.
+# MCP tool lists. A call names its tool mcp__<server>__<name>; <name> is compared against these
+# lists, so a server prefix never matches by accident. Each state lists its own tools in mcp_listed.
+MCP_READ="t3_thread_read t3_thread_list list_thread_issues list_thread_pull_requests list_issues read_issue pull_request_read pull_request_list ci_logs task_status list_scheduled_tasks t3_environment_links orchestrator_capabilities read_pull_request_guide"
+MCP_SCHEDULE="schedule_task delete_scheduled_task"
+MCP_PR="watch_pull_request unwatch_pull_request link_pull_request link_pull_requests link_issue"
+MCP_CHILD="task_cancel t3_thread_interrupt t3_thread_organize"
+MCP_RETIRED="unwatch_pull_request delete_scheduled_task pull_request_read t3_thread_read list_scheduled_tasks list_thread_pull_requests"
+
+# mcp_shape <name>: the input rule of a child-control tool, for the states that may use it. A child is
+# cancelled only by t3_thread_interrupt with stop true, and a finished child is settled only by
+# t3_thread_organize with action settle. Sets REASON and returns 2 otherwise.
+mcp_shape() {
+  case $1 in
+    t3_thread_interrupt)
+      if jq -e '.tool_input.stop == true' <<<"$HOOK_INPUT" >/dev/null 2>&1; then return 0; fi
+      REASON="t3_thread_interrupt is allowed for a coordinator only with stop: true, which cancels a child."
+      ;;
+    t3_thread_organize)
+      if jq -e '.tool_input.action == "settle"' <<<"$HOOK_INPUT" >/dev/null 2>&1; then return 0; fi
+      REASON="t3_thread_organize is allowed for a coordinator only with action settle, which settles a finished child."
+      ;;
+  esac
+  return 2
+}
+
+# mcp_listed <name>: the MCP tool <name> in STATE. Returns 0 when the call is allowed, 1 when the
+# tool is on no list for this state (the caller names it), and 2 with REASON when it is listed but
+# the call breaks the rule for this state. Comment, review, issue-state, PR-write and delete tools
+# are on no list, so they fall to 1.
+mcp_listed() {
+  local name=$1 mode
+  case $STATE in
+    retired)
+      list_has "$name" "$MCP_RETIRED"
+      return
+      ;;
+    candidate)
+      list_has "$name" "$MCP_READ $MCP_SCHEDULE $MCP_PR"
+      return
+      ;;
+    draining)
+      list_has "$name" "$MCP_READ $MCP_SCHEDULE $MCP_PR $MCP_CHILD t3_thread_send t3_thread_launch" || return 1
+      case $name in
+        t3_thread_launch)
+          if [ -n "$marker" ] && jq -e --arg m "$marker" '.tool_input | tostring | contains($m)' \
+            <<<"$HOOK_INPUT" >/dev/null 2>&1; then
+            return 0
+          fi
+          REASON="this shift is draining; only the successor launch carrying the handoff_marker is allowed."
+          return 2
+          ;;
+        t3_thread_send)
+          if [ -n "$candidate" ] && jq -e --arg c "$candidate" '.tool_input.threadId == $c' \
+            <<<"$HOOK_INPUT" >/dev/null 2>&1; then
+            return 0
+          fi
+          REASON="this shift is draining; messages go only to the bound candidate."
+          return 2
+          ;;
+        schedule_task)
+          if [ -n "$marker" ] && jq -e --arg m "$marker" \
+            '.tool_input.schedule.type == "once" and ((.tool_input.prompt // "") | tostring | contains($m))' \
+            <<<"$HOOK_INPUT" >/dev/null 2>&1; then
+            return 0
+          fi
+          REASON="this shift is draining; only a one-shot schedule carrying the handoff_marker is allowed."
+          return 2
+          ;;
+        t3_thread_interrupt | t3_thread_organize) mcp_shape "$name" || return ;;
+      esac
+      return 0
+      ;;
+    *)
+      list_has "$name" "$MCP_READ $MCP_SCHEDULE $MCP_PR $MCP_CHILD delegate_task invoke_subagent create_threads t3_thread_launch run_scheduled_task_now t3_queue t3_thread_send create_issue request_model_lane" \
+        || return 1
+      case $name in
+        t3_thread_send)
+          # A message to a child may not steer or restart it: `queue` and `auto` pass.
+          mode=$(jq -r '.tool_input.mode // ""' <<<"$HOOK_INPUT")
+          case $mode in
+            steer | restart)
+              REASON="an active coordinator may not $mode a child (orchestrate section 2). Send with mode queue, or cancel the child with the host's cancel capability and launch a new one with the full brief."
+              return 2
+              ;;
+          esac
+          ;;
+        t3_thread_interrupt | t3_thread_organize) mcp_shape "$name" || return ;;
+      esac
+      return 0
+      ;;
+  esac
+}
+
+# mcp_gate: an MCP tool runs only when mcp_listed allows it for STATE. Everything else is denied
+# with its name. The forge and file-edit denies above run first. This exits 0 when it allows.
+mcp_gate() {
+  local name=${tool##*__} rc=0
+  REASON=""
+  mcp_listed "$name" || rc=$?
+  case $rc in
+    0) exit 0 ;;
+    2) deny "coordinator-guard: $REASON" ;;
+  esac
+  case $name in
+    comment_on_issue | pull_request_respond)
+      deny "coordinator-guard: $tool is closed for coordinators. Post the record with playbook-registry.sh record shift-comment or record verdict-comment <owner>/<repo>#<number> (body on stdin; orchestrate section 4). A Notice or Decision line goes as gh issue comment -R <owner>/<repo> <shift-issue> --body <text>."
+      ;;
+    pull_request_review)
+      deny "coordinator-guard: $tool would approve or submit a review. A coordinator never does: its verdict is a registry record, playbook-registry.sh record verdict-comment <owner>/<repo>#<number>."
+      ;;
+    set_issue_state)
+      deny "coordinator-guard: $tool would close or reopen an issue; that is the owner's call."
+      ;;
+    pull_request_create | pull_request_update)
+      deny "coordinator-guard: $tool would create or change a PR; coordinators do not write PRs (workers open them, publish-pr lands them)."
+      ;;
+    *delete* | *archive*)
+      deny "coordinator-guard: $tool would delete or archive a project, thread or environment; that is the owner's call."
+      ;;
+    *)
+      deny "coordinator-guard: $tool is not on the $STATE coordinator's MCP allowlist; a coordinator uses only the tools listed in mcp_listed."
+      ;;
+  esac
+}
+
+# retired_gate: an inert coordinator keeps only teardown, reads and registry inspection. Its MCP
+# tools are decided by mcp_gate; this gate sees the local tools.
 retired_gate() {
   case $tool in
-    *unwatch_pull_request | *delete_scheduled_task | *pull_request_read | *t3_thread_read | \
-      *list_scheduled_tasks | *list_thread_pull_requests | Read | Grep | Glob)
-      exit 0
-      ;;
+    Read | Grep | Glob) exit 0 ;;
     Bash | shell | local_shell | exec_command | unified_exec) bash_gate ;;
     *)
       deny "coordinator-guard: this coordinator is retired; $tool is refused. Only teardown and read tools remain."
@@ -712,11 +942,10 @@ retired_gate() {
   esac
 }
 
-# candidate_gate: dispatch is disabled until the candidate takes over.
+# candidate_gate: dispatch is disabled until the candidate takes over, and the shell is read-only.
 candidate_gate() {
   case $tool in
-    Agent | Task | *delegate_task | *invoke_subagent | *create_threads | *t3_thread_launch | \
-      *t3_thread_send* | *run_scheduled_task_now | *t3_queue)
+    Agent | Task)
       deny "coordinator-guard: this candidate is dispatch-disabled until takeover; $tool is refused."
       ;;
     Bash | shell | local_shell | exec_command | unified_exec) bash_gate ;;
@@ -724,55 +953,22 @@ candidate_gate() {
   esac
 }
 
-# draining_gate: the shift is frozen except the handoff path: the marked successor
-# launch, the marked one-shot schedule, messages to the bound candidate, and status.
+# draining_gate: the shift is frozen except the handoff path. Its MCP tools are decided by mcp_gate.
 draining_gate() {
   case $tool in
-    Agent | Task | *delegate_task | *invoke_subagent | *create_threads | *run_scheduled_task_now | *t3_queue)
+    Agent | Task)
       deny "coordinator-guard: this shift is draining; $tool is frozen."
-      ;;
-    *t3_thread_launch)
-      if [ -n "$marker" ] && jq -e --arg m "$marker" '.tool_input | tostring | contains($m)' \
-        <<<"$HOOK_INPUT" >/dev/null 2>&1; then
-        exit 0
-      fi
-      deny "coordinator-guard: this shift is draining; only the successor launch carrying the handoff_marker is allowed."
-      ;;
-    *t3_thread_send*)
-      if [ -n "$candidate" ] && jq -e --arg c "$candidate" '.tool_input.threadId == $c' \
-        <<<"$HOOK_INPUT" >/dev/null 2>&1; then
-        exit 0
-      fi
-      deny "coordinator-guard: this shift is draining; messages go only to the bound candidate."
-      ;;
-    *schedule_task)
-      if [ -n "$marker" ] && jq -e --arg m "$marker" \
-        '.tool_input.schedule.type == "once" and ((.tool_input.prompt // "") | tostring | contains($m))' \
-        <<<"$HOOK_INPUT" >/dev/null 2>&1; then
-        exit 0
-      fi
-      deny "coordinator-guard: this shift is draining; only a one-shot schedule carrying the handoff_marker is allowed."
       ;;
     Bash | shell | local_shell | exec_command | unified_exec) bash_gate ;;
     *) exit 0 ;;
   esac
 }
 
-# active_gate: the shell rules and the registry rules; dispatch is open. A message to a child
-# may not steer or restart it: `steer` and `restart` are refused, `queue` and `auto` pass.
+# active_gate: the shell rules; the MCP tools are decided by mcp_gate, where dispatch is open and a
+# message to a child may not steer or restart it.
 active_gate() {
-  local mode
   case $tool in
     Bash | shell | local_shell | exec_command | unified_exec) bash_gate ;;
-    *t3_thread_send*)
-      mode=$(jq -r '.tool_input.mode // ""' <<<"$HOOK_INPUT")
-      case $mode in
-        steer | restart)
-          deny "coordinator-guard: an active coordinator may not $mode a child (orchestrate section 2). Send with mode queue, or cancel the child with the host's cancel capability and launch a new one with the full brief."
-          ;;
-      esac
-      exit 0
-      ;;
     *) exit 0 ;;
   esac
 }
@@ -786,6 +982,11 @@ case $tool in
     *push_files | *create_or_update_file | *delete_file | *create_branch)
     deny "coordinator-guard: $tool can merge or write to the forge; coordinators hand approved PRs to publish-pr."
     ;;
+esac
+
+# Every MCP tool is decided by its state's allowlist, whatever the state.
+case $tool in
+  mcp__*) mcp_gate ;;
 esac
 
 case $STATE in

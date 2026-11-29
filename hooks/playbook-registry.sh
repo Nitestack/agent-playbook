@@ -161,7 +161,7 @@ lock_take() {
   local file=$1
   (umask 077 && mkdir -p -- "$(dirname -- "$file")")
   LOCK=$file.lock
-  lock_acquire "$LOCK" 100 || die "cannot take the lock $LOCK; another live writer holds it"
+  lock_acquire "$LOCK" 100 || die "cannot take the lock $LOCK: it is held, or its stale lock could not be broken; a message above, if any, says which"
   LOCK_TRAP=$(trap -p EXIT)
   trap '[ -z "${LOCK2:-}" ] || lock_free "$LOCK2"; [ -z "${LOCK:-}" ] || lock_free "$LOCK"' EXIT
 }
@@ -1649,7 +1649,7 @@ record_write() {
     # The reviews lock is taken second and held across the entry check and the post, so a concurrent
     # `review remove` (which takes only the reviews lock) waits for the post or is refused. It cannot
     # delete the entry that authorizes the verdict between the check and the post.
-    lock_take_second "$reviews" || record_die "cannot take the lock $reviews.lock; another live writer holds it; nothing is posted"
+    lock_take_second "$reviews" || record_die "cannot take the lock $reviews.lock: it is held, or its stale lock could not be broken; nothing is posted"
     review_registered "$REC_REPO#$REC_NUM" "$tid" \
       || record_die "PR #$REC_NUM in $REC_REPO has no review entry that this coordinator registered (review snapshot or review add with --pr); nothing is posted"
     record_state_recheck "$tid" "$st"
