@@ -1,80 +1,69 @@
 ---
 name: publish-pr
-description: Publish one approved, green PR to the protected default branch with `gh pr merge` under an exact-head guard. Refuse any merge without a verdict record for the exact head whose Reviewer and Severity bar lines match the trusted policy. Confirm MERGED, audit the landed content, then clean up. Use when a PR is approved and green and needs to land, or when a publish stops because the default branch moved (the PR then goes to rebase-and-fix).
+description: Publish one green PR that has a review verdict on its exact head. Land it through the repository's merge queue if it has one, otherwise squash-merge it with the expected head SHA, confirm it is MERGED, then clean up. Use when a PR is approved and green and needs to land.
 ---
 
-# Publish PR Protocol
+# Publish PR
 
-Publish a reviewed PR and never change what was reviewed. The only publish path is `gh pr merge`, which is the forge merge API with a head guard. Forges rewrite SHAs when they rebase or squash, so the landed commits can differ from the approved ones. The post-merge audit (`references/pr-merge-path.md` section 3) checks what landed. A publish lands exactly the approved head or stops.
+Publish a reviewed PR without changing what was reviewed. Land exactly the head that was approved, or stop.
 
-## 1. Exact Inputs Only
-Require these as full 40-character lowercase OIDs and names: `pr`, `expected_base_oid`, `expected_head_oid`, `host`, `branch`, `worktree_path`. Never accept a mutable ref (`HEAD`, a bare branch name) as an input.
+## Preconditions
 
-**Forge host.** `host` is the host part of the PR's URL, `https://<host>/<owner>/<repo>/pull/<pr>`, taken from the URL the publish was launched with. Never take it from the default gh host, which can be a different forge. Every `gh` call in this skill acts on `<host>/<owner>/<repo>`: each `gh pr` call runs with `GH_HOST=<host>` set and names `-R <owner>/<repo>`, and each `gh api` call adds `--hostname <host>`. The host and the `<owner>/<repo>` come from the same URL, so the merge, the comments and the API reads all reach one forge. A publish always has a PR, so its source is that PR URL. The bootstrap reads in `references/pr-merge-path.md` section 1 run before any PR exists, so there `<host>` and `<owner>/<repo>` come from the target repository URL `https://<host>/<owner>/<repo>` instead, as that file's header says.
+Check these against live state, and stop at the first one that fails:
 
-## 2. Who Publishes
-Only the publisher runs this skill. At Tier 1 that is the operator, or a dedicated publish run. Workers never merge. If the project provides an audited publish script, call it with the validated tuple and never bypass it. Never merge by hand in the forge UI.
+1. The PR is open and its head is the exact expected SHA (a full 40-character SHA). Never accept a branch name or `HEAD` as the input.
+2. CI is green on that head.
+3. A verdict comment with `Verdict: APPROVE` names that head SHA, and it is the newest verdict for that head. A later `REQUEST_CHANGES` for the same head blocks the publish.
+4. The publisher is the orchestrator or a dedicated publish run. Workers never merge.
 
-## 3. Pre-Publish Invariants (Fail Closed)
-Stop at the first failed check:
-1. **Reconcile first.** Resolve any unfinished publish record for this PR (section 7).
-2. **Writer freeze.** No implementer or fixer may be writing to the PR branch.
-3. **Shape.** The PR is `OPEN`, targets the default branch, has `headRefOid == expected_head_oid`, has `expected_base_oid` as an ancestor of the head, and has no merge commits.
-4. **Base moved?** If the live default branch has moved past `expected_base_oid`, do not rebase here. Route the PR as `NEEDS_REBASE` (section 5).
-5. **Signatures.** Every commit in `expected_base_oid..expected_head_oid` passes `git verify-commit`.
-6. **Gate provenance.** Run `git diff --no-renames --name-only -z <base> <head>`. If any CI, gate, policy, lint, ignore, lockfile or toolchain file changed, require the project's gate-owner approval on the exact head, and remember it for section 3A's row choice.
-7. **Independent review.** Approval evidence exists for the exact `(pr, expected_base_oid, expected_head_oid)`: a current `APPROVE` (section 3A), a `DELTA_RE_REVIEW` approval from a fresh reviewer on that tuple, or a `Verdict: CARRY_FORWARD` record that re-verifies and passes the content rule of section 3A, check 5. Every approval used for publishing, whether full, delta, or the source of a carry-forward, must pass section 3A (trusted author, exact tuple, Reviewer and Severity bar validation, newest-verdict precedence). A carry-forward uses its separate section 3A CARRY_FORWARD schema. No approval may come from a handoff file alone. For a carry-forward, re-check with the FULL-first predicate of `rebase-and-fix` section 4: the rebase was clean and no gate-defining path changed; the base delta `B` is disjoint from the PR's paths `P` and lies inside the declared docs-only paths (none declared means no carry-forward); and the ordered `git patch-id --verbatim` values of the old and new series are equal and non-empty. Any failure needs a full re-review.
-8. **Project checks.** The `Required checks:` line of `docs/review-policy.md` on the default branch (the default-branch read below) lists the checks. Each must be `success` on `expected_head_oid`. An empty list while the project declares CI: stop.
-9. **Merge method and rules.** Section 4.
-10. **Publisher account (squash and rebase).** `gh api user --jq .login --hostname <host>` must print one login, read on the PR's host, and that login must be one of the trusted authors of section 3A, check 1. A login read on any other host does not count. Otherwise stop and report, and do not start the squash or rebase publish: its audit record would be ignored by the readback and by `safe-cleanup`, which would strand a merged PR. A failed read stops too. A merge commit posts no record, so it skips this item.
+Use the PR's own host and repository, from its URL. Never use a different default forge.
 
-**Default-branch read.** Every read of `docs/review-policy.md` from the default branch in this skill (the Required checks line, the reviewer row, the bar and the content rule) runs `git -C "<worktree>" fetch origin +refs/heads/<default>:refs/remotes/origin/<default>` (`<worktree>` is the `worktree_path` input), then runs `git -C "<worktree>" rev-parse --verify origin/<default>` and `git -C "<worktree>" rev-parse --verify FETCH_HEAD` as two separate commands, requires the two printed OIDs to be equal, and reads only `git -C "<worktree>" show <oid>:docs/review-policy.md`, with the printed OID typed in literally. It never re-resolves FETCH_HEAD or `origin/<default>` after that comparison. A failed fetch, a mismatch or a failed read refuses the publish. A failed read is never read as an absent line or row.
+## Route the PR
 
-## 3A. Verdict Record on the PR
-Read the PR's comments yourself (`GH_HOST=<host> gh pr view <pr> -R <owner>/<repo> --json comments`), keeping each comment's `id`, `url`, author login, `createdAt` and `body`. A verdict comment is identified by its `id` or its canonical `url`, whichever the host returns, and never by its body. The coordinator posts each verdict verbatim (`blind-review` section 5) with `playbook-registry.sh record verdict-comment`, on every host, and the coordinator's own readback (`orchestrate`, section 4, step 4) is no substitute for this one: this section reads it again before publishing, whatever posted it. Accept a `Verdict: APPROVE` comment only if all of these hold:
-1. **Trusted author.** Its author login is one of the trusted authors: the logins on the `Shift record authors:` line of `docs/orchestration.md` on the default branch, which name the operator's account and the coordinator's account (the `orchestrate` skill, its shift-record reference, Trusted authors section). Read that line with the default-branch read above, with `docs/orchestration.md` in place of `docs/review-policy.md`. A missing or ambiguous line refuses. This is the same set that `safe-cleanup` and section 3, item 10 use.
-2. **Exact tuple.** Its `Tuple:` line names this PR and `expected_base_oid..expected_head_oid`.
-3. **Final approval.** Its `Verdict:` line is `APPROVE`, not provisional. An owner's accept of a finding never turns a `REQUEST_CHANGES` into an approval (`rebase-and-fix` section 2b).
-4. **Reviewer matches the trusted policy.** Compare the public label. Its `Reviewer:` line is exactly `Reviewer: <provider> / <model> / <effort>`, the form that `record verdict-comment` posts (`blind-review` section 5). A **legacy** trusted comment, posted before the public label existed, may carry one parenthesised launch route after that label: ` (<route>)`. Remove that one suffix, if present, and compare the rest. No other text is removed, and a second group or any other text fails. The label equals the matching row of `docs/review-policy.md` on the default branch (the default-branch read above; the gate-defining row when section 3 item 6 found a gate-defining path, otherwise the standard row). Alternatively the label equals the owner's recorded substitute: a comment by the operator's account that names the same provider, model and effort and this tuple, created no later than the verdict. **Legacy migration.** The operator edits a legacy trusted comment in place to the public form, removing the ` (<route>)` suffix and changing nothing else. The comment keeps its `id` and `url`, so its `createdAt` and the evidence it supports stay as they are. Never re-post the verdict as a new comment, which would publish the route again. An edited comment passes this check as the plain label; an unedited legacy comment passes by the suffix rule above.
-5. **Severity bar matches.** Its `Severity bar:` line has the value and source that publish-pr resolves now (below). For a direct `APPROVE`, after a bar change, an approval issued before the change does not count: it counts only if its comment was posted after the owner's bar-change comment on this PR (`Resolving the bar` below, compared by each comment's `createdAt` from the read above), and it is a final `APPROVE` on the current exact tuple, issued under the changed bar (`rebase-and-fix` section 2b). A `CARRY_FORWARD` also has to pass the **content rule**, which is date-free and is stated verbatim here, in the carry-forward validation below, in `rebase-and-fix` section 4, in `blind-review` section 5 and in the blueprint: **Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple's base, the target tuple's base and the current default branch, and the source verdict's `Severity bar` line names that same bar. Otherwise the target tuple needs a fresh review. If any of these reads fails, refuse carry-forward.** The three lines are read with `git show <oid>:docs/review-policy.md` for each tuple base, and with the default-branch read for the current default branch. The `Severity bar` line is the one line that begins `- **Severity bar.**`: no such line means the line is absent, and two or more such lines is a failed read. Two absent lines are identical, since both mean `MED`. No commit date or PR `createdAt` takes part in the content rule.
-6. **Read scope.** It has a `Read scope:` line.
-7. **Newest verdict.** It is the newest verdict for this head. A later `REQUEST_CHANGES` or `BLOCKED` for that head blocks the merge, and so does a later `BLOCKED` that the coordinator posted after a snapshot check failed.
+- If the PR is not mergeable because the base has moved and it conflicts, send it to `rebase-and-fix`. Do not rebase it here.
+- A PR with a failing check or a `REQUEST_CHANGES` verdict on its head does not publish. Route it back to review or to `rebase-and-fix`.
 
-**Resolving the bar (fail closed).** Take the `Severity bar` line from `docs/review-policy.md` on the default branch (the default-branch read above): its value, or `MED` when the line is absent. A recorded owner decision that changes the bar overrides it: a comment by the operator's account on this PR that names the decision id and the value. The source is then that decision id, or `default` when neither sets a value, or `docs/review-policy.md@<sha>` for the policy. For a policy source, `<sha>` must be an ancestor of `origin/<default>` whose policy file carries the same value. If the policy cannot be read, the line is ambiguous, or the decision cannot be found, refuse. Accepting an individual finding (`rebase-and-fix` section 2b) is not a bar change: it never alters the resolved bar, so a verdict whose blocking finding is still at that bar blocks the publish.
+## Merge
 
-A `Verdict: CARRY_FORWARD` comment is accepted only if it passes check 1, its `Tuple:` is the exact current tuple, its `From:` link names a comment that passes checks 1 to 7 for the old tuple as the newest verdict there, and section 3's check 7 re-verifies its `Evidence:`. The source approval must pass the reviewer and bar checks (4 and 5) like any other approval. A legacy source approval, one whose Reviewer line still carries the ` (<route>)` suffix, passes check 4 by the legacy rule of that check, so it can be the source of a carry-forward. The `From:` link names its comment by `url`, and the in-place migration keeps that `url`, so the link stays valid after the edit. The content rule of check 5 decides the carry-forward, and it is stated verbatim again here: **Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple's base, the target tuple's base and the current default branch, and the source verdict's `Severity bar` line names that same bar. Otherwise the target tuple needs a fresh review. If any of these reads fails, refuse carry-forward.** A refused carry-forward is not a publish: the PR goes to a fresh full review (`rebase-and-fix` section 4). A later `REQUEST_CHANGES` or `BLOCKED` on either tuple voids the carry-forward.
+- **Merge queue exists:** enqueue with the expected head SHA, so the forge refuses to queue a head that moved:
 
-If no comment passes, refuse with `no verdict record for <expected_head_oid>`. Route the PR to the coordinator for a review of its current head.
+  ```bash
+  gh pr merge <pr> -R <owner>/<repo> --auto --match-head-commit <expected_head_sha>
+  ```
 
-## 4. Merge Method and Rule Check
-- **Method.** Use the one concrete method that `docs/orchestration.md` ("Merge method") records: `--rebase`, `--squash` or `--merge`. Never substitute one. The forge refuses a method the repository does not allow, which is a stop.
-- **Rules.** `gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>` must succeed and return an array. A `merge_queue` rule stops the publish: a queue rebases the approved head. A failed or malformed read also stops.
-- **Never** pass `--auto`, `--admin`, or any other bypass.
+  Then read the PR's head SHA again (`gh pr view <pr> -R <owner>/<repo> --json headRefOid`). If it is not the approved SHA, withdraw the PR from the queue, verify it, and stop. The queue rebases and checks the approved head, so never merge it directly. Withdraw by the case that applies:
+  - **Queued** (`isInMergeQueue` is true): dequeue it with the GraphQL mutation, using the PR's node ID (`gh pr view <pr> -R <owner>/<repo> --json id`). `gh pr merge --disable-auto` does not work here: it refuses a queued PR and leaves the entry in place.
 
-## 5. Non-Blocking NEEDS_REBASE Routing
-`NEEDS_REBASE` is a routing outcome, not a queue failure:
-1. Release this PR's publish lock and record `NEEDS_REBASE` with the old and current base OIDs.
-2. Launch a new `rebase-and-fix` child for the PR on its host, with its full brief as the launch message. Never message a running child to change its task.
-3. Keep publishing the other approved PRs. One blocked PR never stalls the queue.
+    ```bash
+    gh api graphql --hostname <host> -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}' -f id=<PR node id>
+    ```
 
-## 6. Publish, Confirm and Clean Up
-1. **Intent.** Reconcile any unfinished record (section 7). Then record `INTENT` with the method, the verdict comment's `id` or canonical `url`, the rule types read and the pre-merge base tip, which must equal `expected_base_oid`.
-2. **Re-check.** Re-run section 3 items 2 to 8 and 10, and section 3A, against live state. Do not re-run item 1, because it would now see this record's own `INTENT`.
-3. **Re-read the base immediately before the merge.** `baseRefName` is `<default>`; the live tip of `<default>` and the PR's `baseRefOid` both equal `expected_base_oid`; `headRefOid` equals `expected_head_oid`; the state is `OPEN`. Any other value stops. If only the base moved, route `NEEDS_REBASE`.
-4. **Merge.** Immediately before this command, repeat the section 4 rules read as part of the final live recheck: `gh api repos/<owner>/<repo>/rules/branches/<default> --hostname <host>` must succeed and return an array with no `merge_queue` rule. Any `merge_queue` rule, or a failed or malformed read, stops the publish (section 4).
-   ```bash
-   gh pr merge <pr> -R <owner>/<repo> --<rebase|squash|merge> --match-head-commit <expected_head_oid>
-   ```
-   `gh` calls the forge merge API. `--match-head-commit` makes the forge refuse the merge if the head moved; that verdict is then void, and the PR goes to the coordinator. Do not pass `--auto` or `--admin`. Do not pass `--delete-branch`: cleanup is separate. A non-zero exit, a queue or auto-merge outcome, or a `405` from a missing required check or approval stops the publish and goes to the owner.
-   If the call nevertheless reports the PR as queued, dequeue it. `gh pr merge --disable-auto` only cancels auto-merge and does not dequeue. Look up the PR node ID with `gh pr view <pr> -R <owner>/<repo> --json id`, then run the GraphQL `dequeuePullRequest` mutation: `gh api graphql -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' -F id=<node-id> --hostname <host>`. Confirm the PR is no longer queued, then stop and file an incident report to the owner. Never retry blind.
-5. **Confirm.** `gh pr view <pr> -R <owner>/<repo> --json state,mergeCommit` must show `state` `MERGED`. If it is still `OPEN` or queued, stop and report. Re-poll up to three times, three seconds apart, for forge lag before you conclude that. Then run the post-merge audit (`references/pr-merge-path.md` section 3). Record the landed SHA and each check's result in the publish record. For a squash or rebase merge, once the audit passes, post the merge audit record that `safe-cleanup` reads (its "Audited-merge record" section). Post it as a PR comment with `gh pr comment <pr> -R <owner>/<repo> --body-file -` and the record on stdin. Its first line is `Merge audit: PASS`. Its `Head` is `expected_head_oid`, its `Base` is `expected_base_oid`, its `Landed` is the landed `mergeCommit.oid`, and its `Tree` is the tree the audit compared. Read the comments back with `gh pr view <pr> -R <owner>/<repo> --json comments` and confirm one by a trusted author (section 3A, check 1) whose `PR`, `Method`, `Head`, `Base`, `Landed` and `Tree` lines equal this publish's values. A failed post or readback leaves the publish record open: retry the post and the readback under section 7, and never retry the merge. Post the record only after the audit passes, never for a failed audit. A merge commit posts no record and makes no readback: a passing audit alone lets step 6 close the record.
-6. **Clean up.** Close the record `PUBLISHED` only once the audit has passed and, for a squash or rebase merge, step 5 has read back a trusted record that matches every field. Then, under `safe-cleanup`, remove the clean merged worktree and delete the merged branch under the criterion for its method: the audited-merge criterion for a squash or rebase merge, the ancestor criterion for a merge commit. Confirm the linked issues closed. Without a passing audit record, a squash or rebase branch is kept and reported.
+  - **Auto-merge armed, not queued** (required checks have not passed yet): `gh pr merge <pr> -R <owner>/<repo> --disable-auto`.
 
-**What the guard covers.** The head guard is exact. The target branch tip is not guarded atomically: GitHub checks the head, not the base, so a push to the base between step 3 and step 4 is not refused. Step 3 narrows that window; the audit in step 5 detects a landing on a moved base or on another branch. Any mismatch is an incident report to the owner, never a silent pass. Never revert or retry blind.
+  Verify the withdrawal. `isInMergeQueue` must be `false`, and `autoMergeRequest` must be `null`. Pass the PR's forge host as `<host>` to every `gh api` call, since it takes no `-R`:
 
-## 7. Reconciling an Unfinished Record
-A record with an `INTENT` and no close is open. Reconcile it before any new publish of the same PR:
-1. **Landing confirmed** (the PR is `MERGED` and the audit in 6.5 passes). For a squash or rebase, read the comments first, then post the merge audit record of 6.5 if the PR has no trusted record for this `Landed` that matches every field of 6.5 (`PR`, `Method`, `Head`, `Base`, `Landed`, `Tree`). Read it back. Retry the comment as needed, never the merge. Close `PUBLISHED` only after a readback matches, then finish 6.6. For a merge commit there is no record to post or read back: the passing audit alone closes `PUBLISHED`, then finish 6.6.
-2. **Nothing landed** (the default branch is still at `expected_base_oid`, the PR is at `expected_head_oid`, and it is not merged): recheck sections 3 and 4, then retry under a fresh intent record.
-3. **Base moved or conflicts, nothing landed:** do not merge. Route `NEEDS_REBASE`.
-4. **Anything else, or contradictory evidence,** including a `MERGED` PR whose audit fails: stop and report to the owner. Never retry blind.
+  ```bash
+  gh api graphql --hostname <host> -f query='query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}' -f id=<PR node id>
+  gh pr view <pr> -R <owner>/<repo> --json autoMergeRequest --jq .autoMergeRequest
+  ```
+
+  If the PR is still queued or auto-merge is still armed, stop and report it to the owner. Never retry blindly.
+
+- **No merge queue:** squash-merge with the expected head SHA, so the forge refuses the merge if the head moved:
+
+  ```bash
+  gh pr merge <pr> -R <owner>/<repo> --squash --match-head-commit <expected_head_sha>
+  ```
+
+  Use `--squash` only. Never use `--rebase` or `--merge`, even when the repository allows them. A repository with no merge queue that does not allow squash merges cannot use this skill. Stop and tell the owner; `bootstrap-repo` reports the same case.
+
+- Never pass `--admin` or any other bypass flag. Never merge by hand in the forge UI.
+- Do not delete branches here. Cleanup is a separate step.
+
+## Confirm
+
+Check that the PR reads `MERGED` (`gh pr view <pr> -R <owner>/<repo> --json state,mergeCommit`). If it is still open or queued, wait for the queue or the forge, then check again. If it did not land, stop and report to the owner. Never retry a merge blindly.
+
+## Clean up
+
+Once the PR is `MERGED`, close its linked issues and remove its worktree and branch with `safe-cleanup`, which applies its own checks.

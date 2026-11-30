@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Skill lint. CI and local runs use this one script, so they cannot drift:
 #
-#   bash hooks/tests/lint-skills.sh
+#   bash scripts/lint-skills.sh
 #
 # Checks the skills/ tree:
 #   1. Layout: only skills/<name>/SKILL.md and skills/<name>/references/**/*.md
@@ -19,7 +19,7 @@
 
 set -uo pipefail
 
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || exit 1
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
 cd -- "$root" || exit 1
 
 fail=0
