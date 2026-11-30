@@ -1,6 +1,6 @@
 ---
 name: publish-pr
-description: Publish one green PR that has a review verdict on its exact head. Land it through the repository's merge queue if it has one, otherwise merge it with the repository's recorded method and the expected head SHA, confirm it is MERGED, then clean up. Use when a PR is approved and green and needs to land.
+description: Publish one green PR that has a review verdict on its exact head. Land it through the repository's merge queue if it has one, otherwise squash-merge it with the expected head SHA, confirm it is MERGED, then clean up. Use when a PR is approved and green and needs to land.
 ---
 
 # Publish PR
@@ -25,22 +25,37 @@ Use the PR's own host and repository, from its URL. Never use a different defaul
 
 ## Merge
 
-With no merge queue, use the merge method that `AGENTS.md` records for the repository: `squash`, `rebase` or `merge`, as `bootstrap-repo` chose it.
-
 - **Merge queue exists:** enqueue with the expected head SHA, so the forge refuses to queue a head that moved:
 
   ```bash
   gh pr merge <pr> -R <owner>/<repo> --auto --match-head-commit <expected_head_sha>
   ```
 
-  Then read the PR's head SHA again. If it is not the approved SHA, dequeue the PR (`gh pr merge <pr> -R <owner>/<repo> --disable-auto`) and stop. The queue rebases and checks the approved head, so never merge it directly.
-- **No merge queue:** merge with the recorded method and the expected head SHA, so the forge refuses the merge if the head moved:
+  Then read the PR's head SHA again (`gh pr view <pr> -R <owner>/<repo> --json headRefOid`). If it is not the approved SHA, withdraw the PR from the queue, verify it, and stop. The queue rebases and checks the approved head, so never merge it directly. Withdraw by the case that applies:
+  - **Queued** (`isInMergeQueue` is true): dequeue it with the GraphQL mutation, using the PR's node ID (`gh pr view <pr> -R <owner>/<repo> --json id`). `gh pr merge --disable-auto` does not work here: it refuses a queued PR and leaves the entry in place.
+
+    ```bash
+    gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}' -f id=<PR node id>
+    ```
+
+  - **Auto-merge armed, not queued** (required checks have not passed yet): `gh pr merge <pr> -R <owner>/<repo> --disable-auto`.
+
+  Verify the withdrawal. `isInMergeQueue` must be `false`, and `autoMergeRequest` must be `null`:
 
   ```bash
-  gh pr merge <pr> -R <owner>/<repo> --<method> --match-head-commit <expected_head_sha>
+  gh api graphql -f query='query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}' -f id=<PR node id>
+  gh pr view <pr> -R <owner>/<repo> --json autoMergeRequest --jq .autoMergeRequest
   ```
 
-  Replace `<method>` with `squash`, `rebase` or `merge`.
+  If the PR is still queued or auto-merge is still armed, stop and report it to the owner. Never retry blindly.
+
+- **No merge queue:** squash-merge with the expected head SHA, so the forge refuses the merge if the head moved:
+
+  ```bash
+  gh pr merge <pr> -R <owner>/<repo> --squash --match-head-commit <expected_head_sha>
+  ```
+
+  Use `--squash` only. Never use `--rebase` or `--merge`, even when the repository allows them. A repository with no merge queue that does not allow squash merges cannot use this skill. Stop and tell the owner; `bootstrap-repo` reports the same case.
 
 - Never pass `--admin` or any other bypass flag. Never merge by hand in the forge UI.
 - Do not delete branches here. Cleanup is a separate step.

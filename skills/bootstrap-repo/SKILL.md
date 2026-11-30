@@ -33,7 +33,7 @@ Read `references/REVIEW.template.md` and `references/stack-packs.md`.
    - **New repo, no `.gitignore`:** create one containing the line `.spikes/`.
    - **Existing repo:** append `.spikes/` in its own commit. Then check it from the repo root and from a linked worktree: `git check-ignore -q .spikes/probe` must succeed in both. Do not use `.git/info/exclude` instead. It is local to the clone and does not travel with the repo.
    - **Tier 2 repo:** the `.gitignore` change is a policy path and needs the owner's signed approval on the exact head.
-5. **Merge method:** choose the first of `squash`, `rebase` or `merge` that the repository allows, and write it into `AGENTS.md`. Read the default branch's rules (`gh api repos/<owner>/<repo>/rules/branches/<default>`). A rebase-only ruleset means `rebase`. Note whether the default branch has a merge queue, because `publish-pr` uses it. If none of the three is allowed, fix the repository settings first. `publish-pr` merges with this method and the expected head SHA.
+5. **Merge route:** `publish-pr` lands PRs through the default branch's merge queue if it has one, and otherwise by squash merge with the expected head SHA. Read the default branch's rules (`gh api repos/<owner>/<repo>/rules/branches/<default>`) and note whether it has a merge queue and whether it allows squash merges. Write the route into `AGENTS.md`. A repository with no merge queue that does not allow squash merges is incompatible with `publish-pr`. Report it to the owner and do not pick another merge method.
 
 ## Tier 2: multi-host publishing (only when several hosts publish)
 

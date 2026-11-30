@@ -143,7 +143,7 @@
       </article>
       <article class="card">
         <h3>Rebases silently invalidate approvals</h3>
-        <p>Clicking "Rebase and merge" creates unreviewed SHAs, while re-reviewing everything stalls the queue. <strong>Fix:</strong> <code>publish-pr</code> merges only the reviewed head, through the merge queue, or a merge with the repo's recorded method and the expected head SHA.</p>
+        <p>Clicking "Rebase and merge" creates unreviewed SHAs, while re-reviewing everything stalls the queue. <strong>Fix:</strong> <code>publish-pr</code> merges only the reviewed head, through the merge queue, or a squash merge with the expected head SHA.</p>
       </article>
     </div>
     <p class="note measure">Not a sandbox and not a daemon: the guard checks spawn calls and listed tools, and Tier 2 adds hard credential separation when several hosts publish.</p>
@@ -222,7 +222,7 @@
       <li>Ask the owner only a few short questions, and only in a dedicated decisions chat. Record each owner decision verbatim.</li>
       <li>Report status split by feature and by bug.</li>
       <li>Cap review at 5 rounds. If review 5 is not an approval, the PR is parked for the owner.</li>
-      <li>Finished PRs go to the merge queue, or merge with the repo's recorded method and the expected head SHA.</li>
+      <li>Finished PRs go to the merge queue, or to a squash merge with the expected head SHA.</li>
       <li>UI changes are checked visually in a real browser on the exact head.</li>
     </ul>
   </div>
@@ -236,7 +236,7 @@
     <ol class="path" aria-label="Path of one pull request">
       <li class="path__step"><span class="path__name">ticket-implement</span><span class="path__note">one issue, one PR, exact SHAs (or <code>ALREADY_SATISFIED</code>)</span></li>
       <li class="path__step"><span class="path__name">blind-review</span><span class="path__note">fresh, read-only, verdict posted on the exact head</span></li>
-      <li class="path__step path__step--accent"><span class="path__name">publish-pr</span><span class="path__note">verdict and green CI on the exact head: merge queue or head-guarded merge</span></li>
+      <li class="path__step path__step--accent"><span class="path__name">publish-pr</span><span class="path__note">verdict and green CI on the exact head: merge queue or head-guarded squash</span></li>
       <li class="path__step"><span class="path__name">safe-cleanup</span><span class="path__note">exact-tip verified, merged work only</span></li>
     </ol>
     <div class="path-back">
@@ -247,7 +247,7 @@
       </ol>
     </div>
     <ul class="pr-notes measure">
-      <li><strong>Publishing is guarded at the reviewed head.</strong> <code>publish-pr</code> lands the PR through the merge queue, or with <code>gh pr merge --&lt;method&gt; --match-head-commit</code>, confirms <code>MERGED</code>, and audits what landed. The forge may rebase or squash the commits, so the landed SHAs can differ.</li>
+      <li><strong>Publishing is guarded at the reviewed head.</strong> <code>publish-pr</code> lands the PR through the merge queue, or with <code>gh pr merge --squash --match-head-commit</code>, confirms <code>MERGED</code>, and audits what landed. The forge may rebase or squash the commits, so the landed SHAs can differ.</li>
       <li><strong>A moved base is not rebased during publish.</strong> The PR routes to <code>rebase-and-fix</code> and the rest of the queue keeps moving.</li>
     </ul>
   </div>
@@ -306,7 +306,7 @@
       </article>
       <article class="card card--link" data-skill-role="ops">
         <h3><a href="https://github.com/Nitestack/agent-playbook/blob/main/skills/publish-pr/SKILL.md">publish-pr</a></h3>
-        <p>Publish one green PR that has a verdict on its exact head: land it through the merge queue, or merge with the repo's recorded method and the expected head SHA, then confirm <code>MERGED</code> and clean up.</p>
+        <p>Publish one green PR that has a verdict on its exact head: land it through the merge queue, or squash-merge with the expected head SHA, then confirm <code>MERGED</code> and clean up.</p>
         <p class="use"><strong>Use when</strong> a PR is approved and green, or stopped on a moved default branch.</p>
       </article>
       <article class="card card--link" data-skill-role="ops">
@@ -466,7 +466,7 @@ done</code></pre>
         <h3>Tier 1: parallel agents</h3>
         <ul class="rules">
           <li>Add <code>REVIEW.md</code> from its template. Reviewers are fresh and read-only.</li>
-          <li>Record the repo's merge method in <code>AGENTS.md</code>.</li>
+          <li>Record the repo's merge route in <code>AGENTS.md</code>.</li>
           <li>Write a guard policy file and register the playbook guard hook.</li>
           <li>For a UI repo, run one candidate-build browser check.</li>
         </ul>

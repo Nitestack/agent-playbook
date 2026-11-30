@@ -44,7 +44,7 @@ The guard stops a well-meaning agent from drifting. It is not a defense against 
 ## 4. Publishing (Tier 2)
 
 - **No push credentials on workers.** Workers commit locally and read from the remote. They hand the publisher the branch and the expected head SHA; a single publisher identity, serialized by one lock, performs every push, feature branches included.
-- **Publish only a green, reviewed head.** CI is green on the exact head, and a verdict comment approves that head. The PR then goes to the merge queue where the repository has one, enqueued with the expected head SHA. Otherwise it is merged with the repository's recorded method and the expected head SHA, so the forge refuses the merge if the head moved. See `skills/publish-pr`.
+- **Publish only a green, reviewed head.** CI is green on the exact head, and a verdict comment approves that head. The PR then goes to the merge queue where the repository has one, enqueued with the expected head SHA. Otherwise it is squash-merged with the expected head SHA, so the forge refuses the merge if the head moved. See `skills/publish-pr`.
 - **Re-review after changes.** A fix or a rebase makes a new head, which is reviewed again. `skills/rebase-and-fix` counts each such review as one round.
 - **Owner gate:** changes to CI, build, lint, ignore, lockfile, toolchain or agent-instruction files need the owner's signed approval on the exact head.
 
