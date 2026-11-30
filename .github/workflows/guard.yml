@@ -1,0 +1,33 @@
+name: guard
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: playbook-guard fmt, clippy and tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: guard
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The ubuntu-24.04 runner image ships rustup with cargo, rustc, clippy
+      # and rustfmt, so no third-party toolchain action is needed.
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked

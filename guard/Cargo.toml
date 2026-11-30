@@ -1,0 +1,16 @@
+[package]
+name = "playbook-guard"
+version = "0.1.0"
+edition = "2021"
+description = "PreToolUse guard for agent hosts: spawn allowlist and per-role tool deny lists"
+publish = false
+license = "Apache-2.0"
+
+[[bin]]
+name = "playbook-guard"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
