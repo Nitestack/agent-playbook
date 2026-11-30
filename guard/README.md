@@ -39,23 +39,38 @@ Spawn tools are matched by base name: the part after the last `__`, so `mcp__<se
 
 | Field | Source in the spawn call | Missing value |
 |---|---|---|
-| role | `role` for `delegate_task` (and a child's own `role`); `subagent_type` for `Agent` and `Task`; `agent_type` for `spawn_agent`; `default` for every other spawn tool | `default` |
-| provider | `target.providerInstanceId`, then `modelSelection.instanceId`, then top-level `providerInstanceId` / `instanceId`. `spawn_agent` has no provider field | matches only a `*` provider glob |
-| model | `target.model`, then `modelSelection.model`, then top-level `model` | `inherit` |
-| effort | `options.effort` or `options.reasoningEffort` under `target`, `modelSelection`, or top level (object or array of `{"id", "value"}`); then top-level `reasoning_effort` (`spawn_agent`) | matches only entries that omit `effort` |
+| role | `role` for `delegate_task`; `subagent_type` for `Agent` and `Task`; `agent_type` for `spawn_agent`; a `create_threads` child's own `role` when it has one; `default` for every other spawn tool | `default` |
+| provider | `target.providerInstanceId` (`delegate_task`); `modelSelection.instanceId` (`t3_thread_launch`); the same two keys on each `create_threads` child; top-level `providerInstanceId` (`request_model_lane`). The other spawn tools have no provider field | matches only a `*` provider glob |
+| model | `target.model` or `modelSelection.model`; top-level `model` for `spawn_agent`, `Agent` and `Task` | `inherit` |
+| effort | `options` inside `target` or `modelSelection`, as an object or an array of `{"id", "value"}`; top-level `reasoning_effort` (`spawn_agent`) | matches only entries that omit `effort` |
+
+**Where each tool keeps its selections.** The guard reads a spawn call only at the locations its tool defines. It does not walk the whole call.
+
+| Tool | Role | Selections read |
+|---|---|---|
+| `delegate_task` | `role` | `target` |
+| `t3_thread_launch` | `default` | `modelSelection` |
+| `create_threads` | the child's `role`, else `default` | each `threads[]` element's `target` and `modelSelection` |
+| `spawn_agent` | `agent_type` | top-level `model` and `reasoning_effort` |
+| `Agent`, `Task` | `subagent_type` | top-level `model` |
+| `request_model_lane` | `default` | top-level `providerInstanceId`, model `inherit` |
+| `schedule_task`, `Workflow` | `default` | none, so one `inherit` selection |
+
+Nothing else is read. `outputSchema`, `attachments`, `items`, prompts, and a `model` under any other key are ignored. A `model` property inside an output schema does not create a selection.
 
 An entry matches when every field it sets matches. `until` is RFC3339 UTC with optional fractional seconds, kept to nanoseconds; at and after that instant the entry is void.
 
 **Every selection counts.** One spawn call can ask for several selections, so the guard checks each and denies the call if any one fails:
 
-- The outer call is one selection when it carries a selection key (`target`, `modelSelection`, `model`, `options`, `providerInstanceId`, `instanceId`, `reasoning_effort`).
-- Every nested object that carries a selection key is one selection, at any depth. `create_threads` children are the main case, since each child's `target` is its own selection.
-- Every element of a `threads` array is one selection, even with no selection key. Such a child inherits. Other array elements, such as `attachments` or `items`, count only when they carry a selection key.
-- A call with no selection anywhere is one `inherit` selection, so `Agent` with only `subagent_type` is checked as `inherit`.
+- `delegate_task`, `t3_thread_launch` and `spawn_agent` each make one selection from their location.
+- `create_threads` makes one selection for each `target` and each `modelSelection` that a `threads[]` element holds. An element with neither inherits, so it is still one selection.
+- `request_model_lane` makes one selection: its `providerInstanceId`, with model `inherit`.
+- `schedule_task` and `Workflow` make one `inherit` selection with role `default`, since neither documents a model field.
+- A location with no selection in it is one `inherit` selection, so `Agent` with only `subagent_type` is checked as `inherit`.
 
 A deny names the first failing selection, and says `(selection i of n)` when the call has more than one.
 
-**Shape sources.** The keys above come from the T3 tool schemas (`create_threads`, `t3_thread_launch`, `delegate_task`, checked 2026-11-30) and from Codex source at commit `b2d7473` (see [Codex spawn source](#codex-spawn-source)). The Claude `Agent` input is not checked. The guard reads only the keys listed and nothing deeper. A spawn tool that keeps its model under another key is checked as `inherit`. An `allow` entry with `model = "*"` would then let it through. Do not write that unless you mean it.
+**Shape sources.** The locations and keys come from the T3 tool schemas (`delegate_task`, `t3_thread_launch`, `create_threads`, `request_model_lane`, `schedule_task`, checked 2026-11-30) and from Codex source at commit `b2d7473` (see [Codex spawn source](#codex-spawn-source)). `create_threads` has no documented per-child `role`, so a child's `role` is read only when present. The Claude `Agent` input is not checked against a schema. A spawn tool that keeps its model under a key the table does not name is checked as `inherit`. An `allow` entry with `model = "*"` would then let it through. Do not write that unless you mean it.
 
 ### Deny lists
 
@@ -161,7 +176,7 @@ The Codex docs do not list the spawn tools' payload, so this section comes from 
   - v2, the plain name ([args](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs#L199-L210)): `agent_type`, `model`, `reasoning_effort`, plus `task_name`, `message`, `service_tier`, `fork_turns`, `fork_context`.
   - So the guard reads role from `agent_type`, model from `model`, and effort from `reasoning_effort`. `spawn_agent` has **no provider field**, so its provider is `(none)`, and only a `*` provider entry can match it. A missing `model` inherits the parent's, which the guard reads as `inherit`.
   - `service_tier` and `fork_context` are not in the policy, so they are not checked.
-- **Other agent tools.** Only `spawn_agent` starts a new agent. `send_input`, `send_message`, `followup_task`, `wait_agent`, `list_agents`, `close_agent` and `interrupt_agent` act on agents that already exist. `resume_agent` reopens a closed agent and passes `model: None` ([`resume.rs` L75, L120](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/multi_agents/resume_agent.rs#L75)), so it chooses no new model. None of them is in the spawn list.
+- **Other agent tools.** Only `spawn_agent` starts a new agent. `send_input`, `send_message`, `followup_task`, `wait_agent`, `list_agents`, `close_agent` and `interrupt_agent` act on agents that already exist. `resume_agent` is not a new spawn request, and the guard does not check it. Its input is only the agent `id` ([handler](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/multi_agents/resume_agent.rs)). It runs with the configuration that `build_agent_resume_config(&turn)` builds from the calling turn. This README does not claim that a resumed agent keeps its original model. None of these tools is in the spawn list.
 - **File edits.** Codex serializes edits as `apply_patch`, with `tool_input` `{"command": ...}` ([`apply_patch.rs` L367-L371](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/apply_patch.rs#L367-L371)). `Write` and `Edit` are matcher aliases only ([`hook_names.rs` L28-L34](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/hook_names.rs#L28-L34)). **So a Codex role deny list needs `apply_patch`, not `Edit` or `Write`.**
 
 ## When the binary is missing
@@ -181,4 +196,4 @@ cargo test --locked
 
 Without a local toolchain, from the repo root: `nix develop -c sh -c 'cd guard && cargo test --locked'`.
 
-Tests in `tests/cli.rs` feed hook JSON to the built binary. They cover allow and deny for spawn calls, including Codex `spawn_agent` and its missing provider, `until` expiry, inherited models, object and array options, batch `create_threads` (every child checked, each child's own role, and a mixed batch denied), `t3_thread_launch` `modelSelection`, nested selections, attachments that are not selections, an empty allowlist denying native spawns, deny lists by global and role level, spawn tools exempt from deny lists, thread-map versus env roles, malformed policy, and the no-policy case where stdin is never read. Unit tests in `src/` cover the selection walk and nanosecond `until` expiry.
+Tests in `tests/cli.rs` feed hook JSON to the built binary. They cover allow and deny for spawn calls, including Codex `spawn_agent` and its missing provider, `until` expiry, inherited models, object and array options, batch `create_threads` (every child checked, each child's own role, and a mixed batch denied), `t3_thread_launch` `modelSelection`, `request_model_lane`, a `model` under an undocumented key and an `outputSchema` with a `model` property (neither is a selection), attachments that are not selections, an empty allowlist denying native spawns, deny lists by global and role level, spawn tools exempt from deny lists, thread-map versus env roles, malformed policy, and the no-policy case where stdin is never read. Unit tests in `src/` cover the per-tool selection table and nanosecond `until` expiry.

@@ -27,26 +27,6 @@ const SPAWN_TOOLS: [&str; 9] = [
     "spawn_agent",
 ];
 
-/// Keys that make a JSON object one spawn selection.
-const SELECTION_KEYS: [&str; 8] = [
-    "target",
-    "modelSelection",
-    "model",
-    "options",
-    "providerInstanceId",
-    "instanceId",
-    "reasoning_effort",
-    "reasoningEffort",
-];
-
-/// Keys whose content belongs to the selection object that holds them.
-/// They are read by `selection_of` and never walked as separate selections.
-const CONSUMED_KEYS: [&str; 3] = ["target", "modelSelection", "options"];
-
-/// Array keys whose object elements are spawned children even when they carry
-/// no selection key. Such a child inherits the outer selection.
-const CHILD_KEYS: [&str; 1] = ["threads"];
-
 pub enum Verdict {
     Allow,
     Deny(String),
@@ -102,74 +82,115 @@ fn spawn_verdict(policy: &Policy, base: &str, input: &Value, now: Timestamp) -> 
     Verdict::Allow
 }
 
-/// Every selection a spawn call makes.
+/// Every selection a spawn call makes, read only from the locations the tool
+/// defines. Everything else in the call is ignored: `outputSchema`,
+/// `attachments`, prompts, and a `model` under any key the table does not name.
 ///
-/// - The outer call is one selection when it carries selection keys itself.
-/// - Each nested object that carries selection keys is one selection, at any depth.
-/// - Each element of a `CHILD_KEYS` array is one selection, even with no keys
-///   (it inherits). Other array elements count only when they carry keys, so
-///   attachments and user items do not add selections.
-/// - A call with no selection anywhere is one `inherit` selection.
+/// | Tool | Role | Selections |
+/// |---|---|---|
+/// | `delegate_task` | `role` | `target` |
+/// | `t3_thread_launch` | `default` | `modelSelection` |
+/// | `create_threads` | child `role`, else `default` | each `threads[]` element's `target` and `modelSelection` |
+/// | `spawn_agent` | `agent_type` | top-level `model` and `reasoning_effort` |
+/// | `Agent`, `Task` | `subagent_type` | top-level `model` |
+/// | `request_model_lane` | `default` | top-level `providerInstanceId`, model `inherit` |
+/// | `schedule_task`, `Workflow` | `default` | none, so one `inherit` |
 ///
-/// A child's `role` wins over the role of the call that contains it.
+/// Inside a holder object (`target`, `modelSelection`, or a `threads[]`
+/// element) only its documented provider key, `model` and `options` are read.
+/// A location with no selection in it is one `inherit` selection, so a spawn
+/// call is never left unchecked.
 fn selections<'a>(tool: &str, input: &'a Value) -> Vec<Selection<'a>> {
-    let role = role_of(tool, input);
-    let mut out = Vec::new();
-    if is_holder(input) {
-        out.push(selection_of(input, role));
+    match tool {
+        "delegate_task" => vec![from_holder(
+            role_of(tool, input),
+            input.get("target"),
+            "providerInstanceId",
+        )],
+        "t3_thread_launch" => vec![from_holder(
+            "default",
+            input.get("modelSelection"),
+            "instanceId",
+        )],
+        "create_threads" => thread_selections(input),
+        "spawn_agent" => vec![Selection {
+            role: role_of(tool, input),
+            provider: None,
+            model: model_field(input),
+            effort: input.get("reasoning_effort").and_then(scalar),
+        }],
+        "Agent" | "Task" => vec![Selection {
+            role: role_of(tool, input),
+            provider: None,
+            model: model_field(input),
+            effort: None,
+        }],
+        "request_model_lane" => vec![Selection {
+            role: "default",
+            provider: str_at(input, &["providerInstanceId"]),
+            model: "inherit",
+            effort: None,
+        }],
+        // schedule_task and Workflow document no selection field.
+        _ => vec![inherit("default")],
     }
-    collect_children(input, role, &mut out);
+}
+
+/// One selection per `target` and per `modelSelection` in each `threads[]`
+/// element. An element with neither inherits. The element's own `role` wins
+/// over the call's role, which is `default`. A call with no threads is one
+/// `inherit` selection.
+fn thread_selections(input: &Value) -> Vec<Selection<'_>> {
+    let outer = role_of("create_threads", input);
+    let mut out = Vec::new();
+    let children = input.get("threads").and_then(Value::as_array);
+    for child in children.into_iter().flatten() {
+        let role = str_at(child, &["role"]).unwrap_or(outer);
+        let before = out.len();
+        if let Some(target) = child.get("target") {
+            out.push(from_holder(role, Some(target), "providerInstanceId"));
+        }
+        if let Some(selection) = child.get("modelSelection") {
+            out.push(from_holder(role, Some(selection), "instanceId"));
+        }
+        if out.len() == before {
+            out.push(inherit(role));
+        }
+    }
     if out.is_empty() {
-        out.push(selection_of(input, role));
+        out.push(inherit(outer));
     }
     out
 }
 
-fn collect_children<'a>(node: &'a Value, role: &'a str, out: &mut Vec<Selection<'a>>) {
-    let Some(map) = node.as_object() else {
-        return;
+/// One selection from a holder object: its provider under `provider_key`, its
+/// `model`, and the effort in its `options`. A missing or non-object holder is
+/// `inherit` with no provider.
+fn from_holder<'a>(role: &'a str, holder: Option<&'a Value>, provider_key: &str) -> Selection<'a> {
+    let Some(holder) = holder.filter(|h| h.is_object()) else {
+        return inherit(role);
     };
-    for (key, value) in map {
-        if !CONSUMED_KEYS.contains(&key.as_str()) {
-            visit(key, value, role, out);
-        }
-    }
-}
-
-fn visit<'a>(key: &str, value: &'a Value, role: &'a str, out: &mut Vec<Selection<'a>>) {
-    match value {
-        Value::Object(_) => {
-            let own_role = str_at(value, &["role"]).unwrap_or(role);
-            if is_holder(value) {
-                out.push(selection_of(value, own_role));
-            }
-            collect_children(value, own_role, out);
-        }
-        Value::Array(items) => {
-            for item in items {
-                if item.is_object() && CHILD_KEYS.contains(&key) && !is_holder(item) {
-                    let own_role = str_at(item, &["role"]).unwrap_or(role);
-                    out.push(selection_of(item, own_role));
-                }
-                visit(key, item, role, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn is_holder(v: &Value) -> bool {
-    v.as_object()
-        .is_some_and(|map| SELECTION_KEYS.iter().any(|k| map.contains_key(*k)))
-}
-
-fn selection_of<'a>(v: &'a Value, role: &'a str) -> Selection<'a> {
     Selection {
         role,
-        provider: provider_of(v),
-        model: model_of(v),
-        effort: effort_of(v),
+        provider: str_at(holder, &[provider_key]),
+        model: model_field(holder),
+        effort: holder.get("options").and_then(option_effort),
     }
+}
+
+/// A selection that asks for the parent's model, with no provider and no effort.
+fn inherit(role: &str) -> Selection<'_> {
+    Selection {
+        role,
+        provider: None,
+        model: "inherit",
+        effort: None,
+    }
+}
+
+/// A top-level `model` string, or `inherit` when there is none.
+fn model_field(input: &Value) -> &str {
+    str_at(input, &["model"]).unwrap_or("inherit")
 }
 
 fn base_name(tool: &str) -> &str {
@@ -186,38 +207,6 @@ fn role_of<'a>(base: &str, input: &'a Value) -> &'a str {
         _ => return "default",
     };
     str_at(input, &[key]).unwrap_or("default")
-}
-
-/// `target.providerInstanceId`, then `modelSelection.instanceId`, then top-level keys.
-/// Codex `spawn_agent` has no provider field, so its provider is `None`.
-fn provider_of(input: &Value) -> Option<&str> {
-    str_at(input, &["target", "providerInstanceId"])
-        .or_else(|| str_at(input, &["modelSelection", "instanceId"]))
-        .or_else(|| str_at(input, &["providerInstanceId"]))
-        .or_else(|| str_at(input, &["instanceId"]))
-}
-
-/// `target.model`, then `modelSelection.model`, then top-level `model`. Missing means inherit.
-fn model_of(input: &Value) -> &str {
-    str_at(input, &["target", "model"])
-        .or_else(|| str_at(input, &["modelSelection", "model"]))
-        .or_else(|| str_at(input, &["model"]))
-        .unwrap_or("inherit")
-}
-
-/// Effort from `target.options`, `modelSelection.options`, top-level `options`,
-/// then top-level `reasoning_effort` (Codex `spawn_agent`).
-fn effort_of(input: &Value) -> Option<String> {
-    ["target", "modelSelection"]
-        .iter()
-        .filter_map(|key| input.get(*key)?.get("options"))
-        .chain(input.get("options"))
-        .find_map(option_effort)
-        .or_else(|| {
-            ["reasoning_effort", "reasoningEffort"]
-                .iter()
-                .find_map(|k| input.get(*k).and_then(scalar))
-        })
 }
 
 /// Options may be an object (`{"effort": "high"}`) or an array of `{"id", "value"}`.
@@ -259,6 +248,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The effort of each selection a call makes, in order.
+    fn efforts(tool: &str, input: &Value) -> Vec<Option<String>> {
+        selections(tool, input)
+            .into_iter()
+            .map(|s| s.effort)
+            .collect()
+    }
+
     #[test]
     fn spawn_names_match_by_base_name() {
         for name in [
@@ -281,15 +278,29 @@ mod tests {
         let object = json!({"target": {"options": {"reasoningEffort": "low"}}});
         let array = json!({"target": {"options": [{"id": "effort", "value": "high"}]}});
         let none = json!({"target": {"model": "m"}});
-        assert_eq!(effort_of(&object).as_deref(), Some("low"));
-        assert_eq!(effort_of(&array).as_deref(), Some("high"));
-        assert_eq!(effort_of(&none), None);
+        assert_eq!(efforts("delegate_task", &object), vec![Some("low".into())]);
+        assert_eq!(efforts("delegate_task", &array), vec![Some("high".into())]);
+        assert_eq!(efforts("delegate_task", &none), vec![None]);
+    }
+
+    #[test]
+    fn options_outside_the_holder_are_not_read() {
+        let input = json!({"role": "review", "model": "m", "options": {"effort": "high"}});
+        assert_eq!(
+            selections("delegate_task", &input),
+            vec![Selection {
+                role: "review",
+                provider: None,
+                model: "inherit",
+                effort: None,
+            }]
+        );
     }
 
     #[test]
     fn effort_reads_codex_top_level_reasoning_effort() {
         let input = json!({"agent_type": "worker", "reasoning_effort": "high"});
-        assert_eq!(effort_of(&input).as_deref(), Some("high"));
+        assert_eq!(efforts("spawn_agent", &input), vec![Some("high".into())]);
     }
 
     #[test]
@@ -307,6 +318,32 @@ mod tests {
     }
 
     #[test]
+    fn create_threads_child_with_both_holders_is_two_selections() {
+        let input = json!({"threads": [{
+            "target": {"providerInstanceId": "a", "model": "m1"},
+            "modelSelection": {"instanceId": "b", "model": "m2"},
+        }]});
+        let got = selections("create_threads", &input);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].provider, got[1].provider), (Some("a"), Some("b")));
+    }
+
+    #[test]
+    fn create_threads_without_threads_is_one_inherit() {
+        let input = json!({"message": "x"});
+        let got = selections("create_threads", &input);
+        assert_eq!(
+            got,
+            vec![Selection {
+                role: "default",
+                provider: None,
+                model: "inherit",
+                effort: None,
+            }]
+        );
+    }
+
+    #[test]
     fn attachments_and_items_are_not_selections() {
         let input = json!({
             "message": "x",
@@ -316,6 +353,72 @@ mod tests {
         assert_eq!(selections("t3_thread_launch", &input).len(), 1);
         let items = json!({"message": "x", "items": [{"type": "text", "text": "hi"}]});
         assert_eq!(selections("spawn_agent", &items).len(), 1);
+    }
+
+    #[test]
+    fn a_model_under_an_undocumented_key_is_not_a_selection() {
+        let input = json!({
+            "role": "review",
+            "fallback": {"model": "m-z", "options": {"effort": "low"}},
+            "outputSchema": {"type": "object", "properties": {"model": {"type": "string"}}},
+        });
+        assert_eq!(
+            selections("delegate_task", &input),
+            vec![Selection {
+                role: "review",
+                provider: None,
+                model: "inherit",
+                effort: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn output_schema_with_a_model_property_is_not_a_selection() {
+        let input = json!({
+            "modelSelection": {"instanceId": "lane", "model": "m", "options": {"effort": "high"}},
+            "outputSchema": {"type": "object", "properties": {"model": {"type": "string"}}},
+        });
+        assert_eq!(
+            selections("t3_thread_launch", &input),
+            vec![Selection {
+                role: "default",
+                provider: Some("lane"),
+                model: "m",
+                effort: Some("high".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn request_model_lane_checks_its_lane_with_inherit() {
+        let input = json!({"providerInstanceId": "lane", "reason": "x", "for": "task"});
+        assert_eq!(
+            selections("request_model_lane", &input),
+            vec![Selection {
+                role: "default",
+                provider: Some("lane"),
+                model: "inherit",
+                effort: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn schedule_task_and_workflow_are_one_inherit_even_with_a_model_key() {
+        for tool in ["schedule_task", "Workflow"] {
+            let input = json!({"model": "m", "prompt": "x"});
+            assert_eq!(
+                selections(tool, &input),
+                vec![Selection {
+                    role: "default",
+                    provider: None,
+                    model: "inherit",
+                    effort: None,
+                }],
+                "{tool}"
+            );
+        }
     }
 
     #[test]

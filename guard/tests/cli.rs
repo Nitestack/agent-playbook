@@ -490,8 +490,9 @@ fn create_threads(children: &[&str]) -> String {
 }
 
 #[test]
-fn batch_and_nested_selection_table() {
+fn batch_and_location_table() {
     let create = "mcp__t3-code__create_threads";
+    let delegate = "mcp__t3-code__delegate_task";
     let launch = "mcp__t3-code__t3_thread_launch";
     let cases: Vec<Case> = vec![
         (
@@ -573,13 +574,52 @@ fn batch_and_nested_selection_table() {
             Want::Allow,
         ),
         (
-            "deny: a nested object with its own model is checked too",
+            "allow: a model under an undocumented key is not a selection",
             &[],
             spawn(
                 "delegate_task",
                 r#"{"role":"default","target":{"providerInstanceId":"rev-lane","model":"model-a","options":{"effort":"high"}},"fallback":{"model":"model-z"}}"#,
             ),
-            Want::Deny("model=model-z"),
+            Want::Allow,
+        ),
+        (
+            "allow: outputSchema with a model property is not a selection",
+            &[],
+            spawn(
+                launch,
+                r#"{"message":"x","modelSelection":{"instanceId":"rev-lane","model":"model-a","options":{"effort":"high"}},"outputSchema":{"type":"object","properties":{"model":{"type":"string"},"effort":{"type":"string"}}}}"#,
+            ),
+            Want::Allow,
+        ),
+        (
+            "allow: delegate_task outputSchema with a model property is not a selection",
+            &[],
+            spawn(
+                delegate,
+                r#"{"role":"default","target":{"providerInstanceId":"rev-lane","model":"model-a","options":{"effort":"high"}},"outputSchema":{"type":"object","properties":{"model":{"type":"object"}}}}"#,
+            ),
+            Want::Allow,
+        ),
+        (
+            "deny: top-level model on delegate_task is not read, so it is inherit",
+            &[],
+            spawn(delegate, r#"{"role":"default","model":"model-a"}"#),
+            Want::Deny("model=inherit"),
+        ),
+        (
+            "deny: request_model_lane checks its lane with inherit",
+            &[],
+            spawn(
+                "mcp__t3-code__request_model_lane",
+                r#"{"providerInstanceId":"rev-lane","reason":"x","for":"task"}"#,
+            ),
+            Want::Deny("model=inherit"),
+        ),
+        (
+            "deny: Workflow has no model field, so a model key is ignored and it is inherit",
+            &[],
+            spawn("Workflow", r#"{"model":"model-z","script":"x"}"#),
+            Want::Deny("model=inherit"),
         ),
     ];
     run_cases(BATCH_POLICY, cases);
