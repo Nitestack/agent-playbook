@@ -1,0 +1,55 @@
+# playbook-guard policy. Copy to ~/.config/agent-playbook/policy.toml
+# (or point PLAYBOOK_POLICY at it). Placeholders in angle brackets must be replaced.
+#
+# No file: the guard exits 0 and does nothing.
+# File present but malformed: every tool call is denied until it parses.
+# Unknown keys are errors, so a typo fails closed.
+
+# ---------------------------------------------------------------------------
+# Spawn allowlist. Every spawn call must match at least one entry.
+# Spawn tools: delegate_task, t3_thread_launch, create_threads, schedule_task,
+# request_model_lane, Agent, Task, Workflow (MCP names match by the suffix).
+#
+# Fields (all optional except model):
+#   role      glob on the role. Default "*". Read from delegate_task's `role`,
+#             and from Agent/Task's `subagent_type`. Other spawn tools are "default".
+#   provider  glob on the provider instance id. Default "*".
+#   model     exact or glob. A call with no model is "inherit"; write "inherit" to allow that.
+#   effort    list of exact values. Omit to allow any effort. A call with no effort
+#             matches only entries that omit `effort`.
+#   until     RFC3339 UTC, e.g. "2030-01-31T23:59:59Z". At and after this time the
+#             entry is void.
+# ---------------------------------------------------------------------------
+
+[[allow]]
+role = "<review-role>"
+provider = "<review-lane>"
+model = "<review-model-id>"
+effort = ["<effort-level>"]
+
+[[allow]]
+role = "<worker-role>"
+model = "inherit"
+# until = "2030-01-31T23:59:59Z"
+
+# ---------------------------------------------------------------------------
+# Tool deny lists. Entries are globs on the tool name. Spawn tools are never
+# denied by these lists; they only go through the allowlist above.
+# ---------------------------------------------------------------------------
+
+[deny]
+# Applies to every session.
+global = ["mcp__*__<merge-tool>"]
+
+[deny.roles]
+# Applies only when the session has this role.
+"<worker-role>" = ["Edit", "Write"]
+
+# ---------------------------------------------------------------------------
+# Session roles. PLAYBOOK_ROLE wins if set. Otherwise the thread id from
+# PLAYBOOK_THREAD_ID (or T3CODE_THREAD_ID) is looked up here. A session with no
+# role gets only the global deny list.
+# ---------------------------------------------------------------------------
+
+[threads]
+"<thread-id>" = "<worker-role>"
