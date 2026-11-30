@@ -4,10 +4,10 @@ This repo is a portable kit consumed by other repos. Keep it small, plain and pu
 
 ## Commands (run before every commit)
 
-- Hook tests: `bash hooks/tests/test-hooks.sh`. It must end with `0 failed`.
-- Shell lint: `shellcheck -x -P SCRIPTDIR -S warning hooks/*.sh hooks/tests/*.sh`.
-- Skill lint: `bash hooks/tests/lint-skills.sh`. CI runs the same script. It checks that `skills/` holds only regular Markdown files in the allowed places, that each `SKILL.md` has closed frontmatter with exactly one `name:` equal to its directory and a non-empty `description:`, that names are unique, and that every `references/` file a skill names stays inside its skill and exists.
-- Workflow lint: `actionlint .github/workflows/ci.yml` when `actionlint` is available. Do not skip it silently.
+- Skill lint: `bash scripts/lint-skills.sh`. CI runs the same script. It checks that `skills/` holds only regular Markdown files in the allowed places, that each `SKILL.md` has closed frontmatter with exactly one `name:` equal to its directory and a non-empty `description:`, that names are unique, and that every `references/` file a skill names stays inside its skill and exists.
+- Shell lint: `shellcheck -x -P SCRIPTDIR -S warning scripts/*.sh`.
+- Guard checks, in `guard/`: `nix develop -c sh -c 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test'`.
+- Workflow lint: `actionlint .github/workflows/*.yml` when `actionlint` is available. Do not skip it silently.
 
 ## Public-ready privacy rule
 
@@ -28,11 +28,11 @@ This repo is a portable kit consumed by other repos. Keep it small, plain and pu
 - Write skills in tool-neutral English. Name a capability, not one provider's product, unless the skill is provider-specific.
 - The single template location is `skills/bootstrap-repo/references/`. Do not add a second template directory.
 
-## Hook rules
+## Guard rules
 
-- Every guard exits `0` before it reads input when it is not active for the session.
-- Every new rule gets a case in `hooks/tests/test-hooks.sh`. Never delete, skip or weaken a case.
-- Guards need only bash 4 or newer, `jq`, `git` and GNU coreutils. Do not add a dependency for a guard.
+- The guard (`guard/`, binary `playbook-guard`) exits `0` when no policy file exists, before it reads input.
+- Every new guard rule gets a test. Never weaken or skip a test for behavior that still exists.
+- Keep the guard small and JSON-only. It reads the hook's JSON and never parses shell commands. Do not add a dependency that the guard does not need.
 
 ## Commits
 

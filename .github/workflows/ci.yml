@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   checks:
-    name: hook tests, shell lint and skill lint
+    name: shell lint and skill lint
     runs-on: ubuntu-24.04
     steps:
       - name: Check out
@@ -17,11 +17,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Hook tests
-        run: bash hooks/tests/test-hooks.sh
-
       - name: Shell lint
-        run: shellcheck -x -P SCRIPTDIR -S warning hooks/*.sh hooks/tests/*.sh
+        run: shellcheck -x -P SCRIPTDIR -S warning scripts/*.sh
 
       - name: Skill lint
-        run: bash hooks/tests/lint-skills.sh
+        run: bash scripts/lint-skills.sh
