@@ -9,7 +9,7 @@ Adopt the tiers in order. Move to the next tier only when its trigger is real.
 | Tier | Applies to | What you turn on |
 |---|---|---|
 | **Tier 0** (solo or quick repo) | Scripts, experiments, configuration repos | A lean global skill baseline, a short `AGENTS.md` with verifiable commands, and repo-scoped stack skills |
-| **Tier 1** (active product repo) | Any repo with pull requests and parallel agents | Tier 0, plus a shift-based orchestrator, `PreToolUse` guards for coordinator, worker and reviewer roles, `blind-review`, and `browser-verify` for UI repos |
+| **Tier 1** (active product repo) | Any repo with pull requests and parallel agents | Tier 0, plus the `orchestrate` skill, the guard's spawn allowlist, `blind-review`, and `browser-verify` for UI repos |
 | **Tier 2** (multi-host publishing) | Several hosts writing code that lands on a protected branch | Tier 1, plus brokered publishing (workers hold no push credentials), an owner gate for policy paths, and per-host admission control |
 
 Bootstrap a repo with the `bootstrap-repo` skill. It reads only the templates for the tier it is applying.
@@ -25,45 +25,28 @@ Deploy skills as files, not as code:
 
 Stack-specific skills (a framework, a language's build tool, a deploy stack) live in the repo, under `.claude/skills/` and `.agents/skills/`. See `skills/bootstrap-repo/references/stack-packs.md`.
 
-## 2. Shift-based orchestration
+## 2. Orchestration and the guard
 
-- **Unit:** one orchestrator thread equals one shift, which covers one milestone slice. Never run a forever-thread, and never one thread per ticket.
-- **Parallelism by default:** fill every free worker slot with ready work. Overlapping files are absorbed by isolated worktrees and by non-blocking `NEEDS_REBASE` routing (see `skills/rebase-and-fix`). Do not serialize dispatch in advance.
-- **Rotation triggers:** `shift_age >= 6h`, or thread `runs >= 60` or `items >= 600` since the generation's baseline, or slice completion.
-- **In-place renewal (default):** when a rotation trigger fires, the coordinator follows the shift-record protocol (`skills/orchestrate/references/rotation.md`): it posts a pending shift record, then continues in a fresh context: `t3_thread_send` with `freshContext: true` in T3 Code, or `/clear` on the plain CLI. The shift record is the only renewal authority; `playbook-registry.sh renew` is not used for rotation. The thread keeps its id, so its guard, watches, heartbeat and live child callbacks carry over unchanged. Renew in place whenever the host can.
-- **New-thread rotation (fallback):** use it only when the thread cannot be renewed in place. The predecessor records a `Handoff` line in the shift record and drains: it keeps every child, PR and watch, and starts nothing. It launches the successor with the Handoff Packet, which enrolls it as the read-only `candidate`, and records `complete` once its reconcile against the task listing finds no live child. The candidate takes over on `complete` in one step. In `fenced` mode a child still running 15 minutes after the `open` time is cancelled, and each such rotation counts toward the limit. An abort is possible only before `complete`, and it moves no ownership. The full procedure is `skills/orchestrate/references/handoff.md`.
-- A rotation that had to cancel children counts once, however many it cancelled. After the second such rotation, stop and escalate to the owner. Never start a third.
+- **Subagents, not threads:** an orchestrator splits one milestone slice, dispatches subagents for ticket work and review, and publishes finished PRs. It does not write product code itself. See `skills/orchestrate`.
+- **Owner controls:** the owner decides which model, effort and provider lane each role may start. The `playbook-guard` binary (`guard/`) enforces that as a spawn allowlist with an optional `until` time per entry, and can deny tools per role. A spawn that no entry allows is denied. The guard reads only hook JSON, never shell commands, and exits 0 when no policy file exists.
+- **Rules as skill text:** the rest is in the skills. Ask the owner only short questions in a decisions chat. Never ask the owner to disable the guard. Record owner decisions verbatim. Cap a PR at five review rounds, then park it.
+- **Unattended work:** an orchestrator works without waiting for the owner unless a decision blocks it. It hands off to a fresh context gradually, without interrupting running work.
 
-### Pre-tool guards
-
-The guards are `PreToolUse` hooks for Claude Code and Codex. Each one does nothing until it is activated for a thread, so they are safe to register globally. The coordinator guard is active when the thread id (`PLAYBOOK_THREAD_ID`, else T3 Code's `T3CODE_THREAD_ID`) is listed in its registry, which `playbook-registry.sh` writes. The worker and reviewer guards are also active when the session's directory is a registered worktree or snapshot root, or lies inside one. Path registrations are written before the launch, so a child launched into its registered directory is guarded from its first call, before it has a thread id. The session directory is the hook's `$PWD`, which the harness sets to the session's working directory; Claude Code (checked on 2.1.329) and Codex (documented) both give it. The worker guard also activates from `PLAYBOOK_WORKER_WORKTREE` or the thread's registry entry. On T3 Code, where the worktree is created at launch, the guards bind by branch: a branch registration (`worker add --branch`, `review snapshot --branch`) is keyed `branch:<name>` and matches the session directory's current branch, which is read with `git symbolic-ref`. Precedence is the environment, then the thread entry, then the path key, then the branch key. The worker's write boundary is then the toplevel of that worktree. The README shows the setup.
-
-| Role | Allows | Denies |
-|---|---|---|
-| **Coordinator** | Read tools, read-only git and `gh`, `gh issue` create and comment, GET-only `gh api`, the publish broker, `playbook-registry.sh` (except removing itself), orchestration tools | Repo writes, builds, tests, mutating git, merges (CLI and forge tools), wait loops, new dispatches while draining or while its entry is a `candidate`. A `retired` entry keeps its guard, so the predecessor stays under these rules after takeover |
-| **Worker** | Writes only inside its own worktree (`git -C "$WT"`); pushes only to `PLAYBOOK_WORKER_BRANCH` when set | Writes outside the worktree, pushes to protected branches (`PLAYBOOK_PROTECTED_BRANCHES`, default `main master develop`) |
-| **Reviewer** | Claude Code's Read, Grep and Glob inside the review snapshot | Bash, every write tool, MCP tools, web access, sub-agents, paths that escape the snapshot |
-
-A Codex reviewer reads through its shell, which the reviewer guard denies; run it in Codex's read-only sandbox with the snapshot as its working directory instead of registering it.
-
-Guards need bash 4 or newer, `jq`, `git` and GNU coreutils. They stop a well-meaning agent from drifting. They are not defenses against a determined adversary; the hard boundaries are the credential and publishing boundaries in Tier 2.
+The guard stops a well-meaning agent from drifting. It is not a defense against a determined adversary; the hard boundaries are the credential and publishing boundaries in Tier 2.
 
 ## 3. Independent review
 
-- **Context, not vendor:** an independent reviewer starts with a fresh context, has read-only tools, and reads only an exact snapshot. The same provider as the author is enough.
-- **Snapshot:** export every tracked file of the exact head with no `.git` directory and no export attributes applied, put the diff against the base next to that tree (never inside it), and make the snapshot read-only. See `skills/blind-review`.
-- **Packages (T3 Code):** `playbook-registry.sh review snapshot --branch review/<pr>-<short-head>` builds the snapshot in a temporary directory outside any worktree and registers it under the review branch before launch. T3 Code creates the reviewer's launch directory on that branch from `origin/<default>`; the checkout holds no snapshot and only gives the session a directory. The reviewer guard confines Read, Grep and Glob to the snapshot. Teardown (`review remove --branch`) deletes the snapshot, the registration, the worktree and the branch when the branch holds no commit beyond `origin/<default>`.
-- **Packages (plain CLI):** `playbook-registry.sh review snapshot --worktree` builds the snapshot inside a detached review worktree and registers the worktree root before the reviewer is launched into it, so the reviewer is guarded from its first call. The reviewer is confined to the snapshot subdirectory. `--path` builds the snapshot in a temporary directory instead; a CLI host launches into that root. Without either it registers under a thread id or a label. With `--with-base` it writes a single-root package that also carries the base, so the reviewer opens one root. With `--fetch <remote> <ref>` it fetches the ref before exporting. `--fetch` is opt-in; without it the snapshot uses only the objects already present.
-- **Exact tuple:** a verdict counts only for the `(PR, base, head)` it names. A new head needs new approval evidence: a new review, or, after a rebase, the evidence its classification defines (section 4).
-- **Defects only:** the reviewer reports numbered defects with severity, file, impact and minimal fix. It skips style.
+- **Context, not vendor:** an independent reviewer starts with a fresh context, has read-only tools, and checks one exact head. The same provider as the author is enough.
+- **Inputs:** the reviewer gets the PR tuple (PR, base SHA, head SHA), the scope (acceptance criteria and non-goals) and the prior findings. It never gets the author's self-assessment or the author's transcript. See `skills/blind-review`.
+- **Verdict:** a plain PR comment, `Verdict: APPROVE` or `Verdict: REQUEST_CHANGES`, that names the head SHA. A verdict counts only for the head it names, so a new head needs a new review.
+- **Councils:** high-impact design decisions use `skills/council-review`: owner-approved seats work blind first, then discuss, then reach consensus.
 
 ## 4. Publishing (Tier 2)
 
-- **No push credentials on workers.** Workers commit locally and read from the remote. They hand the publisher the branch, the new head and the expected old remote head; a single publisher identity, serialized by one lock, performs every push, feature branches included.
-- **Publish only through the forge merge:** `gh pr merge` with `--match-head-commit` on the approved head, using the method the orchestration doc records (`skills/publish-pr`). There is no direct push. The forge may rebase or squash the approved commits, and the post-merge audit checks what landed. The target tip is not atomically guarded. If the base moved, route the PR to `rebase-and-fix`.
-- **Rebase classifier:** after a rebase, classify the change as `FULL_HEAD_RE_REVIEW` (conflict, content change, base touches the PR, or a policy path), `MECHANICAL_CARRY_FORWARD` (clean, and the base delta touches only documentation), or `DELTA_RE_REVIEW` (anything else). Green CI on the new head is required in all three. Each outcome has its approval evidence for the current exact tuple: a full `APPROVE` (`FULL_HEAD_RE_REVIEW`), an `APPROVE` of the base delta that names the current exact tuple (`DELTA_RE_REVIEW`), or a carry-forward record that the publisher re-verifies itself (`MECHANICAL_CARRY_FORWARD`; see `skills/rebase-and-fix`). When the publisher cannot verify a carry-forward, or the content rule refuses it, it requires a full review. The content rule, verbatim (`skills/publish-pr` section 3A, check 5): **Carry-forward is allowed only if the `Severity bar` line of the review policy is identical in the source tuple's base, the target tuple's base and the current default branch, and the source verdict's `Severity bar` line names that same bar. Otherwise the target tuple needs a fresh review. If any of these reads fails, refuse carry-forward.**
+- **No push credentials on workers.** Workers commit locally and read from the remote. They hand the publisher the branch and the expected head SHA; a single publisher identity, serialized by one lock, performs every push, feature branches included.
+- **Publish only a green, reviewed head.** CI is green on the exact head, and a verdict comment approves that head. The PR then goes to the merge queue where the repository has one. Otherwise it is squash-merged with the expected head SHA, so the forge refuses the merge if the head moved. See `skills/publish-pr`.
+- **Re-review after changes.** A fix or a rebase makes a new head, which is reviewed again. `skills/rebase-and-fix` counts each such review as one round.
 - **Owner gate:** changes to CI, build, lint, ignore, lockfile, toolchain or agent-instruction files need the owner's signed approval on the exact head.
-- **Verified patch equivalence:** compare patches with `git patch-id --verbatim`, never `--stable`.
 
 ## 5. Host admission and containment
 
@@ -94,3 +77,4 @@ Deploy a host configuration only from an exact, verified revision. This is a ske
 - Recover disk space: `skills/safe-cleanup/SKILL.md`.
 - Learn from a run: `skills/session-miner/SKILL.md`.
 - Decide a high-impact design question: `skills/council-review/SKILL.md`.
+- Guard setup and policy: `guard/README.md`.
