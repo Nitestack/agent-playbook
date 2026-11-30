@@ -17,7 +17,7 @@ Clean up only what is provably done. Run it on the host that owns the worktrees,
    - Its worktree, if any, is clean: `git -C <path> status --porcelain` prints nothing.
    - No live process runs inside it.
    - Its tip is unchanged since the inventory. Re-read it immediately before deleting.
-3. **Use `git branch -d` only.** Never use `-D`, and never change an upstream or another ref to make `-d` pass. A squash-merged branch is never an ancestor of the default branch, so `-d` refuses it. List such branches for the owner, with the PR number, the local tip and the merged head SHA. Do not delete them.
+3. **Use `git branch -d` only.** Never use `-D`, and never change an upstream or another ref to make `-d` pass. A squash-merged or rebase-merged branch is never an ancestor of the default branch, so `-d` refuses it. List such branches for the owner, with the PR number, the local tip and the merged head SHA. Do not delete them.
 4. **Worktrees.** Remove with `git worktree remove <path>`, and only after the checks above pass. Never add `--force`. A detached worktree is removed only when its HEAD is an ancestor of `origin/<default>`, is clean, and has no live process.
 5. **Protect live state.** Never touch production data directories, uncommitted user files, or staged changes that belong to other work. Never kill, renice or stop a process you did not start. Report it and wait.
 6. **No wildcards.** Never `rm -rf` a glob. Target exact paths you have checked.

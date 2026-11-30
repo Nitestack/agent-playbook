@@ -45,4 +45,4 @@ Keep the scope to the ticket's acceptance criteria and the findings. Do no unrel
 
 ## Round cap
 
-A round is one `REQUEST_CHANGES` verdict and the fix that answers it. Count rounds per PR. A PR gets at most 5 rounds. When a sixth `REQUEST_CHANGES` verdict arrives, start no fix: park the PR, leave it open and unmerged, and report it to the owner with its open findings per round. The owner decides what happens next.
+A round is one review of the PR's current head. Count rounds per PR, starting with its first review. A PR gets at most 5 rounds. If review 5 is not `Verdict: APPROVE`, park the PR: start no fix and no further review, leave it open and unmerged, and report it to the owner with its open findings per round. The owner decides what happens next.

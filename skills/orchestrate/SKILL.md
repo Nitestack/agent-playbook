@@ -30,7 +30,7 @@ Report status split by feature and by bug, when the owner asks for it. Keep each
 ## Review and publish
 
 - Send each PR to `blind-review` for a verdict on its exact head. Fix findings with `rebase-and-fix`. After a fix or a rebase, the PR is reviewed again, and that counts as one round.
-- A PR gets at most 5 review rounds. After round 5, park the PR: leave it open and unmerged, and report it to the owner with its open findings.
+- A PR gets at most 5 review rounds, each one a review of its current head. If review 5 is not `Verdict: APPROVE`, park the PR: start no fix or further review, leave it open and unmerged, and report it to the owner with its open findings.
 - Use `council-review` only for high-impact design decisions. Seats are approved by the owner, and the council works blind first, then discusses, then reaches consensus over rounds.
 - For UI changes, run `browser-verify` on the exact head before the verdict.
 - A PR that is green and has a verdict on its exact head goes to `publish-pr`. Finished PRs go to the merge queue where the repo has one.
