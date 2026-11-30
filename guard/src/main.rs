@@ -11,7 +11,7 @@ mod decide;
 mod policy;
 
 use decide::{decide, HookInput, Verdict};
-use policy::Policy;
+use policy::{Policy, Timestamp};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -49,15 +49,19 @@ fn main() -> ExitCode {
         Ok(input) => input,
         Err(e) => return deny(&format!("Could not parse the hook input: {e}.")),
     };
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+    let Ok(since_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return deny("The system clock is before 1970, so allowlist expiry cannot be checked.");
+    };
+    let now = Timestamp {
+        secs: since_epoch.as_secs() as i64,
+        nanos: since_epoch.subsec_nanos(),
     };
 
     let role_env = env_nonempty("PLAYBOOK_ROLE");
     let thread_id = env_nonempty("PLAYBOOK_THREAD_ID").or_else(|| env_nonempty("T3CODE_THREAD_ID"));
     let role = policy.session_role(role_env, thread_id);
 
-    match decide(&policy, &input, role.as_deref(), now.as_secs() as i64) {
+    match decide(&policy, &input, role.as_deref(), now) {
         Verdict::Allow => ExitCode::SUCCESS,
         Verdict::Deny(reason) => deny(&reason),
     }

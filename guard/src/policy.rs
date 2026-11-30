@@ -19,8 +19,15 @@ struct Allow {
     provider: String,
     model: String,
     effort: Option<Vec<String>>,
-    /// Unix seconds. The entry is void at and after this instant.
-    until: Option<i64>,
+    /// The entry is void at and after this instant.
+    until: Option<Timestamp>,
+}
+
+/// A UTC instant with nanosecond precision. Ordered by seconds, then nanoseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Timestamp {
+    pub secs: i64,
+    pub nanos: u32,
 }
 
 #[derive(Deserialize)]
@@ -101,7 +108,7 @@ impl Policy {
         provider: Option<&str>,
         model: &str,
         effort: Option<&str>,
-        now: i64,
+        now: Timestamp,
     ) -> bool {
         self.allow.iter().any(|a| {
             a.until.is_none_or(|u| now < u)
@@ -148,9 +155,10 @@ pub fn glob(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == b'*')
 }
 
-/// Parses `YYYY-MM-DDTHH:MM:SS[.fraction](Z|+00:00|-00:00)` into Unix seconds.
-/// Fractions are accepted and dropped. Any other offset is an error.
-pub fn parse_rfc3339(s: &str) -> Result<i64, String> {
+/// Parses `YYYY-MM-DDTHH:MM:SS[.fraction](Z|+00:00|-00:00)` into a `Timestamp`.
+/// The fraction is kept to nanoseconds; digits past the ninth are truncated.
+/// Any other offset is an error.
+pub fn parse_rfc3339(s: &str) -> Result<Timestamp, String> {
     let err = || format!("expected RFC3339 UTC such as 2030-01-31T23:59:59Z, got {s:?}");
     let num = |a: usize, b: usize| {
         s.get(a..b)
@@ -170,10 +178,14 @@ pub fn parse_rfc3339(s: &str) -> Result<i64, String> {
     let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
     let (h, mi, se) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
     let mut rest = s.get(19..).ok_or_else(err)?;
+    let mut nanos = 0u32;
     if let Some(frac) = rest.strip_prefix('.') {
         let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
         if digits == 0 {
             return Err(err());
+        }
+        for (i, b) in frac.bytes().take(digits.min(9)).enumerate() {
+            nanos += u32::from(b - b'0') * 10u32.pow(8 - i as u32);
         }
         rest = &frac[digits..];
     }
@@ -186,7 +198,10 @@ pub fn parse_rfc3339(s: &str) -> Result<i64, String> {
     if !valid {
         return Err(err());
     }
-    Ok(days_from_civil(y, mo, d) * 86_400 + h * 3_600 + mi * 60 + se)
+    Ok(Timestamp {
+        secs: days_from_civil(y, mo, d) * 86_400 + h * 3_600 + mi * 60 + se,
+        nanos,
+    })
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {
@@ -239,15 +254,43 @@ mod tests {
     }
 
     #[test]
+    fn fractional_until_expires_at_its_fraction() {
+        let policy =
+            Policy::parse("[[allow]]\nmodel = \"m\"\nuntil = \"2000-01-01T00:00:00.5Z\"\n")
+                .unwrap();
+        let at = |nanos| Timestamp {
+            secs: 946_684_800,
+            nanos,
+        };
+        assert!(policy.allows("default", None, "m", None, at(499_999_999)));
+        assert!(!policy.allows("default", None, "m", None, at(500_000_000)));
+    }
+
+    #[test]
     fn shipped_example_policy_parses() {
         assert!(Policy::parse(include_str!("../policy.example.toml")).is_ok());
     }
 
     #[test]
     fn rfc3339_accepts_utc_and_rejects_the_rest() {
-        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Ok(0));
-        assert_eq!(parse_rfc3339("2000-03-01T00:00:00.123z"), Ok(951_868_800));
-        assert_eq!(parse_rfc3339("2000-01-01T00:00:00+00:00"), Ok(946_684_800));
+        let at = |secs, nanos| Ok(Timestamp { secs, nanos });
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), at(0, 0));
+        assert_eq!(
+            parse_rfc3339("2000-03-01T00:00:00.123z"),
+            at(951_868_800, 123_000_000)
+        );
+        assert_eq!(
+            parse_rfc3339("2000-01-01T00:00:00+00:00"),
+            at(946_684_800, 0)
+        );
+        assert_eq!(
+            parse_rfc3339("2000-01-01T00:00:00.1234567891Z"),
+            at(946_684_800, 123_456_789)
+        );
+        assert_eq!(
+            parse_rfc3339("2000-01-01T00:00:00.5Z"),
+            at(946_684_800, 500_000_000)
+        );
         for bad in [
             "2030-01-31",
             "2030-01-31T23:59:59+02:00",

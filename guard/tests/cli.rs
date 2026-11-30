@@ -318,10 +318,65 @@ fn decisions_table() {
             r#"{"tool_input":{}}"#.to_string(),
             Want::Deny("Could not parse the hook input"),
         ),
+        (
+            "allow: Codex spawn_agent with agent_type and inherited model",
+            &[],
+            spawn(
+                "spawn_agent",
+                r#"{"message":"x","task_name":"t","agent_type":"worker-c"}"#,
+            ),
+            Want::Allow,
+        ),
+        (
+            "allow: Codex spawn_agent with explicit inherit model and any effort",
+            &[],
+            spawn(
+                "spawn_agent",
+                r#"{"message":"x","task_name":"t","agent_type":"worker-c","model":"inherit","reasoning_effort":"low"}"#,
+            ),
+            Want::Allow,
+        ),
+        (
+            "deny: Codex spawn_agent with a model no entry allows",
+            &[],
+            spawn(
+                "spawn_agent",
+                r#"{"message":"x","task_name":"t","agent_type":"worker-c","model":"model-z"}"#,
+            ),
+            Want::Deny("model=model-z"),
+        ),
+        (
+            "deny: Codex spawn_agent has no provider field, so a lane entry never matches",
+            &[],
+            spawn(
+                "spawn_agent",
+                r#"{"message":"x","task_name":"t","agent_type":"review","model":"model-a","reasoning_effort":"high"}"#,
+            ),
+            Want::Deny("provider=(none)"),
+        ),
+        (
+            "deny: Codex spawn_agent with no agent_type is default",
+            &[],
+            spawn("spawn_agent", r#"{"message":"x","task_name":"t"}"#),
+            Want::Deny("role=default"),
+        ),
+        (
+            "deny: spawn_agent under the MCP-style name is also a spawn",
+            &[],
+            spawn(
+                "mcp__codex__spawn_agent",
+                r#"{"message":"x","task_name":"t","model":"model-z"}"#,
+            ),
+            Want::Deny("model=model-z"),
+        ),
     ];
 
+    run_cases(POLICY, cases);
+}
+
+fn run_cases(policy: &str, cases: Vec<Case>) {
     for (name, env, stdin, want) in cases {
-        let out = run(Some(POLICY), env, &stdin);
+        let out = run(Some(policy), env, &stdin);
         match want {
             Want::Allow => {
                 assert_eq!(out.code, 0, "{name}: stderr={}", out.stderr);
@@ -407,4 +462,147 @@ fn no_policy_file_exits_zero_without_reading_stdin() {
     };
     assert_eq!(status.code(), Some(0));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Policy for batch and nested-selection cases. Only the listed selections are allowed.
+const BATCH_POLICY: &str = r#"
+[[allow]]
+role = "default"
+provider = "rev-lane"
+model = "model-a"
+effort = ["high"]
+
+[[allow]]
+role = "review"
+provider = "rev-lane"
+model = "model-b"
+"#;
+
+const OK_CHILD: &str = r#"{"title":"a","prompt":"x","target":{"providerInstanceId":"rev-lane","model":"model-a","options":{"effort":"high"}}}"#;
+const BAD_MODEL_CHILD: &str = r#"{"title":"b","prompt":"y","target":{"providerInstanceId":"rev-lane","model":"model-z","options":{"effort":"high"}}}"#;
+const BAD_EFFORT_CHILD: &str = r#"{"title":"c","prompt":"z","target":{"providerInstanceId":"rev-lane","model":"model-a","options":{"effort":"low"}}}"#;
+const NO_TARGET_CHILD: &str = r#"{"title":"d","prompt":"w"}"#;
+const REVIEW_CHILD_OK: &str = r#"{"role":"review","title":"e","prompt":"v","target":{"providerInstanceId":"rev-lane","model":"model-b"}}"#;
+const REVIEW_CHILD_WRONG_MODEL: &str = r#"{"role":"review","title":"f","prompt":"u","target":{"providerInstanceId":"rev-lane","model":"model-a","options":{"effort":"high"}}}"#;
+
+fn create_threads(children: &[&str]) -> String {
+    format!(r#"{{"threads":[{}]}}"#, children.join(","))
+}
+
+#[test]
+fn batch_and_nested_selection_table() {
+    let create = "mcp__t3-code__create_threads";
+    let launch = "mcp__t3-code__t3_thread_launch";
+    let cases: Vec<Case> = vec![
+        (
+            "create_threads: every child allowed",
+            &[],
+            spawn(create, &create_threads(&[OK_CHILD, OK_CHILD])),
+            Want::Allow,
+        ),
+        (
+            "create_threads: child roles are checked per child",
+            &[],
+            spawn(create, &create_threads(&[OK_CHILD, REVIEW_CHILD_OK])),
+            Want::Allow,
+        ),
+        (
+            "create_threads: one unlisted model denies the whole batch",
+            &[],
+            spawn(create, &create_threads(&[OK_CHILD, BAD_MODEL_CHILD])),
+            Want::Deny("model=model-z"),
+        ),
+        (
+            "create_threads: unlisted child first also denies, and names its position",
+            &[],
+            spawn(create, &create_threads(&[BAD_MODEL_CHILD, OK_CHILD])),
+            Want::Deny("selection 1 of 2"),
+        ),
+        (
+            "create_threads: one child with the wrong effort denies",
+            &[],
+            spawn(create, &create_threads(&[OK_CHILD, BAD_EFFORT_CHILD])),
+            Want::Deny("effort=low"),
+        ),
+        (
+            "create_threads: a child with no target inherits, and inherit is not allowed",
+            &[],
+            spawn(create, &create_threads(&[OK_CHILD, NO_TARGET_CHILD])),
+            Want::Deny("model=inherit"),
+        ),
+        (
+            "create_threads: a child's own role is checked, not the outer default",
+            &[],
+            spawn(create, &create_threads(&[REVIEW_CHILD_WRONG_MODEL])),
+            Want::Deny("role=review"),
+        ),
+        (
+            "t3_thread_launch: allowed modelSelection",
+            &[],
+            spawn(
+                launch,
+                r#"{"message":"x","modelSelection":{"instanceId":"rev-lane","model":"model-a","options":{"effort":"high"}}}"#,
+            ),
+            Want::Allow,
+        ),
+        (
+            "t3_thread_launch: unlisted modelSelection model",
+            &[],
+            spawn(
+                launch,
+                r#"{"message":"x","modelSelection":{"instanceId":"rev-lane","model":"model-z","options":{"effort":"high"}}}"#,
+            ),
+            Want::Deny("model=model-z"),
+        ),
+        (
+            "t3_thread_launch: modelSelection without the required effort",
+            &[],
+            spawn(
+                launch,
+                r#"{"message":"x","modelSelection":{"instanceId":"rev-lane","model":"model-a"}}"#,
+            ),
+            Want::Deny("effort=(none)"),
+        ),
+        (
+            "allow: t3_thread_launch attachments are not selections",
+            &[],
+            spawn(
+                launch,
+                r#"{"message":"x","modelSelection":{"instanceId":"rev-lane","model":"model-a","options":{"effort":"high"}},"attachments":[{"type":"file","id":"f1","name":"n.txt","mimeType":"text/plain","sizeBytes":1}]}"#,
+            ),
+            Want::Allow,
+        ),
+        (
+            "deny: a nested object with its own model is checked too",
+            &[],
+            spawn(
+                "delegate_task",
+                r#"{"role":"default","target":{"providerInstanceId":"rev-lane","model":"model-a","options":{"effort":"high"}},"fallback":{"model":"model-z"}}"#,
+            ),
+            Want::Deny("model=model-z"),
+        ),
+    ];
+    run_cases(BATCH_POLICY, cases);
+}
+
+#[test]
+fn empty_allowlist_denies_native_spawns() {
+    for tool in [
+        "spawn_agent",
+        "Agent",
+        "mcp__t3-code__delegate_task",
+        "mcp__t3-code__create_threads",
+    ] {
+        let out = run(
+            Some(""),
+            &[],
+            &spawn(tool, r#"{"message":"x","task_name":"t","threads":[{}]}"#),
+        );
+        assert_eq!(out.code, 2, "{tool}: stderr={}", out.stderr);
+        assert!(
+            out.stderr.contains("Not in the owner allowlist"),
+            "{tool}: stderr={}",
+            out.stderr
+        );
+    }
 }

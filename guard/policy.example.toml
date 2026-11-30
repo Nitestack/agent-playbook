@@ -6,19 +6,23 @@
 # Unknown keys are errors, so a typo fails closed.
 
 # ---------------------------------------------------------------------------
-# Spawn allowlist. Every spawn call must match at least one entry.
+# Spawn allowlist. Every spawn selection in a call must match at least one entry.
+# A create_threads call with ten children is ten selections; one unlisted child
+# denies the whole call.
 # Spawn tools: delegate_task, t3_thread_launch, create_threads, schedule_task,
-# request_model_lane, Agent, Task, Workflow (MCP names match by the suffix).
+# request_model_lane, Agent, Task, Workflow, spawn_agent (MCP names match by the suffix).
 #
 # Fields (all optional except model):
 #   role      glob on the role. Default "*". Read from delegate_task's `role`,
-#             and from Agent/Task's `subagent_type`. Other spawn tools are "default".
-#   provider  glob on the provider instance id. Default "*".
+#             Agent/Task's `subagent_type`, and Codex spawn_agent's `agent_type`.
+#             A child's own `role` wins over the outer call's. Other spawn tools are "default".
+#   provider  glob on the provider instance id. Default "*". Codex spawn_agent has
+#             no provider field, so only a "*" provider entry matches it.
 #   model     exact or glob. A call with no model is "inherit"; write "inherit" to allow that.
 #   effort    list of exact values. Omit to allow any effort. A call with no effort
 #             matches only entries that omit `effort`.
-#   until     RFC3339 UTC, e.g. "2030-01-31T23:59:59Z". At and after this time the
-#             entry is void.
+#   until     RFC3339 UTC with optional fractions, e.g. "2030-01-31T23:59:59Z".
+#             At and after this instant the entry is void.
 # ---------------------------------------------------------------------------
 
 [[allow]]
@@ -42,7 +46,8 @@ model = "inherit"
 global = ["mcp__*__<merge-tool>"]
 
 [deny.roles]
-# Applies only when the session has this role.
+# Applies only when the session has this role. Codex sends file edits as
+# `apply_patch`, so deny that name for Codex sessions.
 "<worker-role>" = ["Edit", "Write"]
 
 # ---------------------------------------------------------------------------

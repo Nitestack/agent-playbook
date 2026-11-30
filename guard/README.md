@@ -35,18 +35,27 @@ Start from [`policy.example.toml`](policy.example.toml). It uses placeholders on
 
 ### Spawn matching
 
-Spawn tools are matched by base name: the part after the last `__`, so `mcp__<server>__delegate_task` matches `delegate_task`. The names are `delegate_task`, `t3_thread_launch`, `create_threads`, `schedule_task`, `request_model_lane`, `Agent`, `Task` and `Workflow`.
+Spawn tools are matched by base name: the part after the last `__`, so `mcp__<server>__delegate_task` matches `delegate_task`. The names are `delegate_task`, `t3_thread_launch`, `create_threads`, `schedule_task`, `request_model_lane`, `Agent`, `Task`, `Workflow` and `spawn_agent`. `spawn_agent` is the name Codex puts in hook stdin for its native sub-agents (see [Codex spawn source](#codex-spawn-source)).
 
 | Field | Source in the spawn call | Missing value |
 |---|---|---|
-| role | `tool_input.role` for `delegate_task`; `tool_input.subagent_type` for `Agent` and `Task`; `default` for every other spawn tool | `default` |
-| provider | `target.providerInstanceId`, then `modelSelection.instanceId`, then top-level `providerInstanceId` / `instanceId` | matches only a `*` provider glob |
+| role | `role` for `delegate_task` (and a child's own `role`); `subagent_type` for `Agent` and `Task`; `agent_type` for `spawn_agent`; `default` for every other spawn tool | `default` |
+| provider | `target.providerInstanceId`, then `modelSelection.instanceId`, then top-level `providerInstanceId` / `instanceId`. `spawn_agent` has no provider field | matches only a `*` provider glob |
 | model | `target.model`, then `modelSelection.model`, then top-level `model` | `inherit` |
-| effort | `options.effort` or `options.reasoningEffort` under `target`, `modelSelection`, or top level. Options may be an object or an array of `{"id", "value"}` | matches only entries that omit `effort` |
+| effort | `options.effort` or `options.reasoningEffort` under `target`, `modelSelection`, or top level (object or array of `{"id", "value"}`); then top-level `reasoning_effort` (`spawn_agent`) | matches only entries that omit `effort` |
 
-An entry matches when every field it sets matches. `until` is RFC3339 UTC; at and after that instant the entry is void.
+An entry matches when every field it sets matches. `until` is RFC3339 UTC with optional fractional seconds, kept to nanoseconds; at and after that instant the entry is void.
 
-**Shape caveat.** The input shapes above are taken from the policy spec, not from a live payload. Only the Claude Code and Codex hook docs were checked (below), and neither documents the spawn tools' input. The guard reads the keys listed above and nothing deeper. A spawn tool whose model sits in an array, or under a key not listed, is checked as `inherit`. An `allow` entry with `model = "*"` would then let it through. Do not write that unless you mean it.
+**Every selection counts.** One spawn call can ask for several selections, so the guard checks each and denies the call if any one fails:
+
+- The outer call is one selection when it carries a selection key (`target`, `modelSelection`, `model`, `options`, `providerInstanceId`, `instanceId`, `reasoning_effort`).
+- Every nested object that carries a selection key is one selection, at any depth. `create_threads` children are the main case, since each child's `target` is its own selection.
+- Every element of a `threads` array is one selection, even with no selection key. Such a child inherits. Other array elements, such as `attachments` or `items`, count only when they carry a selection key.
+- A call with no selection anywhere is one `inherit` selection, so `Agent` with only `subagent_type` is checked as `inherit`.
+
+A deny names the first failing selection, and says `(selection i of n)` when the call has more than one.
+
+**Shape sources.** The keys above come from the T3 tool schemas (`create_threads`, `t3_thread_launch`, `delegate_task`, checked 2026-11-30) and from Codex source at commit `b2d7473` (see [Codex spawn source](#codex-spawn-source)). The Claude `Agent` input is not checked. The guard reads only the keys listed and nothing deeper. A spawn tool that keeps its model under another key is checked as `inherit`. An `allow` entry with `model = "*"` would then let it through. Do not write that unless you mean it.
 
 ### Deny lists
 
@@ -58,6 +67,8 @@ global = ["mcp__*__pull_request_merge"]
 "<worker-role>" = ["Edit", "Write"]
 ```
 
+Deny globs match the `tool_name` the host sends. Codex sends file edits as `apply_patch`, so a Codex role should deny `apply_patch`, not `Edit` or `Write` (see [Codex spawn source](#codex-spawn-source)).
+
 The session role comes from `PLAYBOOK_ROLE`. If that is unset, the thread id from `PLAYBOOK_THREAD_ID` (or `T3CODE_THREAD_ID`) is looked up in `[threads]`. A session with no role gets only the global list.
 
 ## Deny output
@@ -67,7 +78,7 @@ A denied call gets the same reason on both channels:
 - exit code `2`, with `playbook-guard: <reason>` on stderr;
 - on stdout, `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "<reason>"}}`.
 
-The spawn deny text is: `Not in the owner allowlist: role=<r> provider=<p> model=<m> effort=<e>. Ask the owner in the decisions chat. Never ask to disable this guard.`
+The spawn deny text is: `Not in the owner allowlist: role=<r> provider=<p> model=<m> effort=<e>. Ask the owner in the decisions chat. Never ask to disable this guard.` When the call has several selections, `(selection i of n)` follows `allowlist` and names the first failing one.
 
 ## Host registration
 
@@ -137,8 +148,21 @@ Both host docs were read on this date. Neither host was run against the guard.
 - stdin includes `session_id`, `cwd`, `hook_event_name`, `model`, `tool_name`, `tool_input` and `tool_use_id`, plus `turn_id` and `permission_mode` for PreToolUse. The guard reads `tool_name` and `tool_input`.
 - MCP tool calls fire PreToolUse, matched by the MCP name such as `mcp__filesystem__read_file`.
 - Deny: JSON with `hookSpecificOutput.permissionDecision: "deny"` and `permissionDecisionReason`, or exit code 2 with the reason on stderr.
-- Spawn tools: `spawn_agent` fires PreToolUse as an ordinary function tool, and `Agent` is a matcher alias for it. **The docs do not give the `tool_name` string sent for `spawn_agent`.** It is not in the spawn list. If it is `spawn_agent`, the allowlist does not see it, and the list needs that name added. This is open until someone checks a live payload.
+- Native sub-agents: the docs do not name the stdin `tool_name` for them. The source does, and the guard follows the source. See [Codex spawn source](#codex-spawn-source).
 - Missing or failing command for a local PreToolUse hook: **not stated in the docs.** The doc's failure statement covers only SessionEnd and cloud-orchestrated hooks.
+
+## Codex spawn source
+
+The Codex docs do not list the spawn tools' payload, so this section comes from the Codex source at commit [`b2d7473`](https://github.com/openai/codex/tree/b2d7473520b77938d7bd306afb19f39a197075c1). Line references use that commit.
+
+- **Serialized name.** Hook stdin carries the canonical name. A native sub-agent call is serialized as `spawn_agent`: [`registry.rs` L1288-L1297](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/registry.rs#L1288-L1297) maps the `spawn_agent` tool (default or `multi_agent_v1` namespace) to `HookToolName::spawn_agent()`. `Agent` is only a matcher alias for it, [`hook_names.rs` L41-L50](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/hook_names.rs#L40-L50), and is never serialized.
+- **`tool_input`.** The call's raw JSON arguments, parsed as an object ([`registry.rs` L1299-L1305](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/registry.rs#L1299-L1305)). The fields the guard reads:
+  - v1, the `multi_agent_v1` namespace ([args](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/multi_agents/spawn.rs#L236-L245), [schema](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/multi_agents_spec.rs#L622-L659)): `agent_type`, `model`, `reasoning_effort`, plus `message` or `items`, `service_tier`, `fork_context`.
+  - v2, the plain name ([args](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs#L199-L210)): `agent_type`, `model`, `reasoning_effort`, plus `task_name`, `message`, `service_tier`, `fork_turns`, `fork_context`.
+  - So the guard reads role from `agent_type`, model from `model`, and effort from `reasoning_effort`. `spawn_agent` has **no provider field**, so its provider is `(none)`, and only a `*` provider entry can match it. A missing `model` inherits the parent's, which the guard reads as `inherit`.
+  - `service_tier` and `fork_context` are not in the policy, so they are not checked.
+- **Other agent tools.** Only `spawn_agent` starts a new agent. `send_input`, `send_message`, `followup_task`, `wait_agent`, `list_agents`, `close_agent` and `interrupt_agent` act on agents that already exist. `resume_agent` reopens a closed agent and passes `model: None` ([`resume.rs` L75, L120](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/multi_agents/resume_agent.rs#L75)), so it chooses no new model. None of them is in the spawn list.
+- **File edits.** Codex serializes edits as `apply_patch`, with `tool_input` `{"command": ...}` ([`apply_patch.rs` L367-L371](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/handlers/apply_patch.rs#L367-L371)). `Write` and `Edit` are matcher aliases only ([`hook_names.rs` L28-L34](https://github.com/openai/codex/blob/b2d7473520b77938d7bd306afb19f39a197075c1/codex-rs/core/src/tools/hook_names.rs#L28-L34)). **So a Codex role deny list needs `apply_patch`, not `Edit` or `Write`.**
 
 ## When the binary is missing
 
@@ -157,4 +181,4 @@ cargo test --locked
 
 Without a local toolchain, from the repo root: `nix develop -c sh -c 'cd guard && cargo test --locked'`.
 
-Tests in `tests/cli.rs` feed hook JSON to the built binary. They cover allow and deny for spawn calls, `until` expiry, inherited models, object and array options, deny lists by global and role level, spawn tools exempt from deny lists, thread-map versus env roles, malformed policy, and the no-policy case where stdin is never read.
+Tests in `tests/cli.rs` feed hook JSON to the built binary. They cover allow and deny for spawn calls, including Codex `spawn_agent` and its missing provider, `until` expiry, inherited models, object and array options, batch `create_threads` (every child checked, each child's own role, and a mixed batch denied), `t3_thread_launch` `modelSelection`, nested selections, attachments that are not selections, an empty allowlist denying native spawns, deny lists by global and role level, spawn tools exempt from deny lists, thread-map versus env roles, malformed policy, and the no-policy case where stdin is never read. Unit tests in `src/` cover the selection walk and nanosecond `until` expiry.
