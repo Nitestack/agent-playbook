@@ -35,15 +35,15 @@ Use the PR's own host and repository, from its URL. Never use a different defaul
   - **Queued** (`isInMergeQueue` is true): dequeue it with the GraphQL mutation, using the PR's node ID (`gh pr view <pr> -R <owner>/<repo> --json id`). `gh pr merge --disable-auto` does not work here: it refuses a queued PR and leaves the entry in place.
 
     ```bash
-    gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}' -f id=<PR node id>
+    gh api graphql --hostname <host> -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}' -f id=<PR node id>
     ```
 
   - **Auto-merge armed, not queued** (required checks have not passed yet): `gh pr merge <pr> -R <owner>/<repo> --disable-auto`.
 
-  Verify the withdrawal. `isInMergeQueue` must be `false`, and `autoMergeRequest` must be `null`:
+  Verify the withdrawal. `isInMergeQueue` must be `false`, and `autoMergeRequest` must be `null`. Pass the PR's forge host as `<host>` to every `gh api` call, since it takes no `-R`:
 
   ```bash
-  gh api graphql -f query='query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}' -f id=<PR node id>
+  gh api graphql --hostname <host> -f query='query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}' -f id=<PR node id>
   gh pr view <pr> -R <owner>/<repo> --json autoMergeRequest --jq .autoMergeRequest
   ```
 
