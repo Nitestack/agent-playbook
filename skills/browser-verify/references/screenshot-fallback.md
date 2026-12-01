@@ -6,7 +6,7 @@ Read this file when the browser tool returns no screenshot frames, when a requir
 
 Success is defined per **(route, viewport) pair**. `/settings` at 360×780, `/settings` at 390×844 and `/settings` at 1440×900 are three pairs, and each one is decided on its own. A pair is **verified** only when a screenshot frame exists and `window.innerWidth` and `window.innerHeight` match the requested CSS size in that same page. Try these steps in order for each pair, and move to the next step only for pairs that the previous step did not verify. Name the step that produced each piece of evidence.
 
-a. **Host browser preview or screenshot capability.** For each pair, use the browser or preview tool the session provides to resize to the pair's width and height, navigate to the route, capture a screenshot frame, and evaluate `({ w: window.innerWidth, h: window.innerHeight })` in that same page. Keep the frame only if it returns and both values match the requested size. A DOM snapshot is not a visual frame. If the tool cannot evaluate those values in that page, the pair is unverified here. Every other pair, and every unverified pair, goes to (b).
+a. **Host browser preview or screenshot capability.** For each pair, use the browser or preview tool the session provides to resize to the pair's width and height, navigate to the route, capture a screenshot frame, and evaluate `({ w: window.innerWidth, h: window.innerHeight })` in that same page. Keep the frame only if it returns and both values match the requested size. A DOM snapshot is not a visual frame. If the tool cannot evaluate those values in that page, the pair is unverified here. Every other pair, and every unverified pair, goes to (b). If the tool verifies the screenshot but cannot run the geometry snippet or the worst-case checks (section 2a and 2b), the pair keeps its screenshot from (a), and those checks run in (b) for the same pair.
 
 b. **Scripted DevTools-protocol session.** Drive headless Chromium with any CDP client or browser automation library, against the exact candidate build. This is the route for every pair that (a) did not verify.
    - Launch Chromium with a throwaway profile (`--user-data-dir=<temp-dir>`) and a remote debugging port. Never use the user's browser profile. Close the browser when the check ends.
@@ -68,40 +68,68 @@ Run this in the same page as the screenshot, after the width check in section 1.
 ```js
 (() => {
   const SELECTOR = '<dense-item-selector>';
-  const items = [...document.querySelectorAll(SELECTOR)].map((el) => {
+  const isRendered = (el) => {
+    const s = getComputedStyle(el);
+    return el.getClientRects().length > 0 && s.visibility !== 'hidden' && s.visibility !== 'collapse';
+  };
+  const isTransformed = (el) => {
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const s = getComputedStyle(n);
+      if (s.transform !== 'none' || s.rotate !== 'none' || s.scale !== 'none') return true;
+    }
+    return false;
+  };
+  const mode = (overflow, value) => {
+    if (overflow <= 1) return 'fits'; // scrollWidth and scrollHeight are whole pixels
+    if (value === 'hidden' || value === 'clip') return 'clipped';
+    if (value === 'auto' || value === 'scroll') return 'scrolls';
+    return 'visible-overflow';
+  };
+  const items = [];
+  const skipped = [];
+  for (const el of document.querySelectorAll(SELECTOR)) {
+    const name = el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.tagName;
+    if (!isRendered(el)) { skipped.push(name); continue; } // not drawn, so not a collision candidate
     const box = el.getBoundingClientRect();
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const ink = range.getBoundingClientRect(); // rendered text and child boxes
-    return {
-      name: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.tagName,
+    const s = getComputedStyle(el);
+    // Content size versus the box, per axis. Independent of the scroll position.
+    const overflowX = el.scrollWidth - el.clientWidth;
+    const overflowY = el.scrollHeight - el.clientHeight;
+    items.push({
+      name,
       left: box.left, right: box.right, top: box.top, bottom: box.bottom,
-      width: box.width,
-      // > 0 means content runs past its own box, even if it is hidden
-      contentOverflowPx: Math.max(0, ink.right - box.right, box.left - ink.left),
-      // true means the box itself scrolls or cuts content
-      clipped: el.scrollWidth > el.clientWidth + 0.5,
-    };
-  });
+      transformed: isTransformed(el),
+      overflowXPx: Math.max(0, overflowX), x: mode(overflowX, s.overflowX),
+      overflowYPx: Math.max(0, overflowY), y: mode(overflowY, s.overflowY),
+    });
+  }
   const pairs = [];
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
       const a = items[i], b = items[j];
       const gapX = Math.max(b.left - a.right, a.left - b.right);
       const gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
-      // Positive: clear by this many px. Negative: overlapping by this many px.
-      pairs.push({ a: a.name, b: b.name, clearancePx: Math.max(gapX, gapY) });
+      pairs.push({
+        a: a.name, b: b.name,
+        // Axis-aligned bounding boxes. Positive: clear by this many px. Negative: the boxes overlap.
+        bboxClearancePx: Math.max(gapX, gapY),
+        transformed: a.transformed || b.transformed,
+      });
     }
   }
-  return { w: innerWidth, h: innerHeight, items, pairs };
+  return { w: innerWidth, h: innerHeight, items, pairs, skipped };
 })()
 ```
 
+Use block or inline-block elements as `SELECTOR` targets: plain inline elements report a scroll size of 0.
+
 Read the result this way:
 
-- `clearancePx` is the smallest separating distance between two boxes. Zero or negative means they touch or overlap. Report the number, for example `clearance -1.6 px`, not "looks fine".
+- `bboxClearancePx` is the gap between the two axis-aligned bounding boxes. Zero or negative means the boxes touch or overlap. Report the number, for example `clearance -1.6 px`, not "looks fine".
+- If a pair is `transformed` (rotated or scaled), its bounding boxes are larger than what is drawn, so a negative value may be a false alarm. Confirm it on a zoomed screenshot before you report a collision.
 - Items nested on purpose (a badge inside its icon's box) overlap by design. Name them as nested and measure the text against the outer box instead of calling them a collision.
-- `contentOverflowPx > 0` means text or a child box leaves its container. `clipped: true` means the container cuts it off. Report both.
+- Overflow is reported per axis. `clipped` means the box cuts content off: a failure. `scrolls` means an intentional scroller: report it, not a failure unless the design has no scroller there. `visible-overflow` means content spills past the box without being cut: a failure when it reaches a neighbour, which the clearance numbers show.
+- `skipped` lists matches that are not rendered (`display: none`, no boxes, or `visibility: hidden`). They are not collision candidates.
 - Measure the empty state too, where the item may collapse, and the worst case from section 2b.
 
 If the geometry cannot be measured in a pair (for example, the tool cannot evaluate JavaScript), report it as not measured with the reason. Do not claim "no overlap" for a dense area that was not measured.
@@ -140,7 +168,7 @@ browser-verify evidence
 - candidate: <full commit SHA, or base SHA + hash of the uncommitted diff>
 - routes: <route as used, one per line, e.g. /settings>
 - viewports: one entry per route and pair: <route> 360x780 (narrow) via (a) or (b), read as innerWidth x innerHeight; <route> 390x844 (mobile) via (a) or (b), read as innerWidth x innerHeight; <route> 1440x900 (desktop) via (a) or (b), read as innerWidth x innerHeight | or: <route> <width>x<height> DOM-only — <reason> | or: missing: <width> — <reason>
-- geometry: <route> <width>x<height> <item A> / <item B> clearance <n> px (negative = overlap); <item> content overflow <n> px, clipped yes|no | or: <route> <width>x<height> not measured — <reason> | or: none
+- geometry: <route> <width>x<height> <item A> / <item B> bbox clearance <n> px (negative = overlap; transformed: confirmed on screenshot yes|no); <item> overflow x <n> px <fits|clipped|scrolls|visible-overflow>, y <n> px <mode> | or: <route> <width>x<height> not measured — <reason> | or: none
 - worst-case: <route> <width>x<height> <case>: <content used, injected or real> — <result> | or: <case> not reachable — <reason> | or: none
 - screenshots: <evidence-dir>/<file>.png, <evidence-dir>/<file>.png
 - console errors: none | <count>, first: <message>
@@ -152,4 +180,4 @@ Rules for the `visual:` line:
 
 - `visual: yes` only when every route has a verified screenshot at every required viewport (360×780, 390×844 and 1440×900), meaning each pair was verified by (a) or (b) and its PNG is listed under `screenshots:`.
 - Any DOM-only pair (step c), any missing viewport, or any missing screenshot makes it `visual: no`. List each such pair under `viewports:` with its reason.
-- Any dense area that was not measured under `geometry:`, any overlap or clipping reported there, and any worst case that was not checked makes it `visual: no`. Name the items and the px numbers. A fix on the candidate needs a new run on the new head.
+- Any dense area that was not measured under `geometry:`, any overlap reported there (confirmed on a screenshot for transformed pairs), any `clipped` axis or visible overflow that reaches a neighbour, and any worst case that was not checked makes it `visual: no`. Name the items and the px numbers. A fix on the candidate needs a new run on the new head.
