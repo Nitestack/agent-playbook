@@ -18,7 +18,7 @@ b. **Scripted DevTools-protocol session.** Drive headless Chromium with any CDP 
         - `mobile: true` for the 360×780 and 390×844 phone checks, `mobile: false` for the 1440×900 desktop check
         - no other parameters; the optional ones (`scale`, `screenWidth`, `viewport`, and so on) stay unset
      2. Navigate to the route and wait until it has rendered: the load event, plus a selector or text the change affects. A blank or loading shell is not rendered.
-     3. Evaluate `({ w: window.innerWidth, h: window.innerHeight })` in that same page and record it. The pair is verified only if both values match the requested size. If either does not match, the pair is unverified: do not keep a PNG for it, and go to (c) for that pair.
+     3. Evaluate `({ w: window.innerWidth, h: window.innerHeight })` in that same page and record it. The pair is verified only if both values match the requested size. If either does not match, the pair is unverified: do not keep a PNG for it, and go to (c) for that pair. Exception: a pair whose screenshot (a) already verified, and that came to (b) only for the geometry or worst-case checks, keeps its screenshot from (a). Its outstanding checks are reported as not measured, and it does not go to (c).
      4. Only after step 3 passes, call `Page.captureScreenshot` and write the PNG to the evidence directory.
      5. For a route with dense areas (section 2a), run the geometry snippet and the worst-case checks (section 2b) in that same page.
    - During the same session, collect `console.error` entries, uncaught exceptions and HTTP 4xx or 5xx responses, and record them in the evidence block.
@@ -68,52 +68,82 @@ Run this in the same page as the screenshot, after the width check in section 1.
 ```js
 (() => {
   const SELECTOR = '<dense-item-selector>';
-  const isRendered = (el) => {
+  const EPS = 0.5;
+  const chain = (el) => { const out = []; for (let n = el; n && n.nodeType === 1; n = n.parentElement) out.push(getComputedStyle(n)); return out; };
+  // Drawn: has boxes with area, is visible, and no ancestor is fully transparent.
+  const isDrawn = (el) => {
+    const r = el.getBoundingClientRect();
+    if (el.getClientRects().length === 0 || r.width <= 0 || r.height <= 0) return false;
     const s = getComputedStyle(el);
-    return el.getClientRects().length > 0 && s.visibility !== 'hidden' && s.visibility !== 'collapse';
+    if (s.visibility !== 'visible') return false;
+    return chain(el).every((c) => parseFloat(c.opacity) > 0);
   };
-  const isTransformed = (el) => {
-    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
-      const s = getComputedStyle(n);
-      if (s.transform !== 'none' || s.rotate !== 'none' || s.scale !== 'none') return true;
+  // Bounding boxes of rotated, scaled or path-placed elements are larger than what is drawn.
+  const isTransformed = (el) => chain(el).some((c) =>
+    c.transform !== 'none' || c.rotate !== 'none' || c.scale !== 'none' || (c.offsetPath && c.offsetPath !== 'none'));
+  // Union of the drawn content inside el: text runs and descendant boxes.
+  const contentRect = (el) => {
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    const add = (q) => { if (q.width > 0 || q.height > 0) { l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } };
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.nodeType === 3) {
+        if (!n.textContent.trim() || !isDrawn(n.parentElement)) continue;
+        const range = document.createRange(); range.selectNodeContents(n);
+        for (const q of range.getClientRects()) add(q);
+      } else if (isDrawn(n)) {
+        add(n.getBoundingClientRect());
+      }
     }
-    return false;
+    return l === Infinity ? null : { left: l, top: t, right: r, bottom: b };
   };
-  const mode = (overflow, value) => {
-    if (overflow <= 1) return 'fits'; // scrollWidth and scrollHeight are whole pixels
-    if (value === 'hidden' || value === 'clip') return 'clipped';
-    if (value === 'auto' || value === 'scroll') return 'scrolls';
+  // How far content reaches past each side of the box (positive = outside).
+  const spill = (box, c) => c ? {
+    left: box.left - c.left, right: c.right - box.right, top: box.top - c.top, bottom: c.bottom - box.bottom,
+  } : { left: 0, right: 0, top: 0, bottom: 0 };
+  const axisMode = (out1, out2, value, clipMargin) => {
+    const out = Math.max(out1, out2);
+    if (out <= EPS) return 'fits';
+    if (value === 'hidden') return 'clipped';
+    if (value === 'clip') return out > clipMargin + EPS ? 'clipped' : 'visible-overflow';
     return 'visible-overflow';
   };
   const items = [];
   const skipped = [];
   for (const el of document.querySelectorAll(SELECTOR)) {
     const name = el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.tagName;
-    if (!isRendered(el)) { skipped.push(name); continue; } // not drawn, so not a collision candidate
+    if (!isDrawn(el)) { skipped.push(name); continue; } // not drawn, so not a collision candidate
     const box = el.getBoundingClientRect();
     const s = getComputedStyle(el);
-    // Content size versus the box, per axis. Independent of the scroll position.
-    const overflowX = el.scrollWidth - el.clientWidth;
-    const overflowY = el.scrollHeight - el.clientHeight;
+    const content = contentRect(el);
+    const sp = spill(box, content);
+    const clipMargin = parseFloat(s.overflowClipMargin) || 0;
+    const scrolls = (v) => v === 'auto' || v === 'scroll'; // intentional scroller on that axis
+    const x = scrolls(s.overflowX)
+      ? (el.scrollWidth - el.clientWidth > 1 ? 'scrolls' : 'fits') : axisMode(sp.left, sp.right, s.overflowX, clipMargin);
+    const y = scrolls(s.overflowY)
+      ? (el.scrollHeight - el.clientHeight > 1 ? 'scrolls' : 'fits') : axisMode(sp.top, sp.bottom, s.overflowY, clipMargin);
+    // The area the item actually paints: its box, plus content that spills out visibly.
+    const ext = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    if (content && x === 'visible-overflow') { ext.left = Math.min(ext.left, content.left); ext.right = Math.max(ext.right, content.right); }
+    if (content && y === 'visible-overflow') { ext.top = Math.min(ext.top, content.top); ext.bottom = Math.max(ext.bottom, content.bottom); }
     items.push({
-      name,
-      left: box.left, right: box.right, top: box.top, bottom: box.bottom,
+      name, box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom }, painted: ext,
       transformed: isTransformed(el),
-      overflowXPx: Math.max(0, overflowX), x: mode(overflowX, s.overflowX),
-      overflowYPx: Math.max(0, overflowY), y: mode(overflowY, s.overflowY),
+      x, y, spillPx: sp,
     });
   }
   const pairs = [];
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
-      const a = items[i], b = items[j];
+      const a = items[i].painted, b = items[j].painted;
       const gapX = Math.max(b.left - a.right, a.left - b.right);
       const gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
       pairs.push({
-        a: a.name, b: b.name,
-        // Axis-aligned bounding boxes. Positive: clear by this many px. Negative: the boxes overlap.
+        a: items[i].name, b: items[j].name,
+        // Axis-aligned bounds of the painted areas. Positive: clear by this many px. Negative: overlap.
         bboxClearancePx: Math.max(gapX, gapY),
-        transformed: a.transformed || b.transformed,
+        transformed: items[i].transformed || items[j].transformed,
       });
     }
   }
@@ -121,15 +151,13 @@ Run this in the same page as the screenshot, after the width check in section 1.
 })()
 ```
 
-Use block or inline-block elements as `SELECTOR` targets: plain inline elements report a scroll size of 0.
-
 Read the result this way:
 
-- `bboxClearancePx` is the gap between the two axis-aligned bounding boxes. Zero or negative means the boxes touch or overlap. Report the number, for example `clearance -1.6 px`, not "looks fine".
-- If a pair is `transformed` (rotated or scaled), its bounding boxes are larger than what is drawn, so a negative value may be a false alarm. Confirm it on a zoomed screenshot before you report a collision.
+- `bboxClearancePx` is the gap between the axis-aligned bounds of what each item paints: its box, plus content that spills out visibly. Zero or negative means they touch or overlap. Report the number, for example `clearance -1.6 px`, not "looks fine".
+- If a pair is `transformed` (rotated, scaled, or placed on a motion path), its bounding boxes are larger than what is drawn, so a negative value may be a false alarm. Confirm it on a zoomed screenshot before you report a collision.
 - Items nested on purpose (a badge inside its icon's box) overlap by design. Name them as nested and measure the text against the outer box instead of calling them a collision.
-- Overflow is reported per axis. `clipped` means the box cuts content off: a failure. `scrolls` means an intentional scroller: report it, not a failure unless the design has no scroller there. `visible-overflow` means content spills past the box without being cut: a failure when it reaches a neighbour, which the clearance numbers show.
-- `skipped` lists matches that are not rendered (`display: none`, no boxes, or `visibility: hidden`). They are not collision candidates.
+- Overflow is reported per axis, with `spillPx` per side. `clipped` means the box cuts content off (beyond any `overflow-clip-margin`): a failure. `scrolls` means an intentional scroller: report it, not a failure unless the design has no scroller there. `visible-overflow` means content is drawn past the box; the painted area, and so the clearance, includes it.
+- `skipped` lists matches that are not drawn: no boxes, zero width or height, not `visibility: visible`, or under a fully transparent ancestor. They are not collision candidates. The snippet does not see clipping by an ancestor, so confirm anything that looks cut off on the screenshot.
 - Measure the empty state too, where the item may collapse, and the worst case from section 2b.
 
 If the geometry cannot be measured in a pair (for example, the tool cannot evaluate JavaScript), report it as not measured with the reason. Do not claim "no overlap" for a dense area that was not measured.
