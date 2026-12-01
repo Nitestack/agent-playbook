@@ -23,6 +23,9 @@
 #             matches only entries that omit `effort`.
 #   until     RFC3339 UTC with optional fractions, e.g. "2030-01-31T23:59:59Z".
 #             At and after this instant the entry is void.
+#   class     Optional "standard" or "hard"; ignored for matching, read by the
+#             orchestrator to choose the implementer for hard tickets.
+#             Older guards treat `class` as unknown and deny every tool call.
 # ---------------------------------------------------------------------------
 
 [[allow]]

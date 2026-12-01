@@ -2,8 +2,10 @@
 //!
 //! See `policy.example.toml` for an annotated copy of the format.
 
-use serde::Deserialize;
+use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// A policy that parsed completely. A malformed file never becomes a `Policy`.
 pub struct Policy {
@@ -33,7 +35,7 @@ pub struct Timestamp {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPolicy {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_allow")]
     allow: Vec<RawAllow>,
     #[serde(default)]
     deny: RawDeny,
@@ -49,6 +51,39 @@ struct RawAllow {
     model: String,
     effort: Option<Vec<String>>,
     until: Option<String>,
+    #[serde(default)]
+    class: Option<String>,
+}
+
+/// Adds the one-based entry number even when a field fails to deserialize.
+fn deserialize_allow<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<RawAllow>, D::Error> {
+    struct AllowEntries;
+
+    impl<'de> Visitor<'de> for AllowEntries {
+        type Value = Vec<RawAllow>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an array of allow entries")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut entries = Vec::new();
+            while let Some(entry) = seq.next_element().map_err(|e| {
+                A::Error::custom(format!(
+                    "allow entry {}: {}",
+                    entries.len() + 1,
+                    e.to_string().trim_end()
+                ))
+            })? {
+                entries.push(entry);
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_seq(AllowEntries)
 }
 
 #[derive(Default, Deserialize)]
@@ -66,6 +101,15 @@ impl Policy {
         let raw: RawPolicy = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut allow = Vec::with_capacity(raw.allow.len());
         for (i, entry) in raw.allow.into_iter().enumerate() {
+            match entry.class.as_deref() {
+                None | Some("standard" | "hard") => {}
+                Some(class) => {
+                    return Err(format!(
+                        "allow entry {}: class: expected \"standard\" or \"hard\", got {class:?}",
+                        i + 1
+                    ));
+                }
+            }
             let until = entry
                 .until
                 .as_deref()
