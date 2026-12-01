@@ -4,16 +4,7 @@ Read this when you write the brief for an implementation spawn. The class rules 
 
 ## Brief contents
 
-Fill every line. Write each one in plain words.
-
-- Issues: `#<N>` with its title, one line per issue for a bundle.
-- Class: `standard` or `hard`.
-- Reason: the trigger from the hard list that applies, for example "changes the schema of the orders table". For standard, write "none of the hard triggers apply".
-- Role: `implementation`. Model and effort: the default implementer for standard; the stronger implementer the policy approves for hard. A hard spawn is still one implementation seat, so the one-Opus-seat limit still applies.
-- Scope: each acceptance criterion and each non-goal, written out in plain words.
-- Edge-case checklist: hard tickets only. See below.
-- Gate: the repository's full gate, run in the foreground until it exits 0.
-- Reporting: the exact head SHA, and the evidence per acceptance criterion and per checklist item, as `ticket-implement` requires.
+Write the brief in plain words. It names every issue it covers (all of them for a bundle) and states the class with its reason: the hard trigger that applies, such as a schema change, or that none applies. It spells out each acceptance criterion and non-goal, and for a hard class it carries the edge-case checklist below. It asks for the repository's full gate in the foreground, and for evidence on the exact head as `ticket-implement` requires. The spawn uses role `implementation` with the implementer the class gets; a hard spawn is still one seat, so the one-Opus-seat limit still applies.
 
 ## Edge-case checklist (hard tickets)
 
@@ -29,11 +20,11 @@ List the failure modes the change must handle and test. Write each one as a sing
 
 ## Review rounds per class
 
-Keep one row per PR for the whole slice, and report the totals for each class in every status update. Review rounds belong to the PR, so a bundle is one row, counted once, with the bundle's class.
+Keep one row per PR for the whole slice, and report the per-class summary below in every status update. Review rounds belong to the PR, so a bundle is one row, counted once, with the bundle's class.
 
 | PR (issues) | Class | Implementer | Review rounds | Verdict |
 | --- | --- | --- | --- | --- |
 | `#<PR>` (`#<N>`) | standard | default | 1 | APPROVE |
 | `#<PR>` (`#<N>`, `#<M>`) | hard | stronger | 3 | REQUEST_CHANGES, open |
 
-The totals show whether the stronger implementer needs fewer rounds than the default. Do not draw a conclusion from fewer than a few tickets per class.
+For each class, report the number of PRs and the average review rounds per PR, not raw totals. A bundle is one observation, however many issues it holds. Do not draw a conclusion from fewer than a few PRs per class.

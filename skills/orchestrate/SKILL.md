@@ -45,7 +45,7 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 ## Status
 
-Report status split by feature and by bug, when the owner asks for it. Keep each line short: what changed, what is blocked, and what needs a decision. Include the review rounds so far for standard and hard tickets, counted separately, so the owner can see whether the stronger implementer pays off.
+Report status split by feature and by bug, when the owner asks for it. Keep each line short: what changed, what is blocked, and what needs a decision. Include, for standard and hard PRs separately, the number of PRs and the review rounds per PR, so the owner can see whether the stronger implementer pays off.
 
 ## Review and publish
 

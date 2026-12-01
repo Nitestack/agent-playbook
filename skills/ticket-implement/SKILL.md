@@ -5,7 +5,7 @@ description: Implement one GitHub issue end to end in an isolated worktree with 
 
 # Ticket Implementation Protocol
 
-Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for review. For a bundle of issues, apply every per-issue step to each issue.
+Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for review. For a bundle of issues, apply every per-issue step to each issue. Use the `ALREADY_SATISFIED` exit only when every issue in the bundle already holds; otherwise record the evidence for the issues that hold and implement the rest.
 
 ## 1. Pre-Flight and Contract Check
 0. You were launched with this brief as your first message, in your assigned worktree or on your assigned branch. Write only inside that worktree, and push only your own branch. Never switch or rename your branch.
