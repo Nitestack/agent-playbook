@@ -20,7 +20,7 @@ b. **Scripted DevTools-protocol session.** Drive headless Chromium with any CDP 
      2. Navigate to the route and wait until it has rendered: the load event, plus a selector or text the change affects. A blank or loading shell is not rendered.
      3. Evaluate `({ w: window.innerWidth, h: window.innerHeight })` in that same page and record it. The pair is verified only if both values match the requested size. If either does not match, the pair is unverified: do not keep a PNG for it, and go to (c) for that pair. Exception: a pair whose screenshot (a) already verified, and that came to (b) only for the geometry or worst-case checks, keeps its screenshot from (a). Its outstanding checks are reported as not measured, and it does not go to (c).
      4. Only after step 3 passes, call `Page.captureScreenshot` and write the PNG to the evidence directory. Skip this for a pair that came to (b) only for its outstanding checks: it keeps its screenshot from (a).
-     5. For a route with dense areas (section 2a), run the geometry measurement and the worst-case checks (section 2b) in that same page; for a checks-only pair, run only the checks still outstanding. Measuring in this page instead of the screenshot's page is fine when step 3 confirmed the same viewport.
+     5. For a route with dense areas (section 2a), run the geometry measurement and the worst-case checks (section 2b) in that same page; for a checks-only pair, run only the checks still outstanding. Measuring in this page instead of the screenshot's page is fine only when step 3 confirmed the same viewport and the page renders the same state as the screenshot: same data, locale, theme and signed-in user. If it does not, report those checks as not measured.
    - During the same session, collect `console.error` entries, uncaught exceptions and HTTP 4xx or 5xx responses, and record them in the evidence block.
    - One-shot diagnostic only: `chromium --headless --user-data-dir=<temp-dir> --window-size=1440,900 --screenshot=<path>.png <url>`. It exits after capture, so it cannot read `window.innerWidth`, and the PNG size is not proof of the CSS viewport. It shows only that the route renders. **It is not sufficient for viewport evidence, and it cannot measure geometry.**
 
@@ -63,7 +63,7 @@ A pair that reaches fallback (c) is reported as DOM-only for that pair, not as m
 
 Dense areas are anything with fixed or tightly packed boxes: tab bars, nav rails, badges, chips, toolbars, and any control whose label or counter can grow. For each one, at each width in section 2, measure the rendered boxes. A screenshot does not prove there is no collision: two boxes can touch, overlap by a pixel or two, or clip text, and look fine at normal size.
 
-In the same page as the screenshot, or a page whose viewport was verified the same way (section 1b), after the width check in section 1:
+In the same page as the screenshot, or a page with the same verified viewport and the same rendered state (section 1b), after the width check in section 1:
 
 - Select each visible part as its own element: the tab or chip, its label, its icon and its badge.
 - Read each part's box with `getBoundingClientRect()`, and report the clearance between neighbouring parts in px. Zero or negative means they touch or overlap. Write the number, for example `clearance -1.6 px`, not "looks fine". Parts nested on purpose (a badge inside its tab) are not a collision.
@@ -81,7 +81,7 @@ In each dense area, render the worst case at every width, not just the typical d
 - **long names**, including a long unbroken word or email address, which does not wrap at spaces;
 - the **empty state**: zero items, no count, no icon, no name.
 
-Prefer content the app produces from real or fixture data. The empty state must be rendered by the app itself (real or fixture data with zero items); if it cannot be reached, report it as unchecked. For the other cases, if the app cannot reach a case that way, inject the text into the same page, measure it, and mark the case `injected` in the evidence. An injected result shows the geometry under that text. It does not show that production data reaches it.
+Measure every worst case with section 2a, whatever its source. Prefer content the app produces from real or fixture data. The empty state must be rendered by the app itself (real or fixture data with zero items); if it cannot be reached, report it as unchecked. For the other cases, if the app cannot reach a case that way, inject the text into the same page, measure it, and mark the case `injected` in the evidence. An injected result shows the geometry under that text. It does not show that production data reaches it.
 
 ## 3. Owner Preview
 
