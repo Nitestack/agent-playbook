@@ -19,8 +19,8 @@ b. **Scripted DevTools-protocol session.** Drive headless Chromium with any CDP 
         - no other parameters; the optional ones (`scale`, `screenWidth`, `viewport`, and so on) stay unset
      2. Navigate to the route and wait until it has rendered: the load event, plus a selector or text the change affects. A blank or loading shell is not rendered.
      3. Evaluate `({ w: window.innerWidth, h: window.innerHeight })` in that same page and record it. The pair is verified only if both values match the requested size. If either does not match, the pair is unverified: do not keep a PNG for it, and go to (c) for that pair. Exception: a pair whose screenshot (a) already verified, and that came to (b) only for the geometry or worst-case checks, keeps its screenshot from (a). Its outstanding checks are reported as not measured, and it does not go to (c).
-     4. Only after step 3 passes, call `Page.captureScreenshot` and write the PNG to the evidence directory.
-     5. For a route with dense areas (section 2a), run the geometry measurement and the worst-case checks (section 2b) in that same page.
+     4. Only after step 3 passes, call `Page.captureScreenshot` and write the PNG to the evidence directory. Skip this for a pair that came to (b) only for its outstanding checks: it keeps its screenshot from (a).
+     5. For a route with dense areas (section 2a), run the geometry measurement and the worst-case checks (section 2b) in that same page; for a checks-only pair, run only the checks still outstanding. Measuring in this page instead of the screenshot's page is fine when step 3 confirmed the same viewport.
    - During the same session, collect `console.error` entries, uncaught exceptions and HTTP 4xx or 5xx responses, and record them in the evidence block.
    - One-shot diagnostic only: `chromium --headless --user-data-dir=<temp-dir> --window-size=1440,900 --screenshot=<path>.png <url>`. It exits after capture, so it cannot read `window.innerWidth`, and the PNG size is not proof of the CSS viewport. It shows only that the route renders. **It is not sufficient for viewport evidence, and it cannot measure geometry.**
 
@@ -81,7 +81,7 @@ In each dense area, render the worst case at every width, not just the typical d
 - **long names**, including a long unbroken word or email address, which does not wrap at spaces;
 - the **empty state**: zero items, no count, no icon, no name.
 
-Prefer content the app produces from real or fixture data. If the app cannot reach a case that way, inject the text into the same page, measure it, and mark the case `injected` in the evidence. An injected result shows the geometry under that text. It does not show that production data reaches it.
+Prefer content the app produces from real or fixture data. The empty state must be rendered by the app itself (real or fixture data with zero items); if it cannot be reached, report it as unchecked. For the other cases, if the app cannot reach a case that way, inject the text into the same page, measure it, and mark the case `injected` in the evidence. An injected result shows the geometry under that text. It does not show that production data reaches it.
 
 ## 3. Owner Preview
 
@@ -106,7 +106,7 @@ browser-verify evidence
 - candidate: <full commit SHA, or base SHA + hash of the uncommitted diff>
 - routes: <route as used, one per line, e.g. /settings>
 - viewports: one entry per route and pair: <route> 360x780 (narrow) via (a) or (b), read as innerWidth x innerHeight; <route> 390x844 (mobile) via (a) or (b), read as innerWidth x innerHeight; <route> 1440x900 (desktop) via (a) or (b), read as innerWidth x innerHeight | or: <route> <width>x<height> DOM-only — <reason> | or: missing: <width> — <reason>
-- geometry: <route> <width>x<height> <part A> / <part B> clearance <n> px (negative = overlap); <part> cut off yes|no (<how measured>); decided on screenshot: <parts and why> | none | or: <route> <width>x<height> not measured — <reason> | or: none
+- geometry: <route> <width>x<height> <part A> / <part B> clearance <n> px (negative = overlap); <part> cut off <n> px or no (<how measured>); decided on screenshot: <part>, raw <n> px, final <overlap|clear|cut off|intact> and why | none | or: <route> <width>x<height> not measured — <reason> | or: none
 - worst-case: <route> <width>x<height> <case>: <content used, injected or real> — <result> | or: <case> not reachable — <reason> | or: none
 - screenshots: <evidence-dir>/<file>.png, <evidence-dir>/<file>.png
 - console errors: none | <count>, first: <message>
@@ -118,4 +118,4 @@ Rules for the `visual:` line:
 
 - `visual: yes` only when every route has a verified screenshot at every required viewport (360×780, 390×844 and 1440×900), meaning each pair was verified by (a) or (b) and its PNG is listed under `screenshots:`.
 - Any DOM-only pair (step c), any missing viewport, or any missing screenshot makes it `visual: no`. List each such pair under `viewports:` with its reason.
-- Any dense area that was not measured under `geometry:`, any overlap or cut-off part reported there (by measurement or on the screenshot), and any worst case that was not checked makes it `visual: no`. Name the items and the px numbers. A fix on the candidate needs a new run on the new head.
+- Any dense area that was not measured under `geometry:`, any overlap or cut-off part in the final determination (a raw box number that a zoomed screenshot shows to be an artifact stays in the evidence but does not fail), and any worst case that was not checked makes it `visual: no`. Name the items and the px numbers. A fix on the candidate needs a new run on the new head.
