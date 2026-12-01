@@ -51,7 +51,7 @@ Report status split by feature and by bug, when the owner asks for it. Keep each
 
 - Send each PR to `blind-review` for a verdict on its exact head. Fix findings with `rebase-and-fix`. After a fix or a rebase, the PR is reviewed again, and that counts as one round.
 - A low-risk change (docs only, or UI only with no data or API change) needs one reviewer. Do not add a second.
-- After a fix round, the re-review is a delta review of the fix by the reviewer that raised the finding, unless the fix changed the design. It still counts as one round toward the cap and its verdict names the new head.
+- After a fix round, the re-review is a delta review of the fix, unless the fix changed the design. It runs in a fresh context on the same seat (model and effort) that raised the finding, and gets the earlier findings and the fix diff, never the author's reasoning. It still counts as one round toward the cap and its verdict names the new head.
 - A PR gets at most 5 review rounds, each one a review of its current head. If review 5 is not `Verdict: APPROVE`, park the PR: start no fix or further review, leave it open and unmerged, and report it to the owner with its open findings.
 - Use `council-review` only for high-impact design decisions. Seats are approved by the owner, and the council works blind first, then discusses, then reaches consensus over rounds.
 - For UI changes, run `browser-verify` on the exact head before the verdict.
