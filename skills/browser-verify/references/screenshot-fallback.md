@@ -201,7 +201,7 @@ browser-verify evidence
 - candidate: <full commit SHA, or base SHA + hash of the uncommitted diff>
 - routes: <route as used, one per line, e.g. /settings>
 - viewports: one entry per route and pair: <route> 360x780 (narrow) via (a) or (b), read as innerWidth x innerHeight; <route> 390x844 (mobile) via (a) or (b), read as innerWidth x innerHeight; <route> 1440x900 (desktop) via (a) or (b), read as innerWidth x innerHeight | or: <route> <width>x<height> DOM-only — <reason> | or: missing: <width> — <reason>
-- geometry: <route> <width>x<height> <item A> / <item B> bbox clearance <n> px (negative = overlap; transformed: confirmed on screenshot yes|no); <item> overflow x <n> px <fits|clipped|scrolls|visible-overflow>, y <n> px <mode> | or: <route> <width>x<height> not measured — <reason> | or: none
+- geometry: <route> <width>x<height> <item A> / <item B> bbox clearance <n> px (negative = overlap; transformed: confirmed on screenshot yes|no); <item> overflow x <n> px <fits|clipped|scrolls|visible-overflow|check-screenshot>, y <n> px <mode> | or: <route> <width>x<height> not measured — <reason> | or: none
 - worst-case: <route> <width>x<height> <case>: <content used, injected or real> — <result> | or: <case> not reachable — <reason> | or: none
 - screenshots: <evidence-dir>/<file>.png, <evidence-dir>/<file>.png
 - console errors: none | <count>, first: <message>
