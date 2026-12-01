@@ -14,7 +14,7 @@ Turn on **Require merge queue** in the default branch's ruleset. Recommended set
 
 ## Required checks must report on the merge-group commit
 
-Without this, the required checks never report on the queue's temporary branch, and every entry is removed when the status check timeout expires. Every GitHub Actions workflow that provides a required check needs the trigger (other CI systems run on pushes to `gh-readonly-queue/<base>` and report on that commit):
+Without this, the required checks never report on the queue's temporary branch, and every entry is removed when the status check timeout expires. Every GitHub Actions workflow that provides a required check needs the trigger (configure other CI to run on pushes to branches whose names start with `gh-readonly-queue/<base>/`, a prefix rather than an exact ref, and to report on the pushed commit):
 
 ```yaml
 on:
