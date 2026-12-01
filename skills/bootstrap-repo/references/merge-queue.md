@@ -4,10 +4,10 @@ Read this when the default branch has a merge queue (`publish-pr` routes PRs thr
 
 ## Settings
 
-Turn on **Require merge queue** in the default branch's ruleset, then set:
+Turn on **Require merge queue** in the default branch's ruleset. Recommended settings:
 
 - **Merge method: Squash** (recommended). `publish-pr` squashes direct merges; on the queue path GitHub applies this setting.
-- **Build concurrency: greater than 1** (the docs allow 1 to 100). Each queued group gets its own `merge_group` build. The docs describe this as throttling the number of concurrent CI builds. Entry N is tested against the default branch plus the entries ahead of it. If an entry ahead fails, it leaves the queue, and the entries behind it are rebuilt without it, so they are re-tested automatically.
+- **Build concurrency: greater than 1** (recommended; the docs allow 1 to 100, and 1 tests one entry at a time). Each queued group gets its own `merge_group` build. The docs describe this as throttling the number of concurrent CI builds. Entry N is tested against the default branch plus the entries ahead of it. If an entry ahead fails, it leaves the queue, and the entries behind it are rebuilt without it, so they are re-tested automatically.
 - **Group size:** in a ruleset the fields are **Minimum group size**, **Maximum group size** and **Wait time to meet minimum group size (minutes)** (branch protection calls them **Minimum/Maximum pull requests to merge** and **Wait time**). Recommended: minimum 1 and maximum 1, so each entry lands on its own and a failure never takes a batch with it. Batching is a separate choice and this kit does not need it. (This is a recommendation, not something the docs require.)
 - **Require all queue entries to pass required checks** (branch protection: **Only merge non-failing pull requests**): on. The docs say that when it is on, all pull requests must satisfy required checks to be merged. When it is off, an entry that failed checks can join a group if the group's last entry passes.
 - **Status check timeout:** how long the queue waits for CI before it treats the checks as failed. Set it above the longest required workflow's runtime, or slow but green entries get dropped.
