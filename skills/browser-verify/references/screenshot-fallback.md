@@ -63,7 +63,7 @@ A pair that reaches fallback (c) is reported as DOM-only for that pair, not as m
 
 Dense areas are anything with fixed or tightly packed boxes: tab bars, nav rails, badges, chips, toolbars, and any control whose label or counter can grow. For each one, at each width in section 2, measure the rendered boxes. A screenshot does not prove there is no collision: two boxes can touch, overlap by a pixel or two, or clip text, and look fine at normal size.
 
-In the same page as the screenshot, after the width check in section 1:
+In the same page as the screenshot, or a page whose viewport was verified the same way (section 1b), after the width check in section 1:
 
 - Select each visible part as its own element: the tab or chip, its label, its icon and its badge.
 - Read each part's box with `getBoundingClientRect()`, and report the clearance between neighbouring parts in px. Zero or negative means they touch or overlap. Write the number, for example `clearance -1.6 px`, not "looks fine". Parts nested on purpose (a badge inside its tab) are not a collision.
