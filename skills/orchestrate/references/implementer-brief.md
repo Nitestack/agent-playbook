@@ -20,11 +20,6 @@ List the failure modes the change must handle and test. Write each one as a sing
 
 ## Review rounds per class
 
-Keep one row per PR for the whole slice, and report the per-class summary below in every status update. Review rounds belong to the PR, so a bundle is one row, counted once, with the bundle's class.
-
-| PR (issues) | Class | Implementer | Review rounds | Verdict |
-| --- | --- | --- | --- | --- |
-| `#<PR>` (`#<N>`) | standard | default | 1 | APPROVE |
-| `#<PR>` (`#<N>`, `#<M>`) | hard | stronger | 3 | REQUEST_CHANGES, open |
+Keep one entry per PR for the whole slice: the PR and the issues it closes, its class, the implementer used, its review rounds so far, and its latest verdict. Review rounds belong to the PR, so a bundle is one entry, counted once, with the bundle's class. Report the per-class summary below in every status update.
 
 For each class, report the number of PRs and the average review rounds per PR, not raw totals. A bundle is one observation, however many issues it holds. Do not draw a conclusion from fewer than a few PRs per class.
