@@ -70,68 +70,73 @@ Run this in the same page as the screenshot, after the width check in section 1.
   const SELECTOR = '<dense-item-selector>';
   const EPS = 0.5;
   const chain = (el) => { const out = []; for (let n = el; n && n.nodeType === 1; n = n.parentElement) out.push(getComputedStyle(n)); return out; };
+  const moved = (c) => c.transform !== 'none' || c.rotate !== 'none' || c.scale !== 'none' || (c.offsetPath && c.offsetPath !== 'none');
+  const clipsAxis = (v) => v !== 'visible'; // hidden, clip, auto and scroll all cut at the padding edge
   // Drawn: has boxes with area, is visible, and no ancestor is fully transparent.
   const isDrawn = (el) => {
     const r = el.getBoundingClientRect();
     if (el.getClientRects().length === 0 || r.width <= 0 || r.height <= 0) return false;
-    const s = getComputedStyle(el);
-    if (s.visibility !== 'visible') return false;
+    if (getComputedStyle(el).visibility !== 'visible') return false;
     return chain(el).every((c) => parseFloat(c.opacity) > 0);
   };
-  // Bounding boxes of rotated, scaled or path-placed elements are larger than what is drawn.
-  const isTransformed = (el) => chain(el).some((c) =>
-    c.transform !== 'none' || c.rotate !== 'none' || c.scale !== 'none' || (c.offsetPath && c.offsetPath !== 'none'));
-  // Union of the drawn content inside el: text runs and descendant boxes.
-  const contentRect = (el) => {
-    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
-    const add = (q) => { if (q.width > 0 || q.height > 0) { l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } };
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      if (n.nodeType === 3) {
-        if (!n.textContent.trim() || !isDrawn(n.parentElement)) continue;
-        const range = document.createRange(); range.selectNodeContents(n);
-        for (const q of range.getClientRects()) add(q);
-      } else if (isDrawn(n)) {
-        add(n.getBoundingClientRect());
-      }
-    }
-    return l === Infinity ? null : { left: l, top: t, right: r, bottom: b };
+  // The padding box: where overflow clipping starts.
+  const paddingBox = (el) => {
+    const r = el.getBoundingClientRect();
+    const left = r.left + el.clientLeft, top = r.top + el.clientTop;
+    return { left, top, right: left + el.clientWidth, bottom: top + el.clientHeight };
   };
-  // How far content reaches past each side of the box (positive = outside).
-  const spill = (box, c) => c ? {
-    left: box.left - c.left, right: c.right - box.right, top: box.top - c.top, bottom: c.bottom - box.bottom,
-  } : { left: 0, right: 0, top: 0, bottom: 0 };
-  const axisMode = (out1, out2, value, clipMargin) => {
-    const out = Math.max(out1, out2);
-    if (out <= EPS) return 'fits';
-    if (value === 'hidden') return 'clipped';
-    if (value === 'clip') return out > clipMargin + EPS ? 'clipped' : 'visible-overflow';
-    return 'visible-overflow';
+  // Union of the drawn content inside el. A descendant that clips its own overflow
+  // (an ellipsized label) counts as its box, and its subtree is not entered.
+  const content = (el) => {
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity, transformedChild = false;
+    const add = (q) => { if (q.width > 0 || q.height > 0) { l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } };
+    const visit = (node) => {
+      for (const n of node.childNodes) {
+        if (n.nodeType === 3) {
+          if (!n.textContent.trim() || !isDrawn(n.parentElement)) continue;
+          const range = document.createRange(); range.selectNodeContents(n);
+          for (const q of range.getClientRects()) add(q);
+        } else if (n.nodeType === 1 && isDrawn(n)) {
+          const c = getComputedStyle(n);
+          if (moved(c)) transformedChild = true;
+          add(n.getBoundingClientRect());
+          if (!(clipsAxis(c.overflowX) && clipsAxis(c.overflowY))) visit(n);
+        }
+      }
+    };
+    visit(el);
+    return { rect: l === Infinity ? null : { left: l, top: t, right: r, bottom: b }, transformedChild };
   };
   const items = [];
   const skipped = [];
   for (const el of document.querySelectorAll(SELECTOR)) {
     const name = el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.tagName;
     if (!isDrawn(el)) { skipped.push(name); continue; } // not drawn, so not a collision candidate
-    const box = el.getBoundingClientRect();
     const s = getComputedStyle(el);
-    const content = contentRect(el);
-    const sp = spill(box, content);
-    const clipMargin = parseFloat(s.overflowClipMargin) || 0;
-    const scrolls = (v) => v === 'auto' || v === 'scroll'; // intentional scroller on that axis
-    const x = scrolls(s.overflowX)
-      ? (el.scrollWidth - el.clientWidth > 1 ? 'scrolls' : 'fits') : axisMode(sp.left, sp.right, s.overflowX, clipMargin);
-    const y = scrolls(s.overflowY)
-      ? (el.scrollHeight - el.clientHeight > 1 ? 'scrolls' : 'fits') : axisMode(sp.top, sp.bottom, s.overflowY, clipMargin);
-    // The area the item actually paints: its box, plus content that spills out visibly.
-    const ext = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
-    if (content && x === 'visible-overflow') { ext.left = Math.min(ext.left, content.left); ext.right = Math.max(ext.right, content.right); }
-    if (content && y === 'visible-overflow') { ext.top = Math.min(ext.top, content.top); ext.bottom = Math.max(ext.bottom, content.bottom); }
-    items.push({
-      name, box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom }, painted: ext,
-      transformed: isTransformed(el),
-      x, y, spillPx: sp,
-    });
+    const box = el.getBoundingClientRect();
+    const pad = paddingBox(el);
+    const { rect: c, transformedChild } = content(el);
+    // How far content reaches past each side of the padding box (positive = outside).
+    const sp = c ? { left: pad.left - c.left, right: c.right - pad.right, top: pad.top - c.top, bottom: c.bottom - pad.bottom }
+      : { left: 0, right: 0, top: 0, bottom: 0 };
+    // Scroll size also counts generated content (::before, ::after) that the DOM walk cannot see.
+    const scrollX = el.scrollWidth - el.clientWidth, scrollY = el.scrollHeight - el.clientHeight;
+    const clipMarginSet = s.overflowClipMargin && s.overflowClipMargin !== '0px';
+    const axis = (v, out, scrollOut) => {
+      const over = out > EPS || scrollOut > 1;
+      if (!over) return 'fits';
+      if (v === 'auto' || v === 'scroll') return 'scrolls';
+      if (v === 'hidden' || (v === 'clip' && !clipMarginSet)) return 'clipped';
+      if (v === 'clip') return 'check-screenshot'; // a clip margin may keep the spill visible
+      return 'visible-overflow';
+    };
+    const x = axis(s.overflowX, Math.max(sp.left, sp.right), scrollX);
+    const y = axis(s.overflowY, Math.max(sp.top, sp.bottom), scrollY);
+    // The area the item paints: its border box, plus content that spills out visibly.
+    const painted = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    if (c && x === 'visible-overflow') { painted.left = Math.min(painted.left, c.left); painted.right = Math.max(painted.right, c.right); }
+    if (c && y === 'visible-overflow') { painted.top = Math.min(painted.top, c.top); painted.bottom = Math.max(painted.bottom, c.bottom); }
+    items.push({ name, painted, x, y, spillPx: sp, transformed: chain(el).some(moved) || transformedChild });
   }
   const pairs = [];
   for (let i = 0; i < items.length; i++) {
@@ -154,9 +159,9 @@ Run this in the same page as the screenshot, after the width check in section 1.
 Read the result this way:
 
 - `bboxClearancePx` is the gap between the axis-aligned bounds of what each item paints: its box, plus content that spills out visibly. Zero or negative means they touch or overlap. Report the number, for example `clearance -1.6 px`, not "looks fine".
-- If a pair is `transformed` (rotated, scaled, or placed on a motion path), its bounding boxes are larger than what is drawn, so a negative value may be a false alarm. Confirm it on a zoomed screenshot before you report a collision.
+- If a pair is `transformed` (the item, an ancestor or a descendant is rotated, scaled, or placed on a motion path), its bounding boxes are larger than what is drawn, so a negative value may be a false alarm. Confirm it on a zoomed screenshot before you report a collision.
 - Items nested on purpose (a badge inside its icon's box) overlap by design. Name them as nested and measure the text against the outer box instead of calling them a collision.
-- Overflow is reported per axis, with `spillPx` per side. `clipped` means the box cuts content off (beyond any `overflow-clip-margin`): a failure. `scrolls` means an intentional scroller: report it, not a failure unless the design has no scroller there. `visible-overflow` means content is drawn past the box; the painted area, and so the clearance, includes it.
+- Overflow is reported per axis, with `spillPx` per side of the padding box, where clipping starts. It also counts generated content such as a `::after` badge. `clipped` means the box cuts content off: a failure. `check-screenshot` means `overflow: clip` with a clip margin that may keep the spill visible: decide on the screenshot. `scrolls` means an intentional scroller: report it, not a failure unless the design has no scroller there. `visible-overflow` means content is drawn past the box; the painted area, and so the clearance, includes it.
 - `skipped` lists matches that are not drawn: no boxes, zero width or height, not `visibility: visible`, or under a fully transparent ancestor. They are not collision candidates. The snippet does not see clipping by an ancestor, so confirm anything that looks cut off on the screenshot.
 - Measure the empty state too, where the item may collapse, and the worst case from section 2b.
 
