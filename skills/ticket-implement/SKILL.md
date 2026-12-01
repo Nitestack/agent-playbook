@@ -22,6 +22,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 3. Never delete, skip, mark ignored or weaken an existing test.
 4. Keep tests and manual runs in throwaway temp directories and databases, with isolated git config. Never touch user data directories or global config.
 5. Never kill, renice or stop a process you did not start, even to free resources on a shared host. On resource pressure, report it and wait or ask.
+6. If the brief lists an edge-case checklist, every item gets a test. An item that needs none gets a written reason in the PR body.
 
 ## 3. Foreground Verification
 1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0.
@@ -33,7 +34,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 2. **Tier 0 and 1:** push the feature branch. **Tier 2:** do not push; workers hold no push credentials. Hand the publisher the branch and the exact head SHA, and it pushes. Once the branch is on the remote, open or update the PR against `<default>` with:
    - `Closes #N`
    - the exact `base_oid` and `head_oid` (40-character SHAs)
-   - evidence per AC: test names and observed behavior
+   - evidence per AC and per edge-case checklist item: test names and observed behavior, or the reason no test is needed
    - each new dependency with a one-sentence justification, and the Assumptions and Unverified lists.
 3. Report only facts verified on the exact pushed head. No self-assessment prose.
 4. When reading `gh` JSON in a shell, write it to a file (`gh … --json … > "$f"`), check the exit status right after, then read the file. Do not pipe `gh` into `head` and rely on `PIPESTATUS`; it is bash-only and missing in zsh.
