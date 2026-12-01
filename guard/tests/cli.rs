@@ -136,6 +136,15 @@ fn decisions_table() {
             Want::Allow,
         ),
         (
+            "allow: thought_level key in array options",
+            &[],
+            spawn(
+                delegate,
+                r#"{"role":"review","target":{"providerInstanceId":"rev-lane","model":"model-a","options":[{"id":"thought_level","value":"high"}]}}"#,
+            ),
+            Want::Allow,
+        ),
+        (
             "deny: effort not in list",
             &[],
             spawn(
