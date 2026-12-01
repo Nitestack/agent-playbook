@@ -6,15 +6,15 @@ Read this when the default branch has a merge queue (`publish-pr` routes PRs thr
 
 Turn on **Require merge queue** in the default branch's ruleset, then set:
 
-- **Merge method: Squash.** `publish-pr` allows squash only.
+- **Merge method: Squash** (recommended). `publish-pr` squashes direct merges; on the queue path GitHub applies this setting.
 - **Build concurrency: greater than 1** (the docs allow 1 to 100). Each queued group gets its own `merge_group` build. The docs describe this as throttling the number of concurrent CI builds. Entry N is tested against the default branch plus the entries ahead of it. If an entry ahead fails, it leaves the queue, and the entries behind it are rebuilt without it, so they are re-tested automatically.
-- **Merge limits:** the fields are **Minimum pull requests to merge**, **Maximum pull requests to merge** and **Wait time**. Recommended: minimum 1 and maximum 1, so each entry lands on its own and a failure never takes a batch with it. Batching is a separate choice and this kit does not need it. (This is a recommendation, not something the docs require.)
-- **Only merge non-failing pull requests:** on. The docs say that when it is on, all pull requests must satisfy required checks to be merged. When it is off, an entry that failed checks can join a group if the group's last entry passes.
+- **Group size:** in a ruleset the fields are **Minimum group size**, **Maximum group size** and **Wait time to meet minimum group size (minutes)** (branch protection calls them **Minimum/Maximum pull requests to merge** and **Wait time**). Recommended: minimum 1 and maximum 1, so each entry lands on its own and a failure never takes a batch with it. Batching is a separate choice and this kit does not need it. (This is a recommendation, not something the docs require.)
+- **Require all queue entries to pass required checks** (branch protection: **Only merge non-failing pull requests**): on. The docs say that when it is on, all pull requests must satisfy required checks to be merged. When it is off, an entry that failed checks can join a group if the group's last entry passes.
 - **Status check timeout:** how long the queue waits for CI before it treats the checks as failed. Set it above the longest required workflow's runtime, or slow but green entries get dropped.
 
 ## Required workflows must run on `merge_group`
 
-Without this, the required checks never report on the queue's temporary branch, and the queue waits forever. Every workflow that provides a required check needs the trigger:
+Without this, the required checks never report on the queue's temporary branch, and every entry is removed when the status check timeout expires. Every workflow that provides a required check needs the trigger:
 
 ```yaml
 on:
@@ -27,4 +27,4 @@ The docs say `checks_requested` is the only supported activity type. Name it any
 
 ## One queue per branch
 
-The queue is a setting on the branch, so one branch cannot be split into several independent queues. Every entry must be tested against the state after the entries ahead of it. Get parallelism from build concurrency, and from bundling small related changes into one PR so the queue holds fewer entries.
+The queue is a setting on the branch, so one branch cannot be split into several independent queues. Every entry must be tested against the state after the entries ahead of it. Build concurrency sets how many entries are tested at once. Bundling small related changes into one PR does not add parallelism; it cuts the number of entries to test.
