@@ -63,15 +63,13 @@ A pair that reaches fallback (c) is reported as DOM-only for that pair, not as m
 
 Dense areas are anything with fixed or tightly packed boxes: tab bars, nav rails, badges, chips, toolbars, and any control whose label or counter can grow. For each one, at each width in section 2, measure the rendered boxes. A screenshot does not prove there is no collision: two boxes can touch, overlap by a pixel or two, or clip text, and look fine at normal size.
 
-Run this in the same page as the screenshot, after the width check in section 1. Set `SELECTOR` to the dense items, and include both the item and its neighbour (for example a badge and the icon next to it):
+Run this in the same page as the screenshot, after the width check in section 1. Set `SELECTOR` to the visible parts themselves, each as its own element: the tab or chip, its label, its icon and its badge. The snippet measures those elements' boxes. It does not look inside them, and it cannot see generated content (`::before`, `::after`); judge such parts on a zoomed screenshot.
 
 ```js
 (() => {
   const SELECTOR = '<dense-item-selector>';
-  const EPS = 0.5;
   const chain = (el) => { const out = []; for (let n = el; n && n.nodeType === 1; n = n.parentElement) out.push(getComputedStyle(n)); return out; };
   const moved = (c) => c.transform !== 'none' || c.rotate !== 'none' || c.scale !== 'none' || (c.offsetPath && c.offsetPath !== 'none');
-  const clipsAxis = (v) => v !== 'visible'; // hidden, clip, auto and scroll all cut at the padding edge
   // Drawn: has boxes with area, is visible, and no ancestor is fully transparent.
   const isDrawn = (el) => {
     const r = el.getBoundingClientRect();
@@ -79,90 +77,78 @@ Run this in the same page as the screenshot, after the width check in section 1.
     if (getComputedStyle(el).visibility !== 'visible') return false;
     return chain(el).every((c) => parseFloat(c.opacity) > 0);
   };
-  // The padding box: where overflow clipping starts.
+  // The padding box of a clipping ancestor, in viewport pixels (scaled boxes included).
   const paddingBox = (el) => {
     const r = el.getBoundingClientRect();
-    const left = r.left + el.clientLeft, top = r.top + el.clientTop;
-    return { left, top, right: left + el.clientWidth, bottom: top + el.clientHeight };
+    const sx = el.offsetWidth ? r.width / el.offsetWidth : 1, sy = el.offsetHeight ? r.height / el.offsetHeight : 1;
+    const left = r.left + el.clientLeft * sx, top = r.top + el.clientTop * sy;
+    return { left, top, right: left + el.clientWidth * sx, bottom: top + el.clientHeight * sy };
   };
-  // Union of the drawn content inside el. A descendant that clips its own overflow
-  // (an ellipsized label) counts as its box, and its subtree is not entered.
-  const content = (el) => {
-    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity, transformedChild = false;
-    const add = (q) => { if (q.width > 0 || q.height > 0) { l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom); } };
-    const visit = (node) => {
-      for (const n of node.childNodes) {
-        if (n.nodeType === 3) {
-          if (!n.textContent.trim() || !isDrawn(n.parentElement)) continue;
-          const range = document.createRange(); range.selectNodeContents(n);
-          for (const q of range.getClientRects()) add(q);
-        } else if (n.nodeType === 1 && isDrawn(n)) {
-          const c = getComputedStyle(n);
-          if (moved(c)) transformedChild = true;
-          add(n.getBoundingClientRect());
-          if (!(clipsAxis(c.overflowX) && clipsAxis(c.overflowY))) visit(n);
-        }
-      }
-    };
-    visit(el);
-    return { rect: l === Infinity ? null : { left: l, top: t, right: r, bottom: b }, transformedChild };
+  // Every ancestor that cuts overflow, nearest first, with how far the item reaches past it.
+  const clipping = (el, box) => {
+    const out = [];
+    for (let n = el.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+      const s = getComputedStyle(n);
+      if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+      const p = paddingBox(n);
+      const past = Math.max(p.left - box.left, box.right - p.right, p.top - box.top, box.bottom - p.bottom);
+      if (past <= 0.5) continue;
+      const scroller = [s.overflowX, s.overflowY].some((v) => v === 'auto' || v === 'scroll');
+      const reachable = scroller && (n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1);
+      const margin = s.overflowClipMargin && s.overflowClipMargin !== '0px';
+      out.push({
+        ancestor: n.getAttribute('aria-label') || n.className || n.tagName,
+        pastPx: past,
+        result: reachable ? 'scrolled-out' : margin ? 'check-screenshot' : 'clipped',
+      });
+    }
+    return out;
   };
   const items = [];
   const skipped = [];
   for (const el of document.querySelectorAll(SELECTOR)) {
     const name = el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24) || el.tagName;
     if (!isDrawn(el)) { skipped.push(name); continue; } // not drawn, so not a collision candidate
-    const s = getComputedStyle(el);
     const box = el.getBoundingClientRect();
-    const pad = paddingBox(el);
-    const { rect: c, transformedChild } = content(el);
-    // How far content reaches past each side of the padding box (positive = outside).
-    const sp = c ? { left: pad.left - c.left, right: c.right - pad.right, top: pad.top - c.top, bottom: c.bottom - pad.bottom }
-      : { left: 0, right: 0, top: 0, bottom: 0 };
-    // Scroll size also counts generated content (::before, ::after) that the DOM walk cannot see.
-    const scrollX = el.scrollWidth - el.clientWidth, scrollY = el.scrollHeight - el.clientHeight;
-    const clipMarginSet = s.overflowClipMargin && s.overflowClipMargin !== '0px';
-    const axis = (v, out, scrollOut) => {
-      const over = out > EPS || scrollOut > 1;
-      if (!over) return 'fits';
-      if (v === 'auto' || v === 'scroll') return 'scrolls';
-      if (v === 'hidden' || (v === 'clip' && !clipMarginSet)) return 'clipped';
-      if (v === 'clip') return 'check-screenshot'; // a clip margin may keep the spill visible
-      return 'visible-overflow';
-    };
-    const x = axis(s.overflowX, Math.max(sp.left, sp.right), scrollX);
-    const y = axis(s.overflowY, Math.max(sp.top, sp.bottom), scrollY);
-    // The area the item paints: its border box, plus content that spills out visibly.
-    const painted = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
-    if (c && x === 'visible-overflow') { painted.left = Math.min(painted.left, c.left); painted.right = Math.max(painted.right, c.right); }
-    if (c && y === 'visible-overflow') { painted.top = Math.min(painted.top, c.top); painted.bottom = Math.max(painted.bottom, c.bottom); }
-    items.push({ name, painted, x, y, spillPx: sp, transformed: chain(el).some(moved) || transformedChild });
+    items.push({
+      name, el, box,
+      // Text cut short inside the item itself (an ellipsized label).
+      textCut: el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'visible',
+      clippedBy: clipping(el, box),
+      transformed: chain(el).some(moved),
+    });
   }
   const pairs = [];
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
-      const a = items[i].painted, b = items[j].painted;
+      const A = items[i], B = items[j];
+      if (A.el.contains(B.el) || B.el.contains(A.el)) continue; // nested on purpose
+      const a = A.box, b = B.box;
       const gapX = Math.max(b.left - a.right, a.left - b.right);
       const gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
       pairs.push({
-        a: items[i].name, b: items[j].name,
-        // Axis-aligned bounds of the painted areas. Positive: clear by this many px. Negative: overlap.
+        a: A.name, b: B.name,
+        // Axis-aligned border boxes. Positive: clear by this many px. Negative: overlap.
         bboxClearancePx: Math.max(gapX, gapY),
-        transformed: items[i].transformed || items[j].transformed,
+        transformed: A.transformed || B.transformed,
       });
     }
   }
-  return { w: innerWidth, h: innerHeight, items, pairs, skipped };
+  return {
+    w: innerWidth, h: innerHeight, skipped, pairs,
+    items: items.map(({ el, box, ...rest }) => ({ ...rest, left: box.left, right: box.right, top: box.top, bottom: box.bottom })),
+  };
 })()
 ```
 
 Read the result this way:
 
-- `bboxClearancePx` is the gap between the axis-aligned bounds of what each item paints: its box, plus content that spills out visibly. Zero or negative means they touch or overlap. Report the number, for example `clearance -1.6 px`, not "looks fine".
-- If a pair is `transformed` (the item, an ancestor or a descendant is rotated, scaled, or placed on a motion path), its bounding boxes are larger than what is drawn, so a negative value may be a false alarm. Confirm it on a zoomed screenshot before you report a collision.
-- Items nested on purpose (a badge inside its icon's box) overlap by design. Name them as nested and measure the text against the outer box instead of calling them a collision.
-- Overflow is reported per axis, with `spillPx` per side of the padding box, where clipping starts. It also counts generated content such as a `::after` badge. `clipped` means the box cuts content off: a failure. `check-screenshot` means `overflow: clip` with a clip margin that may keep the spill visible: decide on the screenshot. `scrolls` means an intentional scroller: report it, not a failure unless the design has no scroller there. `visible-overflow` means content is drawn past the box; the painted area, and so the clearance, includes it.
-- `skipped` lists matches that are not drawn: no boxes, zero width or height, not `visibility: visible`, or under a fully transparent ancestor. They are not collision candidates. The snippet does not see clipping by an ancestor, so confirm anything that looks cut off on the screenshot.
+- `bboxClearancePx` is the gap between two items' border boxes. Zero or negative means they touch or overlap. Report the number, for example `clearance -1.6 px`, not "looks fine". Pairs where one item contains the other are nested on purpose and left out.
+- If a pair is `transformed` (the item or an ancestor is rotated, scaled, or placed on a motion path), its bounding boxes are larger than what is drawn, so a negative value may be a false alarm. Confirm it on a zoomed screenshot before you report a collision.
+- `clippedBy` lists each ancestor that cuts overflow and that the item reaches past, by `pastPx`. `clipped` is a failure. `scrolled-out` means the ancestor can scroll to the item: not a failure if that scroller is intended. `check-screenshot` means an `overflow-clip-margin` may keep the part visible: decide on the screenshot.
+- `textCut: true` means the item's own text is cut short, for example by an ellipsis. Report it, and decide against the design whether truncation is allowed there.
+- `skipped` lists matches that are not drawn: no boxes, zero width or height, not `visibility: visible`, or under a fully transparent ancestor. They are not collision candidates.
+- The snippet is a screening tool. Anything it cannot see (generated content, transformed parts, clip margins) is decided on a zoomed screenshot, and the evidence says which.
 - Measure the empty state too, where the item may collapse, and the worst case from section 2b.
 
 If the geometry cannot be measured in a pair (for example, the tool cannot evaluate JavaScript), report it as not measured with the reason. Do not claim "no overlap" for a dense area that was not measured.
@@ -201,7 +187,7 @@ browser-verify evidence
 - candidate: <full commit SHA, or base SHA + hash of the uncommitted diff>
 - routes: <route as used, one per line, e.g. /settings>
 - viewports: one entry per route and pair: <route> 360x780 (narrow) via (a) or (b), read as innerWidth x innerHeight; <route> 390x844 (mobile) via (a) or (b), read as innerWidth x innerHeight; <route> 1440x900 (desktop) via (a) or (b), read as innerWidth x innerHeight | or: <route> <width>x<height> DOM-only — <reason> | or: missing: <width> — <reason>
-- geometry: <route> <width>x<height> <item A> / <item B> bbox clearance <n> px (negative = overlap; transformed: confirmed on screenshot yes|no); <item> overflow x <n> px <fits|clipped|scrolls|visible-overflow|check-screenshot>, y <n> px <mode> | or: <route> <width>x<height> not measured — <reason> | or: none
+- geometry: <route> <width>x<height> <item A> / <item B> bbox clearance <n> px (negative = overlap; transformed: confirmed on screenshot yes|no); <item> clipped by <ancestor> <n> px <clipped|scrolled-out|check-screenshot>; <item> text cut yes|no; screenshot-only parts: <list> | none | or: <route> <width>x<height> not measured — <reason> | or: none
 - worst-case: <route> <width>x<height> <case>: <content used, injected or real> — <result> | or: <case> not reachable — <reason> | or: none
 - screenshots: <evidence-dir>/<file>.png, <evidence-dir>/<file>.png
 - console errors: none | <count>, first: <message>
@@ -213,4 +199,4 @@ Rules for the `visual:` line:
 
 - `visual: yes` only when every route has a verified screenshot at every required viewport (360×780, 390×844 and 1440×900), meaning each pair was verified by (a) or (b) and its PNG is listed under `screenshots:`.
 - Any DOM-only pair (step c), any missing viewport, or any missing screenshot makes it `visual: no`. List each such pair under `viewports:` with its reason.
-- Any dense area that was not measured under `geometry:`, any overlap reported there (confirmed on a screenshot for transformed pairs), any `clipped` axis or visible overflow that reaches a neighbour, and any worst case that was not checked makes it `visual: no`. Name the items and the px numbers. A fix on the candidate needs a new run on the new head.
+- Any dense area that was not measured under `geometry:`, any overlap reported there (confirmed on a screenshot for transformed pairs), any `clipped` result, any part judged on the screenshot as cut off or overlapping, and any worst case that was not checked makes it `visual: no`. Name the items and the px numbers. A fix on the candidate needs a new run on the new head.
