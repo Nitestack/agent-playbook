@@ -58,7 +58,9 @@ Spawn tools are matched by base name: the part after the last `__`, so `mcp__<se
 
 Nothing else is read. `outputSchema`, `attachments`, `items`, prompts, and a `model` under any other key are ignored. A `model` property inside an output schema does not create a selection.
 
-An entry matches when every field it sets matches. `until` is RFC3339 UTC with optional fractional seconds, kept to nanoseconds; at and after that instant the entry is void.
+An entry matches when its role, provider, model, and effort constraints all match. `until` is RFC3339 UTC with optional fractional seconds, kept to nanoseconds; at and after that instant the entry is void.
+
+An `[[allow]]` entry can set `class` to `"standard"` or `"hard"`; the orchestrator reads it to choose the implementer for hard tickets, but the guard ignores it for matching. Upgrade the guard before adding `class`: older versions reject it as an unknown key and deny every tool call.
 
 **Every selection counts.** One spawn call can ask for several selections, so the guard checks each and denies the call if any one fails:
 

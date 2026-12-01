@@ -26,7 +26,8 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 - Before dispatch, classify each ticket as `standard` or `hard`. Hard means it touches persistence, schemas or migrations; crash, restart, retry or resume behavior; concurrency; security, auth or secrets; or install and update paths. Everything else is standard.
 - Write the class and its reason into the implementer brief.
-- Hard tickets go directly to the stronger implementer model the owner approved for hard work in the policy. Standard tickets use the default implementer. If the policy approves no stronger implementer, or its lane is unavailable, ask the owner before dispatching the hard ticket. Do not downgrade it on your own.
+- For hard tickets, use the policy's `implementation` allow entry marked `class = "hard"`. For standard tickets, use the default `implementation` entry marked `class = "standard"` or unmarked.
+- If no `implementation` entry is marked hard, or its lane is unavailable, ask the owner before dispatching the hard ticket. Do not downgrade on your own.
 - A hard ticket's brief also carries an edge-case checklist: the failure modes the change must handle and test.
 - The guard cannot tell the classes apart. This is a skill rule, and it never goes beyond what the policy allows.
 - Read `references/implementer-brief.md` when you write a brief. It has the brief contents, the checklist and the review-round log.

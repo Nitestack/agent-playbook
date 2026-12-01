@@ -438,6 +438,75 @@ fn malformed_policy_denies_every_call() {
 }
 
 #[test]
+fn allow_class_does_not_change_spawn_matching() {
+    let marked = r#"
+[[allow]]
+role = "implementation"
+model = "model-a"
+class = "standard"
+
+[[allow]]
+role = "implementation"
+model = "model-b"
+class = "hard"
+
+[[allow]]
+role = "implementation"
+model = "model-c"
+class = "hard"
+until = "1970-01-01T00:00:00Z"
+"#;
+    let unmarked = marked
+        .replace("class = \"standard\"\n", "")
+        .replace("class = \"hard\"\n", "");
+    for policy in [marked, &unmarked] {
+        let cases = [
+            ("model-a", Want::Allow),
+            ("model-b", Want::Allow),
+            ("model-c", Want::Deny("Not in the owner allowlist")),
+            ("model-z", Want::Deny("Not in the owner allowlist")),
+        ];
+        run_cases(
+            policy,
+            cases
+                .into_iter()
+                .map(|(model, want)| {
+                    let input =
+                        format!(r#"{{"role":"implementation","target":{{"model":"{model}"}}}}"#);
+                    (model, &[][..], spawn("delegate_task", &input), want)
+                })
+                .collect(),
+        );
+    }
+}
+
+#[test]
+fn invalid_allow_class_denies_with_entry_number() {
+    let input = spawn("delegate_task", r#"{"target":{"model":"model-a"}}"#);
+    for (value, expected) in [
+        (r#""Hard""#, "expected \"standard\" or \"hard\""),
+        (r#""expert""#, "expected \"standard\" or \"hard\""),
+        ("1", "expected a string"),
+        (r#"["hard"]"#, "expected a string"),
+    ] {
+        let policy = format!(
+            "[[allow]]\nmodel = \"model-a\"\n\n[[allow]]\nmodel = \"model-b\"\nclass = {value}\n"
+        );
+        let out = run(Some(&policy), &[], &input);
+        assert_eq!(out.code, 2, "class = {value}: stderr={}", out.stderr);
+        for reason in ["malformed", "allow entry 2:", "class", expected] {
+            assert!(
+                out.stderr.contains(reason),
+                "class = {value}: missing {reason:?} in {}",
+                out.stderr
+            );
+        }
+        assert!(out.stdout.contains(r#""permissionDecision":"deny""#));
+        assert!(out.stdout.contains("allow entry 2:"));
+    }
+}
+
+#[test]
 fn no_policy_file_exits_zero_without_reading_stdin() {
     let dir = scratch_dir();
     let path = dir.join("absent.toml");
