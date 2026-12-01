@@ -2,11 +2,11 @@
 
 Read this when you write the brief for an implementation spawn. The class rules (standard or hard, and which implementer each one gets) are in `SKILL.md` under Implementer choice.
 
-## Brief template
+## Brief contents
 
 Fill every line. Write each one in plain words.
 
-- Issue: `#<N>`, with its title.
+- Issues: `#<N>` with its title, one line per issue for a bundle.
 - Class: `standard` or `hard`.
 - Reason: the trigger from the hard list that applies, for example "changes the schema of the orders table". For standard, write "none of the hard triggers apply".
 - Role: `implementation`. Model and effort: the default implementer for standard; the stronger implementer the policy approves for hard. A hard spawn is still one implementation seat, so the one-Opus-seat limit still applies.
@@ -25,15 +25,15 @@ List the failure modes the change must handle and test. Write each one as a sing
 - **Security, auth or secrets:** the credential is missing or expired; a secret would appear in a log line or an error message; a caller without permission makes the request.
 - **Install or update:** a fresh install with no previous state; an upgrade from the previous release; an update that fails half way.
 
-Each item gets a test, as `ticket-implement` requires. An item that needs no test gets a written reason in the PR body.
+`ticket-implement` says how each item is tested or explained.
 
 ## Review rounds per class
 
-Keep one row per ticket for the whole slice, and report the totals for each class in every status update.
+Keep one row per PR for the whole slice, and report the totals for each class in every status update. Review rounds belong to the PR, so a bundle is one row, counted once, with the bundle's class.
 
-| Ticket | Class | Implementer | Review rounds | Verdict |
+| PR (issues) | Class | Implementer | Review rounds | Verdict |
 | --- | --- | --- | --- | --- |
-| `#<N>` | standard | default | 1 | APPROVE |
-| `#<N>` | hard | stronger | 3 | REQUEST_CHANGES, open |
+| `#<PR>` (`#<N>`) | standard | default | 1 | APPROVE |
+| `#<PR>` (`#<N>`, `#<M>`) | hard | stronger | 3 | REQUEST_CHANGES, open |
 
 The totals show whether the stronger implementer needs fewer rounds than the default. Do not draw a conclusion from fewer than a few tickets per class.

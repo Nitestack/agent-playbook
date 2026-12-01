@@ -18,7 +18,7 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 ## Dispatch
 
-- Bundle small related tickets that touch the same area into one PR.
+- Bundle small related tickets that touch the same area into one PR. The brief, the PR (one `Closes #N` line per issue) and the review scope list every bundled issue and its acceptance criteria. A bundle is `hard` if any of its tickets is hard.
 - Before starting parallel work, check whether two tickets touch the same module. If they do, sequence them or bundle them.
 - While the current slice runs, draft the acceptance criteria for the next slice, so it can start without an idle gap. The owner approves them as usual.
 
@@ -26,10 +26,10 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 - Before dispatch, classify each ticket as `standard` or `hard`. Hard means it touches persistence, schemas or migrations; crash, restart, retry or resume behavior; concurrency; security, auth or secrets; or install and update paths. Everything else is standard.
 - Write the class and its reason into the implementer brief.
-- Hard tickets go directly to the stronger implementer model the owner approved for hard work in the policy. Standard tickets use the default implementer. If the policy approves no stronger implementer, send hard tickets to the default and say so in the status.
+- Hard tickets go directly to the stronger implementer model the owner approved for hard work in the policy. Standard tickets use the default implementer. If the policy approves no stronger implementer, or its lane is unavailable, ask the owner before dispatching the hard ticket. Do not downgrade it on your own.
 - A hard ticket's brief also carries an edge-case checklist: the failure modes the change must handle and test.
 - The guard cannot tell the classes apart. This is a skill rule, and it never goes beyond what the policy allows.
-- Read `references/implementer-brief.md` when you write a brief. It has the template, the checklist and the review-round log.
+- Read `references/implementer-brief.md` when you write a brief. It has the brief contents, the checklist and the review-round log.
 
 ## Owner decisions
 
@@ -51,7 +51,7 @@ Report status split by feature and by bug, when the owner asks for it. Keep each
 
 - Send each PR to `blind-review` for a verdict on its exact head. Fix findings with `rebase-and-fix`. After a fix or a rebase, the PR is reviewed again, and that counts as one round.
 - A low-risk change (docs only, or UI only with no data or API change) needs one reviewer. Do not add a second.
-- After a fix round, the re-review is a delta review of the fix, unless the fix changed the design. It runs in a fresh context on the same seat (model and effort) that raised the finding, and gets the earlier findings and the fix diff, never the author's reasoning. It still counts as one round toward the cap and its verdict names the new head.
+- After a fix round, the re-review is a delta review, unless the fix changed the design. It runs in a fresh context on the same seat (model and effort) that raised the finding. It gets the previous reviewed tuple, the new tuple and the earlier findings, never the author's reasoning, and reviews every change between the two heads, including rebase and conflict resolutions. It still counts as one round toward the cap and its verdict names the new head.
 - A PR gets at most 5 review rounds, each one a review of its current head. If review 5 is not `Verdict: APPROVE`, park the PR: start no fix or further review, leave it open and unmerged, and report it to the owner with its open findings.
 - Use `council-review` only for high-impact design decisions. Seats are approved by the owner, and the council works blind first, then discusses, then reaches consensus over rounds.
 - For UI changes, run `browser-verify` on the exact head before the verdict.

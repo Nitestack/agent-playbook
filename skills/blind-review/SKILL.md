@@ -12,8 +12,8 @@ A reviewer checks one exact head and reports defects only. It works from a fresh
 Give the reviewer only these:
 
 - the tuple: the PR number, the base SHA and the head SHA;
-- the scope: the linked issue's acceptance criteria and non-goals;
-- the prior findings, when this is a re-review.
+- the scope: the acceptance criteria and non-goals of every linked issue;
+- the prior findings and the previous reviewed tuple, when this is a re-review.
 
 Never give the reviewer the implementer's self-assessment, the PR's prose claims, earlier guesses, or the author's transcript. The reviewer reads the code itself at the exact head. Run it in a fresh context, and use a role whose tool deny list blocks write tools.
 
