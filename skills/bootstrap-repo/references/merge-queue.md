@@ -12,9 +12,9 @@ Turn on **Require merge queue** in the default branch's ruleset. Recommended set
 - **Require all queue entries to pass required checks** (branch protection: **Only merge non-failing pull requests**): on. The docs say that when it is on, all pull requests must satisfy required checks to be merged. When it is off, an entry that failed checks can join a group if the group's last entry passes.
 - **Status check timeout:** how long the queue waits for CI before it treats the checks as failed. Set it above the longest required workflow's runtime, or slow but green entries get dropped.
 
-## Required workflows must run on `merge_group`
+## Required checks must report on the merge-group commit
 
-Without this, the required checks never report on the queue's temporary branch, and every entry is removed when the status check timeout expires. Every workflow that provides a required check needs the trigger:
+Without this, the required checks never report on the queue's temporary branch, and every entry is removed when the status check timeout expires. Every GitHub Actions workflow that provides a required check needs the trigger (other CI systems run on pushes to `gh-readonly-queue/<base>` and report on that commit):
 
 ```yaml
 on:
