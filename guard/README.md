@@ -44,7 +44,7 @@ Spawn tools are matched by base name: the part after the last `__`, so `mcp__<se
 | role | `role` for `delegate_task`; `subagent_type` for `Agent` and `Task`; `agent_type` for `spawn_agent`; a `create_threads` child's own `role` when it has one; `default` for every other spawn tool | `default` |
 | provider | `target.providerInstanceId` (`delegate_task`); `modelSelection.instanceId` (`t3_thread_launch`); the same two keys on each `create_threads` child; top-level `providerInstanceId` (`request_model_lane`). The other spawn tools have no provider field | matches only a `*` provider glob |
 | model | `target.model` or `modelSelection.model`; top-level `model` for `spawn_agent`, `Agent` and `Task` | `inherit` |
-| effort | `options` inside `target` or `modelSelection`, as an object or an array of `{"id", "value"}`; top-level `reasoning_effort` (`spawn_agent`) | matches only entries that omit `effort` |
+| effort | `options` inside `target` or `modelSelection`, as an object or an array of `{"id", "value"}`, under the key `effort`, `reasoningEffort` or `thought_level`; top-level `reasoning_effort` (`spawn_agent`) | matches only entries that omit `effort` |
 
 **Where each tool keeps its selections.** The guard reads a spawn call only at the locations its tool defines. It does not walk the whole call.
 

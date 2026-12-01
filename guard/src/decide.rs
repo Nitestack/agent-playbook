@@ -210,8 +210,9 @@ fn role_of<'a>(base: &str, input: &'a Value) -> &'a str {
 }
 
 /// Options may be an object (`{"effort": "high"}`) or an array of `{"id", "value"}`.
+/// The key is `effort`, `reasoningEffort` or `thought_level` (Antigravity).
 fn option_effort(options: &Value) -> Option<String> {
-    const KEYS: [&str; 2] = ["effort", "reasoningEffort"];
+    const KEYS: [&str; 3] = ["effort", "reasoningEffort", "thought_level"];
     match options {
         Value::Object(map) => KEYS.iter().find_map(|k| map.get(*k).and_then(scalar)),
         Value::Array(items) => items.iter().find_map(|item| {
@@ -281,6 +282,17 @@ mod tests {
         assert_eq!(efforts("delegate_task", &object), vec![Some("low".into())]);
         assert_eq!(efforts("delegate_task", &array), vec![Some("high".into())]);
         assert_eq!(efforts("delegate_task", &none), vec![None]);
+    }
+
+    #[test]
+    fn effort_reads_thought_level_options() {
+        let object = json!({"target": {"options": {"thought_level": "medium"}}});
+        let array = json!({"target": {"options": [{"id": "thought_level", "value": "low"}]}});
+        assert_eq!(
+            efforts("delegate_task", &object),
+            vec![Some("medium".into())]
+        );
+        assert_eq!(efforts("delegate_task", &array), vec![Some("low".into())]);
     }
 
     #[test]
