@@ -33,6 +33,35 @@ The skills and templates are Markdown and need nothing. The guard is a single Ru
 
 ## Install with Nix
 
+### Home Manager
+
+Add `inputs.agent-playbook.url = "github:<owner>/<repo>";` to your flake (leave `flake` enabled).
+In your Home Manager configuration, where `inputs` is in scope:
+
+```nix
+{
+  imports = [ inputs.agent-playbook.homeManagerModules.default ];
+
+  programs.agent-playbook = {
+    enable = true;
+    skills.agentSkills.enable = true; # only when agent-skills-nix is imported
+    hooks.claude.enable = true;
+    hooks.codex.enable = true;
+    policy.allow = [
+      { role = "implementation"; provider = "<lane>"; model = "<model>"; effort = [ "high" ]; class = "standard"; }
+    ];
+  };
+}
+```
+
+Both hooks default to enabled. Enable Home Manager's `programs.claude-code` to apply the Claude settings, and review and trust the Codex hook when prompted. If you already have an unmanaged `~/.codex/hooks.json`, move it aside or disable the Codex integration to manage it yourself. Set `hooks.codex.force = true` only to replace it.
+
+Set `policyFile = ./policy.toml;` instead of `policy` to use an existing file. Home Manager installs a read-only store copy at `~/.config/agent-playbook/policy.toml`. The registered guard validates it at build time, and agents cannot edit the store copy in place. If you use a custom `xdg.configHome`, point `PLAYBOOK_POLICY` at the installed file when launching your agents. With an empty `policy` and no `policyFile`, the module installs no policy, and the guard exits 0 if no policy file exists.
+
+To install skills through agent-skills-nix, also enable `programs.agent-skills` and its desired targets. Without that integration, `programs.agent-playbook.skills.path` gives you the store path to link skills yourself.
+
+### Manual skill links
+
 Add the playbook as a non-flake input and pass it to your Home Manager configuration (for example with `extraSpecialArgs = { inherit agent-playbook; };`):
 
 ```nix

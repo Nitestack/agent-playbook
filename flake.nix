@@ -13,8 +13,16 @@
         "aarch64-darwin"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      homeManagerModule = import ./nix/hm-module.nix { inherit self; };
     in
     {
+      homeManagerModules = {
+        default = homeManagerModule;
+        agent-playbook = homeManagerModule;
+      };
+
+      checks = forAllSystems (pkgs: import ./nix/hm-checks.nix { inherit self pkgs; });
+
       packages = forAllSystems (
         pkgs:
         let

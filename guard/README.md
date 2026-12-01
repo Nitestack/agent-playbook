@@ -9,6 +9,8 @@ It does not parse shell commands, screen Bash arguments, or count concurrency. S
 
 ## Install
 
+To install the guard and register its hooks declaratively, use the [Home Manager module](../README.md#home-manager).
+
 Nix (needs flakes):
 
 ```sh
@@ -21,7 +23,7 @@ Cargo (needs a Rust toolchain):
 cargo install --path guard
 ```
 
-Either puts `playbook-guard` on `PATH`. Both are the only ways to get the binary; there is no release download yet.
+Either puts `playbook-guard` on `PATH`. There is no release download yet.
 
 ## Policy
 
