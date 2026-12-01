@@ -34,6 +34,7 @@ Read `references/REVIEW.template.md` and `references/stack-packs.md`.
    - **Existing repo:** append `.spikes/` in its own commit. Then check it from the repo root and from a linked worktree: `git check-ignore -q .spikes/probe` must succeed in both. Do not use `.git/info/exclude` instead. It is local to the clone and does not travel with the repo.
    - **Tier 2 repo:** the `.gitignore` change is a policy path and needs the owner's signed approval on the exact head.
 5. **Merge route:** `publish-pr` lands PRs through the default branch's merge queue if it has one, and otherwise by squash merge with the expected head SHA. Read the default branch's rules (`gh api --hostname <host> repos/<owner>/<repo>/rules/branches/<default>`, with the target repository's forge host) and note whether it has a merge queue and whether it allows squash merges. Write the route into `AGENTS.md`. A repository with no merge queue that does not allow squash merges is incompatible with `publish-pr`. Report it to the owner and do not pick another merge method.
+6. **Merge queue settings (only when the default branch has a queue):** build concurrency above 1 so entries test in parallel, squash as the only method, and the `merge_group` trigger on every required CI workflow, or the queue waits forever. Read `references/merge-queue.md` for the settings and the one-queue-per-branch note.
 
 ## Tier 2: multi-host publishing (only when several hosts publish)
 
