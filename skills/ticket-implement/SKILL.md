@@ -14,24 +14,28 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 3. Check whether the ACs already hold on the base.
    - **All ACs already hold:** stop with the terminal exit `ALREADY_SATISFIED`. Report it with the base SHA and the exact test output that proves each AC. Open no PR, not even an empty or synthetic one.
    - **Some ACs hold:** make no synthetic diff for them. Pin each with a test, or cite the existing test and its output on the head SHA.
-4. If an ambiguity affects scope, the data model, dependencies, credentials or a non-goal, stop and report `BLOCKED: <question and proposal>`. Small, reversible choices go under PR Assumptions.
+4. If the design depends on an environment assumption, such as a host being reachable or a config file being loaded, check it with a quick probe before you build on it.
+5. If an ambiguity affects scope, the data model, dependencies, credentials or a non-goal, stop and report `BLOCKED: <question and proposal>`. Small, reversible choices go under PR Assumptions.
 
 ## 2. Red-Green TDD and Isolation
 1. Implement every AC completely and nothing beyond the ACs; never implement a Non-Goal. Reuse named helpers and standard libraries. Do not hand-write a parser or a similar mechanism where a library does the job.
 2. For each behavioral AC, write or find a test that **fails without the change** (red), then make the smallest clean change that passes it (green).
 3. Never delete, skip, mark ignored or weaken an existing test.
-4. Keep tests and manual runs in throwaway temp directories and databases, with isolated git config. Never touch user data directories or global config.
+4. Keep tests and manual runs in throwaway temp directories and databases, created fresh for each run (for example with `mktemp -d`), never at a fixed shared path, with isolated git config. Never touch user data directories or global config.
 5. Never kill, renice or stop a process you did not start, even to free resources on a shared host. On resource pressure, report it and wait or ask.
 6. If the brief lists an edge-case checklist, every item gets a test. An item that needs none gets a written reason in the PR body.
 
 ## 3. Foreground Verification
-1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0.
+1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0. Never end your turn while a command you started is still running.
 2. If you changed UI, layout or client-side flow, run `browser-verify` against the exact candidate build.
 3. Confirm every commit builds and passes on its own: linear history, no merge or fixup commits.
-4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held is pinned by a test or cites the existing test with its output on the head, and nothing causes harm on a realistic path. Fix what you find first.
+4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held is pinned by a test or cites the existing test with its output on the head, and nothing causes harm on a realistic path. Fix what you find first. Reviews most often catch these, so check them explicitly:
+   - each success test has a failing variant: an error reply, an observed value that differs from the requested one, a second version of the input;
+   - no secret or key path ends up in error text, logs or stored records, and no other input does unless a criterion requires it; a test puts a marker value in each such input to prove it;
+   - the existing tests of every caller whose behaviour the change touches still pass.
 
 ## 4. Commit, Push and Exact-SHA PR Handoff
-1. Make a few clean, **signed** Conventional Commits. Never use `--no-verify` or `--no-gpg-sign`. If you rebase onto `origin/<default>`, rerun the gate after the final rebase.
+1. Make a few clean, **signed** Conventional Commits. Never use `--no-verify` or `--no-gpg-sign`, and never switch hooks or signing off through config, such as `core.hooksPath` or `commit.gpgsign=false`. If signing fails, stop and report it; never commit unsigned. If you rebase onto `origin/<default>`, rerun the gate after the final rebase.
 2. **Tier 0 and 1:** push the feature branch. **Tier 2:** do not push; workers hold no push credentials. Hand the publisher the branch and the exact head SHA, and it pushes. Once the branch is on the remote, open or update the PR against `<default>` with:
    - `Closes #N`, one line per issue
    - the exact `base_oid` and `head_oid` (40-character SHAs)
