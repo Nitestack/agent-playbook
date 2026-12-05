@@ -21,7 +21,7 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 - Bundle small related tickets that touch the same area into one PR. The brief, the PR (one `Closes #N` line per issue) and the review scope list every bundled issue and its acceptance criteria. A bundle is `hard` if any of its tickets is hard.
 - Before starting parallel work, check whether two tickets touch the same module. If they do, sequence them or bundle them.
-- Keep each PR to about 400 changed lines. Slice a larger ticket into several PRs. Review quality drops on large diffs. Send a PR of about twice that size back to be split before it goes to review.
+- Keep each PR to about 400 changed lines. Slice a larger ticket into several PRs. Review quality drops on large diffs. Send a PR with more than 800 changed lines (additions plus deletions, as `git diff --shortstat <base> <head>` counts them) back to be split before it goes to review.
 - When parallel tickets each add a migration or another numbered file, assign each ticket its number in the brief, so they do not collide.
 - Prefer an existing library over a new hand-written mechanism, such as a parser. A new mechanism inside a PR is where review loops come from: each round finds its next edge case.
 - While the current slice runs, draft the acceptance criteria for the next slice, so it can start without an idle gap. The owner approves them as usual.

@@ -31,7 +31,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 3. Confirm every commit builds and passes on its own: linear history, no merge or fixup commits.
 4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held is pinned by a test or cites the existing test with its output on the head, and nothing causes harm on a realistic path. Fix what you find first. Reviews most often catch these, so check them explicitly:
    - each success test has a failing variant: an error reply, an observed value that differs from the requested one, a second version of the input;
-   - no secret, key path or raw input ends up in error text, logs or stored records, and a test puts a marker value in each such field to prove it;
+   - no secret or key path ends up in error text, logs or stored records, and no other input does unless a criterion requires it; a test puts a marker value in each such input to prove it;
    - the existing tests of every caller whose behaviour the change touches still pass.
 
 ## 4. Commit, Push and Exact-SHA PR Handoff
