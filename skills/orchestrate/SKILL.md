@@ -12,14 +12,16 @@ The orchestrator dispatches and decides. It does not write the product code itse
 - Use subagents, not top-level threads. Settle every spawned thread when its work is done.
 - Spawn only the models, efforts and provider lanes the owner approved in the policy. The guard denies anything else. Pass the `role` on every spawn so the guard can match it; a spawn without a role is checked as `default`. Implementation spawns always use the `implementation` role.
 - At most one Opus-class seat at a time, and only at the effort the owner approved.
-- When a spawn is denied, do not work around it. Ask the owner in the decisions chat. Never ask the owner to disable the guard.
+- When a spawn is denied, do not work around it. Never give a task a role that does not describe it, such as a design task labelled `review`, to pass the guard. Use another placement the policy already allows, or report the ticket as blocked and ask the owner for an allow entry in the decisions chat. Never ask the owner to disable the guard.
 - Research existing tools and libraries before building anything new.
-- Spread load across hosts by priority. Use no fixed concurrency caps: fill free capacity with ready work.
+- Place work by host load and capability, not on the worktree's host by habit. Before each dispatch, read each host's load against its core count (for example `/proc/loadavg` and `nproc`) and pick the host with the most free capacity. Do not run a gate on a host that is already saturated. A capability the task needs, such as a browser, is a hard constraint. Use no fixed concurrency caps: fill free capacity with ready work.
 
 ## Dispatch
 
 - Bundle small related tickets that touch the same area into one PR. The brief, the PR (one `Closes #N` line per issue) and the review scope list every bundled issue and its acceptance criteria. A bundle is `hard` if any of its tickets is hard.
 - Before starting parallel work, check whether two tickets touch the same module. If they do, sequence them or bundle them.
+- Keep each PR to about 400 changed lines. Slice a larger ticket into several PRs. Review quality drops on large diffs.
+- Prefer an existing library over a new hand-written mechanism, such as a parser. A new mechanism inside a PR is where review loops come from: each round finds its next edge case.
 - While the current slice runs, draft the acceptance criteria for the next slice, so it can start without an idle gap. The owner approves them as usual.
 
 ## Implementer choice
@@ -34,7 +36,9 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 ## Owner decisions
 
-- Ask only real decisions, and only when the answer changes what happens next. Ask a few short questions at a time, and put them only in the dedicated decisions chat.
+- Ask the owner only about architecture, new libraries or dependencies, and deviations from an accepted spec, and allow entries for spawns the guard denied. Decide everything else yourself, record the decision with its reason, and act on it.
+- Batch the questions, a few short ones at a time, and put them only in the dedicated decisions chat.
+- A reversible process question you still need to ask gets a default that applies after about one hour without an answer. Say the default and the time in the question. Architecture, new libraries, spec deviations and allow entries never take a default: they wait for the owner.
 - List each open decision on its own, with its options, lettered. Never replace the list with a summary.
 - Explain every issue number, abbreviation and acceptance-criterion label in plain words. Write "issue #<N>, the fourth acceptance criterion (<what it requires>)", not "AC4".
 - Give only the context needed to decide. Leave out background that does not change the choice.
@@ -42,18 +46,27 @@ The orchestrator dispatches and decides. It does not write the product code itse
 - A result that deviates from an accepted acceptance criterion or spec is the owner's decision. Neither the orchestrator nor a design or code reviewer may approve the deviation. Ask the owner.
 - Record each owner decision verbatim, with the owner's words and where they came from. Never claim the owner said something they did not. If you are unsure what they meant, ask again.
 - Reply in the owner's language, and keep replies short.
-- Silence is not consent. A change waits until the owner answers.
+- Silence is not consent. Apart from the stated default of a reversible process question, a change waits until the owner answers.
 
 ## Status
 
-Report status split by feature and by bug, when the owner asks for it. Keep each line short: what changed, what is blocked, and what needs a decision. Include, for standard and hard PRs separately, the number of PRs and the review rounds per PR, so the owner can see whether the stronger implementer pays off.
+Report status split by feature and by bug, when the owner asks for it. Keep each line short: what changed, what is blocked, and what needs a decision.
+
+- Lead with the feature PRs merged since the last report. Merged features are the measure of progress. Do process work only when it unblocks a feature merge.
+- Escalate a feature PR that has not moved for two hours: say where it is stuck and what would unblock it.
+- Include, for standard and hard PRs separately, the number of PRs and the review rounds per PR, so the owner can see whether the stronger implementer pays off.
+- Include each reviewer model's refuted share: the refuted blockers out of all blockers it raised. That is its false-positive rate.
+- Give durations only as measured, per step (for example a review, a fix round with its gate, a queue run). Never present an estimate as a measurement.
 
 ## Review and publish
 
-- Send each PR to `blind-review` for a verdict on its exact head. Fix findings with `rebase-and-fix`. After a fix or a rebase, the PR is reviewed again, and that counts as one round.
+- Send each PR to `blind-review` for a verdict on its exact head. Fix confirmed blockers with `rebase-and-fix`. After a fix, the PR is reviewed again. After a rebase, it is reviewed again unless the verdict carries over (`publish-pr`).
 - A low-risk change (docs only, or UI only with no data or API change) needs one reviewer. Do not add a second.
-- After a fix round, the re-review is a delta review, unless the fix changed the design. It runs in a fresh context on the same seat (model and effort) that raised the finding. It gets the previous reviewed tuple, the new tuple and the earlier findings, never the author's reasoning, and reviews every change between the two heads, including rebase and conflict resolutions. It still counts as one round toward the cap and its verdict names the new head.
-- A PR gets at most 5 review rounds, each one a review of its current head. If review 5 is not `Verdict: APPROVE`, park the PR: start no fix or further review, leave it open and unmerged, and report it to the owner with its open findings.
+- After a fix round, the re-review is a delta review. A fix that changes the design is reviewed in full as part of that delta. It runs in a fresh context on the same seat (model and effort) that raised the blocker. It gets the previous reviewed tuple, the new tuple and the earlier blockers, never the author's reasoning, and reviews every change between the two heads, including rebase and conflict resolutions. Its verdict names the new head.
+- Before a fix round, have a fresh verifier check each `BLOCKER`, by an executable check where possible: does the line exist, does the named test or reproduction fail. A narrow check like this can run under the `test` role. A blocker is refuted only by evidence against it, such as the named test passing or a guard that prevents the scenario; record it on the PR and do not fix it. A blocker the verifier can neither confirm nor refute, for example because it cannot reach the platform, stays open and goes to the judge. If every blocker of a verdict is refuted, post `Verdict: APPROVE` for that head with the refuted IDs and the evidence against each.
+- When the implementer disputes a blocker, one judge decides from the evidence. A dispute does not start another review round.
+- Record every finding with its ID, the reviewer seat (model and effort) and its outcome: fixed, refuted or deferred. Notes are deferred into one follow-up issue per PR.
+- A PR gets at most 2 fix rounds. If a confirmed blocker is still open after the second, give one last fix round to the implementer for hard tickets. If a confirmed blocker is still open after that, park the PR: leave it open and unmerged, and report it to the owner with its open blockers.
 - Use `council-review` only for high-impact design decisions. Seats are approved by the owner, and the council works blind first, then discusses, then reaches consensus over rounds.
 - For UI changes, run `browser-verify` on the exact head before the verdict.
 - A PR that is green and has a verdict on its exact head goes to `publish-pr`. Finished PRs go to the merge queue where the repo has one.

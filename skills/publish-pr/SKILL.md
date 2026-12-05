@@ -13,7 +13,7 @@ Check these against live state, and stop at the first one that fails:
 
 1. The PR is open and its head is the exact expected SHA (a full 40-character SHA). Never accept a branch name or `HEAD` as the input.
 2. CI is green on that head.
-3. A verdict comment with `Verdict: APPROVE` names that head SHA, and it is the newest verdict for that head. A later `REQUEST_CHANGES` for the same head blocks the publish.
+3. A verdict comment with `Verdict: APPROVE` names that head SHA, directly or as a carry-over (below), and it is the newest verdict for that head. A later `REQUEST_CHANGES` for the same head blocks the publish.
 4. The publisher is the orchestrator or a dedicated publish run. Workers never merge.
 
 Use the PR's own host and repository, from its URL. Never use a different default forge.
@@ -22,6 +22,18 @@ Use the PR's own host and repository, from its URL. Never use a different defaul
 
 - If the PR is not mergeable because the base has moved and it conflicts, send it to `rebase-and-fix`. Do not rebase it here.
 - A PR with a failing check or a `REQUEST_CHANGES` verdict on its head does not publish. Route it back to review or to `rebase-and-fix`.
+
+## Carry-over after a clean rebase
+
+An `APPROVE` on the old head carries over to the rebased head when all of these hold:
+
+- the newest verdict on the old head is `APPROVE`; a later `REQUEST_CHANGES` on it blocks the carry-over;
+- the rebase had no conflicts, and no commit was added, removed or edited;
+- `git range-diff <old_base>..<old_head> <new_base>..<new_head>` marks every commit as identical (`=`);
+- no file changed on the default branch between the two bases is also changed by the PR (compare `git diff --name-only <old_base> <new_base>` with `git diff --name-only <new_base> <new_head>`);
+- the default branch's changes touch nothing the PR's code reads, calls or is configured by, such as a shared module, a schema or a configuration file. Disjoint file lists alone do not show this. If in doubt, review again.
+
+If they hold, post one PR comment whose first line is `Verdict: APPROVE`, followed by `Head: <new head SHA>`, `Carried over from: <old head SHA>`, and the range-diff, file-overlap and dependency check results. If any condition fails, the new head needs a new review. CI and the merge queue still run on the new head. An approval the forge ties to a head, such as a required approving review, does not carry over.
 
 ## Merge
 
