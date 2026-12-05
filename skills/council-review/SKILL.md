@@ -24,8 +24,8 @@ Keep the relayed text in the moderator's own working notes and delete it when th
 ## Evidence and triage
 
 - Never adopt a finding because a seat raised it. Check each factual claim against the code, the docs or the live system first.
-- A `HIGH` or `MED` finding needs evidence: a probe, a failing test, or a named call path with concrete inputs and the wrong result. Without it, it is an open question.
-- Reject speculative or out-of-scope points with a short factual reason. Do not reject a `HIGH` as out of scope; take a scope objection to the owner.
+- A blocking finding needs evidence: a probe, a failing test, or a named call path with concrete inputs and the wrong result. Without it, it is an open question. Agreement is not evidence: one executable check outweighs any number of seats that agree.
+- Reject speculative or out-of-scope points with a short factual reason. Do not reject a blocking finding as out of scope; take a scope objection to the owner.
 - Revisions start a new round on the revised artifact. Every seat re-checks the changed parts, and the moderator confirms that each earlier blocking finding is resolved.
 
 ## Stopping

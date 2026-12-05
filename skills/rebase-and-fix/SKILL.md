@@ -5,7 +5,7 @@ description: Apply review findings to an existing PR, resolve conflicts and renu
 
 # Rebase and Fix
 
-Use this for an existing PR that needs review fixes, conflict resolution or a rebase. After any fix or rebase, the PR is reviewed again on its new head, and that counts as one round.
+Use this for an existing PR that needs review fixes, conflict resolution or a rebase. After a fix, the PR is reviewed again on its new head. After a rebase only, it is reviewed again unless the verdict carries over (`publish-pr`, Carry-over).
 
 ## 1. Check the state first
 
@@ -16,12 +16,12 @@ Use this for an existing PR that needs review fixes, conflict resolution or a re
 
 ## 2. Apply the findings
 
-For each numbered finding, either:
+Fix only the blockers the orchestrator confirmed. Notes go to the PR's follow-up issue, not into this fix. For each confirmed blocker, either:
 
 - fix the root cause, with a regression test that fails before the fix; or
-- record a concrete technical objection if the finding is factually wrong.
+- record a concrete technical objection if the blocker is factually wrong. One judge decides it from the evidence; it does not start another review round.
 
-Keep the scope to the ticket's acceptance criteria and the findings. Do no unrelated refactoring.
+Keep the scope to the ticket's acceptance criteria and the blockers. Do no unrelated refactoring.
 
 - **Never weaken a test.** Do not weaken, skip, `.only`-narrow or delete a test, assertion or fixture to get green. If a test is itself wrong, record an objection and leave the decision to the owner.
 - **Test gaps change tests.** Fix a missing-test finding in test code, or through a seam that leaves production behaviour identical.
@@ -41,8 +41,8 @@ Keep the scope to the ticket's acceptance criteria and the findings. Do no unrel
 1. Push with a lease on the old head, never a plain force:
    `git -C "<worktree>" push --force-with-lease="refs/heads/<branch>:<old_head_sha>" origin <branch>`.
 2. Return a short handoff: the old and new base and head SHAs, each finding with `FIXED (<sha>)` or `NO-FIX (<reason>)`, the sweep hits with their dispositions, and the gate's exit status on the new head.
-3. The PR goes back to review. Its new head needs a new verdict before it can publish.
+3. After a fix, the PR goes back to review, and its new head needs a new verdict before it can publish. After a rebase with no fix, report whether the rebase had conflicts and the `git range-diff` result, so the orchestrator can check the carry-over (`publish-pr`).
 
 ## Round cap
 
-A round is one review of the PR's current head. Count rounds per PR, starting with its first review. A PR gets at most 5 rounds. If review 5 is not `Verdict: APPROVE`, park the PR: start no fix and no further review, leave it open and unmerged, and report it to the owner with its open findings per round. The owner decides what happens next.
+A PR gets at most 2 fix rounds. If a confirmed blocker is still open after the second, the orchestrator gives one last fix round to the implementer for hard tickets. If a confirmed blocker is still open after that, park the PR: start no further fix or review, leave it open and unmerged, and report it to the owner with its open blockers. The owner decides what happens next.

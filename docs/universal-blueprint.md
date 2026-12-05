@@ -37,8 +37,8 @@ The guard stops a well-meaning agent from drifting. It is not a defense against 
 ## 3. Independent review
 
 - **Context, not vendor:** an independent reviewer starts with a fresh context, has read-only tools, and checks one exact head. The same provider as the author is enough.
-- **Inputs:** the reviewer gets the PR tuple (PR, base SHA, head SHA), the scope (acceptance criteria and non-goals) and the prior findings. It never gets the author's self-assessment or the author's transcript. See `skills/blind-review`.
-- **Verdict:** a plain PR comment, `Verdict: APPROVE` or `Verdict: REQUEST_CHANGES`, that names the head SHA. A verdict counts only for the head it names, so a new head needs a new review.
+- **Inputs:** the reviewer gets the PR tuple (PR, base SHA, head SHA), the scope (acceptance criteria and non-goals) and, on a re-review, the earlier blockers. It never gets the author's self-assessment or the author's transcript. See `skills/blind-review`.
+- **Verdict:** a plain PR comment, `Verdict: APPROVE` or `Verdict: REQUEST_CHANGES`, that names the head SHA. Only a `BLOCKER` (with `file:line`, failure scenario, broken contract and reproduction) leads to `REQUEST_CHANGES`; everything else is a note for a follow-up issue. A verdict counts only for the head it names, so a new head needs a new review, unless a clean rebase carries it over (`skills/publish-pr`).
 - **Councils:** high-impact design decisions use `skills/council-review`: owner-approved seats work blind first, then discuss, then reach consensus.
 
 ## 4. Publishing (Tier 2)
