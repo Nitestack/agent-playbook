@@ -26,4 +26,4 @@ For each class, report the number of PRs and the average review rounds per PR, n
 
 ## Finding log
 
-Keep one line per finding: the PR, the finding ID, the reviewer seat (model and effort), its severity and its outcome (`fixed`, `refuted` or `deferred`). Add the verifier's evidence for a refuted blocker. From this log, report each reviewer model's refuted share of the blockers it raised. Without the refuted outcomes, a reviewer's false-positive rate cannot be measured, so record them every time.
+Keep one line per finding: the PR, the round and head it was raised on, the finding ID, the reviewer seat (model and effort), its severity and its outcome (`fixed`, `refuted` or `deferred`). Update that line when the outcome changes, and add the evidence for a refuted blocker. From this log, report each reviewer model's refuted share of the blockers it raised. Without the refuted outcomes, a reviewer's false-positive rate cannot be measured, so record them every time.

@@ -27,9 +27,11 @@ Use the PR's own host and repository, from its URL. Never use a different defaul
 
 An `APPROVE` on the old head carries over to the rebased head when all of these hold:
 
+- the newest verdict on the old head is `APPROVE`; a later `REQUEST_CHANGES` on it blocks the carry-over;
 - the rebase had no conflicts, and no commit was added, removed or edited;
 - `git range-diff <old_base>..<old_head> <new_base>..<new_head>` marks every commit as identical (`=`);
-- no file changed on the default branch between the two bases is also changed by the PR (compare `git diff --name-only <old_base> <new_base>` with `git diff --name-only <new_base> <new_head>`).
+- no file changed on the default branch between the two bases is also changed by the PR (compare `git diff --name-only <old_base> <new_base>` with `git diff --name-only <new_base> <new_head>`);
+- the default branch's changes touch nothing the PR's code reads, calls or is configured by, such as a shared module, a schema or a configuration file. Disjoint file lists alone do not show this. If in doubt, review again.
 
 If they hold, post one PR comment whose first line is `Verdict: APPROVE`, followed by `Head: <new head SHA>`, `Carried over from: <old head SHA>`, and the range-diff and overlap results. If any condition fails, the new head needs a new review. CI and the merge queue still run on the new head. An approval the forge ties to a head, such as a required approving review, does not carry over.
 

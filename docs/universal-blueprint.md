@@ -29,7 +29,7 @@ Stack-specific skills (a framework, a language's build tool, a deploy stack) liv
 
 - **Subagents, not threads:** an orchestrator splits one milestone slice, dispatches subagents for ticket work and review, and publishes finished PRs. It does not write product code itself. See `skills/orchestrate`.
 - **Owner controls:** the owner decides which model, effort and provider lane each role may start. The `playbook-guard` binary (`guard/`) enforces that as a spawn allowlist with an optional `until` time per entry, and can deny tools per role. A spawn that no entry allows is denied. The guard reads only hook JSON, never shell commands, and exits 0 when no policy file exists.
-- **Rules as skill text:** the rest is in the skills. Ask the owner only short questions in a decisions chat. Never ask the owner to disable the guard. Record owner decisions verbatim. Cap a PR at five review rounds; if review 5 is not an approval, park it.
+- **Rules as skill text:** the rest is in the skills. Ask the owner only short questions in a decisions chat, and only about architecture, new libraries, spec deviations and guard allow entries. Never ask the owner to disable the guard. Record owner decisions verbatim. A PR gets at most two fix rounds and one last round by the hard-ticket implementer, then it is parked (`skills/orchestrate`).
 - **Unattended work:** an orchestrator works without waiting for the owner unless a decision blocks it. It hands off to a fresh context gradually, without interrupting running work.
 
 The guard stops a well-meaning agent from drifting. It is not a defense against a determined adversary; the hard boundaries are the credential and publishing boundaries in Tier 2.
@@ -45,7 +45,7 @@ The guard stops a well-meaning agent from drifting. It is not a defense against 
 
 - **No push credentials on workers.** Workers commit locally and read from the remote. They hand the publisher the branch and the expected head SHA; a single publisher identity, serialized by one lock, performs every push, feature branches included.
 - **Publish only a green, reviewed head.** CI is green on the exact head, and a verdict comment approves that head. The PR then goes to the merge queue where the repository has one, enqueued with the expected head SHA. Otherwise it is squash-merged with the expected head SHA, so the forge refuses the merge if the head moved. See `skills/publish-pr`.
-- **Re-review after changes.** A fix or a rebase makes a new head, which is reviewed again. `skills/rebase-and-fix` counts each such review as one round.
+- **Re-review after changes.** A fix makes a new head, which is reviewed again. A rebase does too, unless the approval carries over under the conditions in `skills/publish-pr`.
 - **Owner gate:** changes to CI, build, lint, ignore, lockfile, toolchain or agent-instruction files need the owner's signed approval on the exact head.
 
 ## 5. Host admission and containment

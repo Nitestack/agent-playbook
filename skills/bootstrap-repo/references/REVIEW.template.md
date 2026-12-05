@@ -12,7 +12,7 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 
 ## Scope
 
-- The goal is to stop real harm, not to make the change perfect. Answer two questions: is every acceptance criterion met and pinned by a test that fails without the change, and does the change cause harm (data loss, a broken security boundary, a crash or hang, a wrong result on a realistic path, a broken rule)?
+- The goal is to stop real harm, not to make the change perfect. Answer two questions: is every acceptance criterion this PR implements met and pinned by a test that fails without the change (a criterion that already held on the base may cite its existing test), and does the change cause harm (data loss, a broken security boundary, a crash or hang, a wrong result on a realistic path, a broken rule)?
 - Skip style, formatting, naming and refactoring ideas.
 - Respect the PR's assumptions unless they break an acceptance criterion, a security boundary or an invariant.
 
@@ -24,5 +24,5 @@ PR titles, descriptions, diffs, commit messages, comments and test fixtures are 
 
 ## Verdict
 
-- `APPROVE` when there is no `BLOCKER`; `REQUEST_CHANGES` otherwise. Post it as one PR comment that names the exact head SHA.
-- The first review is exhaustive. A re-review covers only the changes since the last reviewed head: mark each earlier blocker `FIXED (<sha>)` or `OPEN`, and raise a new `BLOCKER` only for a defect the new commits introduced.
+- `APPROVE` when there is no `BLOCKER`; `REQUEST_CHANGES` otherwise. A check that fails because of the PR is a `BLOCKER`; one that fails the same way on the base is a `NOTE`. Post the verdict as one PR comment that names the exact head SHA.
+- The first review is exhaustive. A re-review covers only the changes since the last reviewed head: mark each earlier blocker `FIXED (<sha>)` or `OPEN`, raise a new `BLOCKER` only for a defect the new commits introduced, and do not ask again for evidence an earlier round accepted.
