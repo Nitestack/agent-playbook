@@ -28,7 +28,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0.
 2. If you changed UI, layout or client-side flow, run `browser-verify` against the exact candidate build.
 3. Confirm every commit builds and passes on its own: linear history, no merge or fixup commits.
-4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held cites its existing test, and nothing causes harm on a realistic path. Fix what you find first.
+4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held is pinned by a test or cites the existing test with its output on the head, and nothing causes harm on a realistic path. Fix what you find first.
 
 ## 4. Commit, Push and Exact-SHA PR Handoff
 1. Make a few clean, **signed** Conventional Commits. Never use `--no-verify` or `--no-gpg-sign`. If you rebase onto `origin/<default>`, rerun the gate after the final rebase.
