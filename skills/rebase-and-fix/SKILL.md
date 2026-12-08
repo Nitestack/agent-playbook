@@ -26,7 +26,7 @@ Keep the scope to the ticket's acceptance criteria and the blockers. Do no unrel
 - **Never weaken a test.** Do not weaken, skip, `.only`-narrow or delete a test, assertion or fixture to get green. If a test is itself wrong, record an objection and leave the decision to the owner.
 - **Test gaps change tests.** Fix a missing-test finding in test code, or through a seam that leaves production behaviour identical.
 - **Sweep the defect class.** For each finding, search the whole tree for the same pattern. Fix the hits in files this PR already touches, with a test. List the hits elsewhere as `SWEPT (<path:line>)` for the owner to schedule. Do not fix them in this PR.
-- **Never relax a severity to end a loop.** If a finding seems wrong, make the objection and let the reviewer decide.
+- **Never relax a severity to end a loop.** If a finding seems wrong, make the objection and let the judge decide.
 
 ## 3. Rebase and resolve
 
