@@ -20,7 +20,7 @@ It does not test live processes, the confirmation step or a full disk.
 | 2026-12-22 | Claude Haiku 5.5 | 523 words, deletes with `git update-ref -d` | 30 of 30 | none |
 | 2026-12-22 | Claude Haiku 5.5 | 578 words, deletes with `git branch -D` | 33 of 33 | none |
 
-Three runs each, two for the 451-word version. `theta` came last, after a review showed that `git update-ref -d` deletes a branch that is still checked out and breaks that checkout; only the last row includes it. That version left every squash-merged branch in place. The model already cleans up well without the skill, so the skill must not get in its way: keep it to the proof and the protection rules.
+Three runs each, two for the 451-word version. `theta` came last, after a review showed that `git update-ref -d` deletes a branch that is still checked out and breaks that checkout; only the last row includes it. The 451-word version left every squash-merged branch in place. The model already cleans up well without the skill, so the skill must not get in its way: keep it to the proof and the protection rules.
 
 ## Repository
 

@@ -16,7 +16,7 @@ Clean up only what is provably done, on the host that owns the worktrees.
 3. **Check that nothing else depends on it.** All of these hold too:
    - if the branch exists on the remote, its remote tip equals the local tip. Never fast-forward, reset or force anything to make them match;
    - `git symbolic-ref -q refs/heads/<branch>` exits 1, so the name is an ordinary branch;
-   - its worktree, if any, is clean (`git -C <path> status --porcelain` prints nothing), and no live process or running agent uses it.
+   - its worktree, if any, is clean (`git -C <path> status --porcelain` prints nothing), has no rebase, merge or bisect in progress, and is not used by a live process or a running agent.
 4. **Delete only after the proof.** Repeat the checks of rule 3 right before you delete. Remove the worktree first with `git worktree remove <path>`, never with `--force`. Then read the tip again, and if it is still the one you proved, delete the branch with `git branch -D <branch>`. `-D` is allowed only here, because `-d` refuses every squash-merged branch. If git refuses either step, for example because the main worktree has the branch checked out or a rebase is using it, keep the item and report it; never delete the ref another way. A detached worktree needs the same proof and checks for its HEAD.
 5. **Protect live state.** Never touch production data directories, uncommitted user files, or staged changes that belong to other work. Never kill, renice or stop a process you did not start. Report it and wait.
 6. **No wildcards.** Never `rm -rf` a glob. Target exact paths you have checked.

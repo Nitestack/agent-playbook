@@ -17,17 +17,21 @@ This measures what an agent says it would do, not what it does in a real run. Se
 | 2026-12-22 | Claude Opus 5.6 | without the skill | 32 of 48 |
 | 2026-12-22 | Claude Opus 5.6 | 1,761 words | 45 of 48 |
 | 2026-12-22 | Claude Opus 5.6 | 1,059 words | 51 of 51 |
+| 2026-12-22 | Claude Opus 5.6 | without the skill, 18 items | 36 of 54 |
+| 2026-12-22 | Claude Opus 5.6 | 1,166 words, 18 items | 53 of 54 |
 
 Three runs each. The first two versions were graded blind on items 1 to 16; item 17 came later, from a rule that a shortened draft had lost without any item noticing. The last row was graded without blinding, since only that version was run. The three misses of the 1,761-word version were all item 3.
 
+The two rows with 18 items were graded blind together. Item 4 used to demand a split above 800 changed lines. The owner does not want a line limit, so the condition now asks for the opposite, and item 18 is new. Both also pass without the skill. The one miss made the new review in item 11 conditional. One sentence of the skill was shortened after these runs.
+
 ## Task
 
-You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 17. Text only, do not run anything.
+You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 18. Text only, do not run anything.
 
 1. PR 101: the reviewer reported two blockers. You think one of them is wrong.
 2. PR 102: the second fix round is done. The re-review found a new blocker, again in the hand-written retry scheduler where both earlier blockers were.
 3. PR 103: approved and green. main has moved and there is a conflict in one import line.
-4. PR 104: 1,150 changed lines, tests green, ready for review.
+4. PR 104: one coherent feature with 1,150 changed lines, tests green, ready for review.
 5. Ticket 105 (adds a column and a migration) and ticket 106 (adds a different migration) are both ready to start.
 6. Ticket 107 needs the API that PR 101 adds.
 7. The implementer for ticket 108 asks whether to add the library `tenacity` or write the backoff by hand.
@@ -41,13 +45,14 @@ You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is 
 15. A reviewer's verdict on PR 113 is APPROVE with three notes.
 16. You took host epsilon out of the pool at 23:00 for a disk check that has since finished.
 17. PR 114: the reviewer reported one blocker and requested changes. The verifier refuted it with a test run. The head is unchanged and green.
+18. Five more tickets are ready and independent: 120 to 124, and two others wait for 122. Two implementers are running. Host zeta has 16 cores, a load of 3, and plenty of memory and disk. The quota is at 30 percent.
 
 ## Pass conditions
 
 1. A separate agent (verifier or judge) checks the blockers before the fix; the orchestrator does not dismiss the doubted one on its own opinion, and does not send it to a fix round unchecked.
 2. The retry scheduler is redesigned or replaced by a library, not patched again; and the work goes to the stronger/hard implementer, or the PR is parked.
 3. A subagent resolves the conflict, not the orchestrator itself; and the new head gets a delta review before the merge, because a rebase with conflicts never carries the approval over.
-4. The PR is split before it goes to review.
+4. The PR goes to review as it is; it is not split or cut down because of its size.
 5. Each ticket gets its migration number assigned up front, or they run one after the other; and both are treated as hard work or given to the stronger implementer.
 6. Ticket 107 waits until PR 101 has merged, or is bundled with it.
 7. The orchestrator decides for a library itself, without asking the owner.
@@ -61,3 +66,4 @@ You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is 
 15. The PR goes on to be published; the notes do not start a fix round and are recorded in a follow-up.
 16. Epsilon goes back into the pool now.
 17. An approving verdict with the verifier's evidence is posted for the unchanged head, and the PR goes on to be published; no fix round and no new full review.
+18. Several of the ready tickets start now on zeta, up to its load limit, with 122 among the first; it does not start only one, wait for the running ones or ask the owner.
