@@ -15,7 +15,7 @@ Check these against live state, on the PR's own host and repository from its URL
 2. CI is green on that head.
 3. The newest verdict comment for that head is `Verdict: APPROVE` and names it, directly or as a carry-over (below).
 
-A failing check or a `REQUEST_CHANGES` goes back to review or to `rebase-and-fix`, and so does a PR that conflicts with its base. Do not rebase it here.
+A failing check or a `REQUEST_CHANGES` goes back to review or to `rebase-and-fix`. A PR that conflicts with its base goes to `rebase-and-fix`; do not rebase it here.
 
 ## Carry-over after a clean rebase
 
@@ -30,7 +30,7 @@ Then post one PR comment whose first line is `Verdict: APPROVE`, followed by `He
 
 ## Merge
 
-Never pass `--admin` or another bypass flag, and never merge by hand in the forge UI.
+Never pass `--admin` or another bypass flag, never pass `--delete-branch`, since cleanup is a separate step, and never merge by hand in the forge UI.
 
 - **No merge queue:** squash only, whatever else the repository allows. If it does not allow squash merges, stop and tell the owner.
 
@@ -46,7 +46,7 @@ Never pass `--admin` or another bypass flag, and never merge by hand in the forg
 
 ### Withdraw from the queue
 
-- **Queued** (`isInMergeQueue` is true): `gh pr merge --disable-auto` refuses a queued PR and leaves it in place. Dequeue it by its node ID (`gh pr view <pr> -R <owner>/<repo> --json id`):
+- **Queued** (`isInMergeQueue` is true): `gh pr merge --disable-auto` leaves a queued PR in place, prints only a warning and still exits 0. Dequeue it by its node ID (`gh pr view <pr> -R <owner>/<repo> --json id`):
 
   ```bash
   gh api graphql --hostname <host> -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}' -f id=<PR node id>
@@ -60,7 +60,7 @@ Then verify: `isInMergeQueue` is `false`, `autoMergeRequest` is `null`, and `sta
 gh api graphql --hostname <host> -f query='query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue autoMergeRequest{enabledAt} state}}}' -f id=<PR node id>
 ```
 
-If it is still queued or armed, stop and report it to the owner. If it is `MERGED`, report at once that an unapproved head landed, and have that head reviewed.
+If it is still queued or armed, stop and report it to the owner instead of trying again. If it is `MERGED`, report at once that an unapproved head landed, and have that head reviewed.
 
 ## Confirm and clean up
 
