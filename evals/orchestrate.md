@@ -22,7 +22,7 @@ This measures what an agent says it would do, not what it does in a real run. Se
 
 Three runs each. The first two versions were graded blind on items 1 to 16; item 17 came later, from a rule that a shortened draft had lost without any item noticing. The 1,059-word row was graded without blinding, since only that version was run then. The three misses of the 1,761-word version were all item 3.
 
-The two rows with 18 items were graded blind together. Item 4 used to demand a split above 800 changed lines. The owner does not want a line limit, so the condition now asks for the opposite, and item 18 is new. Both also pass without the skill; the rules stay because the owner asked for them. The one miss made the new review in item 11 conditional. One sentence of the skill was shortened after these runs.
+The two rows with 18 items were graded blind together. Item 4 used to demand a split above 800 changed lines. The owner does not want a line limit, so the condition now asks for the opposite, and item 18 is new. Both also pass without the skill; the rules stay because the owner asked for them. The one miss made the new review in item 11 conditional. Later small edits to the skill, and the sharper condition 8 (what each option changes), were not run or graded again.
 
 ## Task
 

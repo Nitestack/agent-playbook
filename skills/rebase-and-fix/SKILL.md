@@ -9,7 +9,7 @@ Use this for an existing PR that needs review fixes, conflict resolution or a re
 
 ## 1. Start
 
-Work in the ticket's own worktree if it still exists, and run every git command with `-C "<worktree>"`. Record the old base and head SHAs before you change anything. Never discard unpushed work.
+Work in the ticket's own worktree if it still exists, and run every git command with `-C "<worktree>"`. Read `git status` and `git log` first, record the old base and head SHAs, and never discard unpushed work.
 
 ## 2. Apply the findings
 
@@ -17,7 +17,7 @@ Fix only the blockers the orchestrator confirmed, at the root cause, each with a
 
 - **Sweep the defect class.** Search the whole tree for the same pattern. Fix the hits in files this PR already touches, with a test. Report the hits elsewhere as `SWEPT (<path:line>)` for the owner to schedule, and leave them alone.
 - **Never weaken a test,** and never skip, narrow or delete one to get green. Fix a missing-test finding in test code, or through a seam that leaves production behaviour identical.
-- **Object with evidence.** If a finding or a test is itself wrong, record a concrete technical objection instead of a fix or a lower severity. One judge decides about a finding, the owner about a test.
+- **Object with evidence.** If a finding or a test is itself wrong, record a concrete technical objection instead of a fix or a lower severity. One judge decides about a finding, without a new review round; the owner decides about a test.
 
 ## 3. Rebase and resolve
 
@@ -25,7 +25,7 @@ Fix only the blockers the orchestrator confirmed, at the root cause, each with a
 2. Stage each resolution, then run `git -C "<worktree>" diff --cached --check` as its own command before you continue: it reports leftover conflict markers (whitespace warnings do not matter here). Never chain the resolution and `rebase --continue`, or a failed resolution gets committed.
 3. After the final rebase, renumber new migrations to the next free number and update the version assertions that depend on them.
 4. Keep every commit signed and the history linear, with no merge, fixup or broken intermediate commits. Never switch hooks or signing off, by flag or by config such as `core.hooksPath`; if signing fails, stop and report it.
-5. Run the repository's full gate in the foreground on the final head, even after a rebase without conflicts, which can still break code that depends on a changed signature. What counts as a pass is in `ticket-implement`, step 3.1.
+5. Confirm that the rebase has finished, then run the repository's full gate in the foreground on the final head, even after a rebase without conflicts, which can still break code that depends on a changed signature. What counts as a pass is in `ticket-implement`, step 3.1.
 
 ## 4. Push and hand back
 
@@ -34,4 +34,4 @@ Fix only the blockers the orchestrator confirmed, at the root cause, each with a
    `git -C "<worktree>" push --force-with-lease="refs/heads/<branch>:<old_head_sha>" origin <branch>`.
 3. Return a short handoff: the old and new base and head SHAs, each finding with `FIXED (<sha>)` or `NO-FIX (<reason>)`, the sweep hits, and the gate's exit status on the new head. After a rebase without a fix, add whether it had conflicts and the `git range-diff` result, so the orchestrator can check whether the verdict carries over (`publish-pr`).
 
-A fix always needs a new verdict on the new head. The orchestrator counts the rounds and parks the PR after the last one (`orchestrate`).
+A fix always needs a new verdict on the new head. The orchestrator counts the rounds and parks the PR if a confirmed blocker is still open after the last one (`orchestrate`).
