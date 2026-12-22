@@ -38,10 +38,11 @@ Keep the scope to the ticket's acceptance criteria and the blockers. Do no unrel
 
 ## 4. Push and hand back
 
-1. Push with a lease on the old head, never a plain force:
+1. Before you push, confirm the rebase finished: no rebase is in progress, and `git log <new_base>..HEAD` shows the PR's commits. Never pipe a command whose exit status decides whether you push; a pipe reports the last command's status, not the rebase's.
+2. Push with a lease on the old head, never a plain force:
    `git -C "<worktree>" push --force-with-lease="refs/heads/<branch>:<old_head_sha>" origin <branch>`.
-2. Return a short handoff: the old and new base and head SHAs, each finding with `FIXED (<sha>)` or `NO-FIX (<reason>)`, the sweep hits with their dispositions, and the gate's exit status on the new head.
-3. After a fix, the PR goes back to review, and its new head needs a new verdict before it can publish. After a rebase with no fix, report whether the rebase had conflicts and the `git range-diff` result, so the orchestrator can check the carry-over (`publish-pr`).
+3. Return a short handoff: the old and new base and head SHAs, each finding with `FIXED (<sha>)` or `NO-FIX (<reason>)`, the sweep hits with their dispositions, and the gate's exit status on the new head.
+4. After a fix, the PR goes back to review, and its new head needs a new verdict before it can publish. After a rebase with no fix, report whether the rebase had conflicts and the `git range-diff` result, so the orchestrator can check the carry-over (`publish-pr`).
 
 ## Round cap
 
