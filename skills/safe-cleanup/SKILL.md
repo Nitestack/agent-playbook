@@ -9,7 +9,7 @@ Clean up only what is provably done. Run it on the host that owns the worktrees,
 
 ## Rules
 
-1. **Inventory and confirm first.** Measure sizes with `du -sh`, sort largest first, and compare their total with the used space `df` reports. If a large share is unaccounted for, find it before you choose what to delete. Show each item's merge status and last-modified time. Get confirmation before deleting anything, unless the owner has already approved this exact list.
+1. **Inventory and confirm first.** Measure sizes with `du -sh`, sort largest first, and compare their total with the used space `df` reports for that filesystem. If most of it is unaccounted for, size its top-level directories with `du -x` before you choose what to delete, and report anything large outside this skill's targets to the owner instead of deleting it. Show each item's merge status and last-modified time. Get confirmation before deleting anything, unless the owner has already approved this exact list.
 2. **Delete only what is provably done.** Run `git fetch origin --prune` first, so `origin/<default>` is current. A branch may be deleted only when all of these hold:
    - Its tip is an ancestor of the default branch: `git merge-base --is-ancestor <sha> origin/<default>`.
    - If the branch exists on the remote, its remote tip equals the local tip. Never fast-forward, reset or force anything to make them match.
