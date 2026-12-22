@@ -21,6 +21,8 @@ struct Allow {
     provider: String,
     model: String,
     effort: Option<Vec<String>>,
+    /// Shown in the deny text only. It never changes a decision.
+    class: Option<String>,
     /// The entry is void at and after this instant.
     until: Option<Timestamp>,
 }
@@ -121,6 +123,7 @@ impl Policy {
                 provider: entry.provider.unwrap_or_else(|| "*".into()),
                 model: entry.model,
                 effort: entry.effort,
+                class: entry.class,
                 until,
             });
         }
@@ -165,6 +168,32 @@ impl Policy {
         })
     }
 
+    /// What the unexpired entries allow, for the deny text: the entries for
+    /// `role`, or all of them when none covers that role. `None` without any live entry.
+    pub fn alternatives(&self, role: &str, now: Timestamp) -> Option<String> {
+        let live = || {
+            self.allow
+                .iter()
+                .filter(|a| a.until.is_none_or(|u| now < u))
+        };
+        let list = |entries: Vec<&Allow>| {
+            let texts: Vec<String> = entries.iter().map(|a| a.describe()).collect();
+            texts.join("; ")
+        };
+        let own: Vec<&Allow> = live().filter(|a| glob(&a.role, role)).collect();
+        if !own.is_empty() {
+            return Some(format!("Allowed for this role: {}.", list(own)));
+        }
+        let all: Vec<&Allow> = live().collect();
+        if all.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "No entry covers this role. Allowed: {}.",
+            list(all)
+        ))
+    }
+
     /// The deny pattern that blocks `tool` for this session, described for the message.
     pub fn denied_by(&self, tool: &str, role: Option<&str>) -> Option<String> {
         if let Some(p) = self.deny_global.iter().find(|p| glob(p, tool)) {
@@ -173,6 +202,23 @@ impl Policy {
         let role = role?;
         let p = self.deny_roles.get(role)?.iter().find(|p| glob(p, tool))?;
         Some(format!("for role {role} by pattern \"{p}\""))
+    }
+}
+
+impl Allow {
+    fn describe(&self) -> String {
+        let mut text = format!(
+            "role={} provider={} model={}",
+            self.role, self.provider, self.model
+        );
+        match &self.effort {
+            Some(effort) => text += &format!(" effort={}", effort.join("|")),
+            None => text += " effort=any",
+        }
+        if let Some(class) = &self.class {
+            text += &format!(" (for {class} tickets)");
+        }
+        text
     }
 }
 

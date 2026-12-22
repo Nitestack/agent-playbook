@@ -70,13 +70,26 @@ fn spawn_verdict(policy: &Policy, base: &str, input: &Value, now: Timestamp) -> 
         } else {
             String::new()
         };
+        // Without a live entry there is nothing to retry with.
+        let (hint, when) = match policy.alternatives(s.role, now) {
+            Some(entries) => (
+                format!(
+                    "{entries} Retry with an entry that fits the task, under its true role. An \
+                     entry whose role or provider this tool cannot set needs another spawn tool."
+                ),
+                " if none fits",
+            ),
+            None => ("The allowlist has no valid entry.".to_string(), ""),
+        };
         return Verdict::Deny(format!(
-            "Not in the owner allowlist{at}: role={} provider={} model={} effort={}. \
-             Ask the owner in the decisions chat. Never ask to disable this guard.",
+            "Not in the owner allowlist{at}: role={} provider={} model={} effort={}. {} \
+             Ask the owner in the decisions chat{}. Never ask to disable this guard.",
             s.role,
             s.provider.unwrap_or("(none)"),
             s.model,
             s.effort.as_deref().unwrap_or("(none)"),
+            hint,
+            when,
         ));
     }
     Verdict::Allow
