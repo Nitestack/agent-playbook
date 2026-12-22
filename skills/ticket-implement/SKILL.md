@@ -27,7 +27,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 7. For a flaky test, show both sides: with a fault injected, the test fails on every repeated run; with the fix, it passes on every repeated run under load.
 
 ## 3. Foreground Verification
-1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0. Never end your turn while a command you started is still running.
+1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0. Read its output: it counts only if the checks visibly ran. An early exit, an empty log or zero tests run where the gate has tests is a failure to investigate, not a pass. Never end your turn while a command you started is still running.
 2. If you changed UI, layout or client-side flow, run `browser-verify` against the exact candidate build.
 3. Keep history linear, with no merge or fixup commits. Squash a commit that would not build on its own into its neighbour; the gate runs once, on the final head.
 4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held is pinned by a test or cites the existing test with its output on the head, and nothing causes harm on a realistic path. Fix what you find first. Reviews most often catch these, so check them explicitly:
