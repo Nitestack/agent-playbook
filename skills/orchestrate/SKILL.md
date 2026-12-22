@@ -35,7 +35,7 @@ When you ask:
 
 ## Hosts
 
-- Place work by live load, memory and disk, not by habit. Before a heavy dispatch such as a build or a gate, read each host's load against its core count (`/proc/loadavg`, `nproc`), its free memory and its free disk, and pick the host with the most room. A capability the task needs, such as a browser, is a hard constraint. A host you cannot reach, or whose probe returns nothing, counts as busy, not free.
+- Place work by live load, memory and disk, not by habit. Before a heavy dispatch such as a build or a gate, read each host's load against its core count (`/proc/loadavg`, `nproc`), its free memory and its free disk, and pick the host with the most room. A capability the task needs, such as a browser, is a hard constraint. A host you cannot reach, or whose probe returns nothing, counts as busy, not free. A run on it may still be alive: before you start the same ticket elsewhere, stop the original or make sure it cannot push, or two runs race on one branch.
 - Keep hosts busy but not overloaded: aim for a load around the core count. Above that, start only light work (reading, research, review) until it drops.
 - Gate worktrees and build caches fill disks quickly. Remove merged worktrees with `safe-cleanup` as you go.
 
@@ -87,5 +87,5 @@ When the owner asks, report by feature and by bug, one short line each: what cha
 
 - Work unattended. Do not stop overnight while work remains; a question to the owner pauses only the work that depends on it.
 - Keep a short state file: decisions taken and why, what is running, and a list for the owner's next look. A successor reads it first.
-- After a restart, check which runs survived before you start any again. Reattach to the ones still running and restart only the dead ones, from their last clean state: check for a half-built worktree, a pushed branch or an open PR first. A duplicate run doubles the load and races the original for pushes and verdicts.
+- After a restart, check which runs survived before you start any again. Reattach to the ones still running and restart only the dead ones, from their last clean state: check for a half-built worktree, a pushed branch or an open PR first, and resume from it rather than recreate it. A duplicate run doubles the load and races the original for pushes and verdicts.
 - When the context grows long, hand off to a fresh context gradually. Let running subagents finish, and keep passing their results to the successor until the last one has returned.
