@@ -15,7 +15,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
    - **All ACs already hold:** stop with the terminal exit `ALREADY_SATISFIED`. Report it with the base SHA and the exact test output that proves each AC. Open no PR, not even an empty or synthetic one.
    - **Some ACs hold:** make no synthetic diff for them. Pin each with a test, or cite the existing test and its output on the head SHA.
 4. If the design depends on an environment assumption, such as a host being reachable or a config file being loaded, check it with a quick probe before you build on it.
-5. If an ambiguity affects scope, the data model, dependencies, credentials or a non-goal, stop and report `BLOCKED: <question and proposal>`. Small, reversible choices go under PR Assumptions.
+5. If an ambiguity affects scope, the data model, credentials or a non-goal, stop and report `BLOCKED: <question and proposal>` to whoever dispatched you. Decide other choices yourself, including which library to use, and list them under PR Assumptions.
 
 ## 2. Red-Green TDD and Isolation
 1. Implement every AC completely and nothing beyond the ACs; never implement a Non-Goal. Reuse named helpers and standard libraries. Do not hand-write a parser or a similar mechanism where a library does the job.
@@ -41,5 +41,5 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
    - the exact `base_oid` and `head_oid` (40-character SHAs)
    - evidence per AC and per edge-case checklist item: test names and observed behavior, or the reason no test is needed
    - each new dependency with a one-sentence justification, and the Assumptions and Unverified lists.
-3. Report only facts verified on the exact pushed head. No self-assessment prose.
+3. Report only facts verified on the exact pushed head. No self-assessment prose. State plainly what is not done: a criterion only partly met, a check you could not run, a finding you did not fix. Never present a partial fix as complete.
 4. When reading `gh` JSON in a shell, write it to a file (`gh … --json … > "$f"`), check the exit status right after, then read the file. Do not pipe `gh` into `head` and rely on `PIPESTATUS`; it is bash-only and missing in zsh.

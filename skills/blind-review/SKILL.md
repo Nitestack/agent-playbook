@@ -53,6 +53,8 @@ The verdict follows mechanically from the findings:
 - `APPROVE` when there is no `BLOCKER` and every check you ran passed or is classified. Notes never change the verdict. A check that fails because of the PR is a `BLOCKER`. A check that fails the same way on the base is a `NOTE`, with its output from both heads. A failed check you cannot classify yet leaves the verdict open: rerun it or report it, and do not approve.
 - `REQUEST_CHANGES` only for at least one `BLOCKER`.
 
+Name the checks you could not run, such as a full test suite that needs another host. CI still has to pass before the PR can publish.
+
 ## Rounds
 
 - **First review: exhaustive.** Review the whole diff and report every `BLOCKER` and `NOTE` in this round. A later round cannot add what this one should have seen.
