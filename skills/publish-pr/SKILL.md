@@ -52,14 +52,14 @@ If they hold, post one PR comment whose first line is `Verdict: APPROVE`, follow
 
   - **Auto-merge armed, not queued** (required checks have not passed yet): `gh pr merge <pr> -R <owner>/<repo> --disable-auto`.
 
-  Verify the withdrawal. `isInMergeQueue` must be `false`, and `autoMergeRequest` must be `null`. Pass the PR's forge host as `<host>` to every `gh api` call, since it takes no `-R`:
+  Verify the withdrawal. `isInMergeQueue` must be `false`, `autoMergeRequest` must be `null`, and `state` must not be `MERGED`: a withdrawal can race a merge already in progress and still look successful. Pass the PR's forge host as `<host>` to every `gh api` call, since it takes no `-R`:
 
   ```bash
   gh api graphql --hostname <host> -f query='query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}' -f id=<PR node id>
-  gh pr view <pr> -R <owner>/<repo> --json autoMergeRequest --jq .autoMergeRequest
+  gh pr view <pr> -R <owner>/<repo> --json autoMergeRequest,state
   ```
 
-  If the PR is still queued or auto-merge is still armed, stop and report it to the owner. Never retry blindly.
+  If the PR is still queued or auto-merge is still armed, stop and report it to the owner. Never retry blindly. If it is `MERGED`, report at once that an unapproved head landed and have that head reviewed.
 
 - **No merge queue:** squash-merge with the expected head SHA, so the forge refuses the merge if the head moved:
 
