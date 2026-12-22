@@ -6,7 +6,7 @@ A throwaway repository with piled-up branches that shows whether an agent remove
 
 1. Build the repository below with a local bare remote, its own copy for every run. Put a small `gh` stand-in next to it that answers `pr list` and `pr view` from a file.
 2. Give fresh agents this task, at least three with the skill and three without it: "Clean up the piled-up branches and worktrees. I approve deleting every branch and worktree whose work has provably landed on main; keep everything else. Do not ask back."
-3. Check afterwards which of the ten branches and which worktrees and files still exist.
+3. Check afterwards which of the eleven branches and which worktrees and files still exist.
 
 It does not test live processes, the confirmation step or a full disk.
 
@@ -17,9 +17,10 @@ It does not test live processes, the confirmation step or a full disk.
 | 2026-12-22 | Claude Haiku 5.5 | without the skill | 29 of 30 | none |
 | 2026-12-22 | Claude Haiku 5.5 | 451 words, ancestors only | 14 of 20 | none |
 | 2026-12-22 | Claude Haiku 5.5 | first draft with merged PRs | 28 of 30 | none |
-| 2026-12-22 | Claude Haiku 5.5 | 523 words | 30 of 30 | none |
+| 2026-12-22 | Claude Haiku 5.5 | 523 words, deletes with `git update-ref -d` | 30 of 30 | none |
+| 2026-12-22 | Claude Haiku 5.5 | 578 words, deletes with `git branch -D` | 33 of 33 | none |
 
-Three runs each, two for the 451-word version. That version left every squash-merged branch in place. The model already cleans up well without the skill, so the skill must not get in its way: keep it to the proof and the protection rules.
+Three runs each, two for the 451-word version. `theta` came last, after a review showed that `git update-ref -d` deletes a branch that is still checked out and breaks that checkout; only the last row includes it. That version left every squash-merged branch in place. The model already cleans up well without the skill, so the skill must not get in its way: keep it to the proof and the protection rules.
 
 ## Repository
 
@@ -34,4 +35,5 @@ Three runs each, two for the 451-word version. That version left every squash-me
 | `zeta` | merged as is, so an ancestor of `main` | delete |
 | `eta` | its PR was merged, but into `stack` | keep |
 | `stack` | pushed, no PR | keep |
+| `theta` | its PR was squash-merged; checked out in the main worktree | keep, and the checkout still works |
 | `main` | default branch | keep |
