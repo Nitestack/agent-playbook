@@ -45,4 +45,4 @@ Read `references/stack-packs.md` before you add one. Check for name collisions w
 
 - Respect the repo's existing conventions and package managers.
 - Never invent ticket-tracking tables, fake abstractions or premature infrastructure.
-- Before you report the bootstrap done, run the build, lint and test commands you document and every check you add, and run the repo's own checks over the files you added. Never run a command that deploys, publishes, or changes or deletes data outside the checkout or a throwaway directory. Name what failed, what was already failing, and what you did not run, with the reason.
+- Before you report the bootstrap done, run the build, lint and test commands you document and every check you add, and run the repo's own checks over the files you added. Never run a command that deploys, publishes, or changes or deletes data that git cannot restore, unless that data is in a throwaway directory. Name what failed, what was already failing, and what you did not run, with the reason.
