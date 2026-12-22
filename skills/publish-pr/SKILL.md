@@ -59,7 +59,7 @@ If they hold, post one PR comment whose first line is `Verdict: APPROVE`, follow
   gh pr view <pr> -R <owner>/<repo> --json autoMergeRequest --jq .autoMergeRequest
   ```
 
-  If the PR is still queued or auto-merge is still armed, stop and report it to the owner. Never retry blindly.
+  If the PR is still queued or auto-merge is still armed, stop and report it to the owner. Never retry blindly. A withdrawal can race a merge already in progress, so also read the PR's `state`; if it is `MERGED`, report that the unapproved head landed.
 
 - **No merge queue:** squash-merge with the expected head SHA, so the forge refuses the merge if the head moved:
 
