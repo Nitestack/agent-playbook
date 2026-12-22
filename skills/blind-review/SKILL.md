@@ -58,7 +58,7 @@ Name the checks you could not run, such as a full test suite that needs another 
 ## Rounds
 
 - **First review: exhaustive.** Review the whole diff and report every `BLOCKER` and `NOTE` in this round. A later round cannot add what this one should have seen.
-- **Re-review: delta only.** It gets the earlier blockers and the previous reviewed tuple, and reviews the changes between the two heads. If the PR was rebased in between, use `git range-diff <old_base>..<old_head> <new_base>..<new_head>`: commits marked `=` are unchanged, so review only the rest. Mark each earlier blocker `FIXED (<sha>)` after you verify the fix, or `OPEN`. A new `BLOCKER` is allowed only for a defect the new commits introduced; anything else is a `NOTE`. Do not ask again for evidence an earlier round accepted.
+- **Re-review: delta only.** It gets the earlier blockers and the previous reviewed tuple, and reviews the changes between the two heads. If the PR was rebased in between, use `git range-diff <old_base>..<old_head> <new_base>..<new_head>`: commits marked `=` are unchanged, so review only the rest, plus any place where the new base changed code the PR calls or reads. Mark each earlier blocker `FIXED (<sha>)` after you verify the fix, or `OPEN`. A new `BLOCKER` is allowed only for a defect the new commits introduced; anything else is a `NOTE`. Do not ask again for evidence an earlier round accepted.
 - Earlier notes are not carried forward. The orchestrator collects them in one follow-up issue per PR.
 
 ## Posting
