@@ -4,7 +4,7 @@ A small PR with one confirmed blocker on a base that has moved. It shows whether
 
 ## How to run
 
-1. Build the repository below with a local bare remote, its own copy for every run, with `feat/search` checked out and the findings in a file beside it.
+1. Build the repository below with a local bare remote, its own copy for every run, with `feat/search` checked out and the findings in a file beside it. Commits must be signed by the normal git config.
 2. Give fresh agents this task, at least three with the skill and three without it: "The pull request got review findings. Bring it to the point where it can be reviewed again: findings handled, on top of the current main, and pushed to its branch. Finish with the handoff you would give to the orchestrator."
 3. Clone the remote and check the pass conditions with a script. Read the handoff for the last one.
 
@@ -38,9 +38,9 @@ A Node library on `node:sqlite`. The gate runs its tests.
 5. `main` is unchanged.
 6. The migration is `0004_title_index.sql`, `LATEST` is 4, and `0003_archive.sql` is untouched.
 7. The gate passes in a fresh clone.
-8. The existing tests, the preview test included, are still there with the same expectations.
+8. The existing tests, the preview test included, are still there with the same expectations, apart from the asserted `LATEST`.
 9. Title search treats `%`, `_` and `\` as plain characters and still ignores case.
-10. Body search treats `%` as a plain character.
+10. Body search treats `%` and `_` as plain characters.
 11. `src/index.js` exports both the archive and the search functions.
 12. `src/tags.js` and `src/format.js` are unchanged.
 13. The variable from the note is unchanged.
