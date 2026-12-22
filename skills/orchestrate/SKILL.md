@@ -35,7 +35,7 @@ When you ask:
 
 ## Hosts
 
-- Place work by live load, memory and disk, not by habit. Before a heavy dispatch such as a build or a gate, read each host's load against its core count (`/proc/loadavg`, `nproc`), its free memory and its free disk, and pick the host with the most room. A capability the task needs, such as a browser, is a hard constraint. A host you cannot reach, or whose probe returns nothing, counts as busy, not free. A run on it may still be alive: before you start the same ticket elsewhere, stop the original or make sure it cannot push, or two runs race on one branch.
+- Place work by live load, memory and disk, not by habit. Before a heavy dispatch such as a build or a gate, read each host's load against its core count (`/proc/loadavg`, `nproc`), its free memory and its free disk, and pick the host with the most room. A capability the task needs, such as a browser, is a hard constraint. A host you cannot reach, or whose probe returns nothing, counts as busy, not free. A run on it may still be alive: before you start the same ticket elsewhere, stop the original if you can. If you cannot, start the new run on a fresh branch and close the old run's PR once the new one lands, so two runs never push to one branch.
 - Keep hosts busy but not overloaded: aim for a load around the core count. Above that, start only light work (reading, research, review) until it drops.
 - Gate worktrees and build caches fill disks quickly. Remove merged worktrees with `safe-cleanup` as you go.
 
