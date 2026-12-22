@@ -34,11 +34,11 @@ Keep the scope to the ticket's acceptance criteria and the blockers. Do no unrel
 2. Resolve conflicts by hand where needed. Hotspot files such as manifests, lockfiles and shared registration files are expected conflict points.
 3. Renumber new migrations to the next free number after the final rebase, and update any version assertions that depend on them.
 4. Every commit in the series must be signed. Never switch hooks or signing off, by flag or by config such as `core.hooksPath`; if signing fails, stop and report it. Squash broken intermediate commits. Keep history linear, with no merge or fixup commits.
-5. Run the repository's full gate in the foreground on the final head. It counts only if its checks visibly ran (`ticket-implement`, step 3.1).
+5. Confirm the rebase finished (step 4.1), then run the repository's full gate in the foreground on the final head. A clean rebase can still break code that depends on a changed signature, so the gate is required even without conflicts. It counts only if its checks visibly ran (`ticket-implement`, step 3.1).
 
 ## 4. Push and hand back
 
-1. Before you push, confirm the rebase finished: no rebase is in progress, and `git log <new_base>..HEAD` shows the PR's commits. Never pipe a command whose exit status decides whether you push; a pipe reports the last command's status, not the rebase's.
+1. Before you push, confirm the rebase finished: no rebase is in progress, and `git -C "<worktree>" log <new_base>..HEAD` shows the PR's commits. Never pipe a command whose exit status decides whether you push; a pipe reports the last command's status, not the rebase's.
 2. Push with a lease on the old head, never a plain force:
    `git -C "<worktree>" push --force-with-lease="refs/heads/<branch>:<old_head_sha>" origin <branch>`.
 3. Return a short handoff: the old and new base and head SHAs, each finding with `FIXED (<sha>)` or `NO-FIX (<reason>)`, the sweep hits with their dispositions, and the gate's exit status on the new head.
