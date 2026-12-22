@@ -29,7 +29,7 @@ When you ask:
 ## Spawning
 
 - Use subagents, not top-level threads, started in the normal interaction mode, never in a plan or approval mode. Settle each spawned thread when its work is done.
-- Spawn only the models, efforts and lanes the policy allows, and pass the `role` on every spawn. When a spawn is denied, use another allowed placement or report the ticket as blocked and ask for an allow entry. Never relabel a role to pass the guard.
+- Spawn only the models, efforts and lanes the policy allows, and pass the `role` on every spawn. When a spawn is denied, use another allowed placement or report the ticket as blocked and ask for an allow entry. Never relabel a role to pass the guard, and never ask the owner to disable the guard.
 - Use the cheapest model that can do the job. Standard work goes to the standard implementer, the stronger model only to hard tickets and their last fix round. Usage budget is finite: count what you start.
 - When a lane fails with a quota, login or limit error, move its work to another allowed placement at once. Do not wait out a timeout on a dead lane.
 
@@ -41,7 +41,7 @@ When you ask:
 
 ## Dispatch
 
-- Bundle small related tickets that touch the same area into one PR. Sequence or bundle tickets that touch the same module.
+- Bundle small related tickets that touch the same area into one PR. A bundle is `hard` if any of its tickets is hard. Sequence or bundle tickets that touch the same module.
 - Keep each PR to about 400 changed lines. Split a PR with more than 800 (additions plus deletions, as `git diff --shortstat` counts them) before it goes to review.
 - When parallel tickets each add a migration or another numbered file, assign each its number in the brief.
 - Prefer an existing library over a new hand-written mechanism. Review loops grow out of new mechanisms: each round finds the next edge case.
@@ -51,7 +51,7 @@ When you ask:
 ## Implementer choice
 
 - Classify each ticket as `standard` or `hard` before dispatch. Hard means it touches persistence, schemas or migrations; crash, restart, retry or resume behaviour; concurrency; security, auth or secrets; or install and update paths.
-- Hard tickets go to the policy's `implementation` entry marked `class = "hard"`, standard ones to the entry marked `standard` or unmarked. If no hard entry is available, ask for one; do not downgrade silently.
+- Hard tickets go to the policy's `implementation` entry marked `class = "hard"`, standard ones to the entry marked `standard` or unmarked. If no hard entry is available or its lane fails, ask for one; never move a hard ticket to the standard implementer.
 - Read `references/implementer-brief.md` when you write a brief.
 
 ## Review and publish
