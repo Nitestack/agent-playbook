@@ -47,14 +47,14 @@ When you ask:
 - When parallel changes must each edit one shared list, such as a registry or a hand-kept index, plan a change that removes that shared edit point. Until then, expect that file to conflict on each rebase.
 - Prefer an existing library over a new hand-written mechanism. Review loops grow out of new mechanisms: each round finds the next edge case.
 - Before parallel tickets each need the same new helper, such as a test fixture, land the helper first. Copies of it in several PRs conflict on every rebase.
-- Dispatch a ticket only after the tickets it builds on have merged. Read its dependencies before you dispatch it.
+- Dispatch a ticket only after the tickets it builds on have merged, or bundle it with them. Read its dependencies before you dispatch it.
 - When the same failure hits several runs, stop starting that kind of work and fix the cause first. Retrying burns budget and fills the queue.
 - While the current slice runs, prepare the next one, so there is no idle gap.
 
 ## Implementer choice
 
 - Classify each ticket as `standard` or `hard` before dispatch. Hard means it touches persistence, schemas or migrations; crash, restart, retry or resume behaviour; concurrency; security, auth or secrets; or install and update paths.
-- Hard tickets go to the policy's `implementation` entry marked `class = "hard"`, standard ones to the entry marked `standard` or unmarked. If a hard entry's lane fails, move the ticket to another allowed hard entry. Ask for one only if none is left; never move a hard ticket to the standard implementer.
+- Hard tickets go to the policy's `implementation` entry marked `class = "hard"`, standard ones to the entry marked `standard` or unmarked. If a hard entry's lane fails, move the ticket to another allowed hard entry. If no allowed hard entry is left, ask for one; never move a hard ticket to the standard implementer.
 - Read `references/implementer-brief.md` when you write a brief.
 
 ## Review and publish
@@ -62,7 +62,7 @@ When you ask:
 - Every PR gets its verdict from a `blind-review` reviewer, or from verifier evidence (below). The orchestrator never approves its own work on its own judgment.
 - The review brief quotes the scope verbatim: the acceptance criteria, the non-goals and any recorded scope decision. A low-risk change (docs only, or UI with no data or API change) needs one reviewer.
 - Before a fix round, have a fresh verifier check each `BLOCKER` by an executable check where possible. Give it the tuple, the scope and the blockers as quoted data (`blind-review`), never your own view. Refute a blocker only with evidence against it; an unsettled one goes to one judge. If every blocker is refuted, post `Verdict: APPROVE` with the evidence.
-- Fix confirmed blockers with `rebase-and-fix`. The re-review is a delta review on the same seat, in a fresh context. A dispute goes to one judge, not to another round. Rebases and conflicts go there too, through a subagent, even a one-line import conflict. Resolving them yourself is hands-on coding.
+- Fix confirmed blockers with `rebase-and-fix`. The re-review is a delta review on the same seat, in a fresh context. A dispute goes to one judge, not to another round. Rebases and conflicts go there too, through a subagent, even a one-line import conflict. Resolving them yourself is hands-on coding. A rebase alone is not a fix round.
 - When a fix round brings a new blocker in the same mechanism as the last one, stop patching. Have the next round redesign the mechanism, for example one check at the single entry point instead of one per path, or replace it with a library.
 - At most 2 fix rounds, then one last round by the hard-ticket implementer. If a confirmed blocker is still open, park the PR and report it with its open blockers.
 - Record each finding with its ID, the reviewer seat and its outcome (fixed, refuted, deferred). Notes go into one follow-up issue per PR.
