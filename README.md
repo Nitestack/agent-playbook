@@ -13,6 +13,7 @@ A visual overview of the whole repository (structure, tiers, every skill, the gu
 | `skills/` | Ten workflow skills, each a single `SKILL.md`. `bootstrap-repo` also ships templates in `references/`. |
 | `guard/` | `playbook-guard`, a Rust `PreToolUse` guard that enforces the owner's spawn allowlist and tool deny lists. See [`guard/README.md`](guard/README.md). |
 | `scripts/` | `lint-skills.sh`, the skill lint that CI runs. |
+| `evals/` | Written scenarios with pass conditions, to check that a skill still helps after a model change or an edit. |
 | `docs/universal-blueprint.md` | The living architecture: tiers, orchestration, review, publishing. |
 | `docs/archive/` | Frozen reference material: the full v15 spec, the decision log and the research evidence. Grep it; do not read it in full. |
 | `site/` | The overview page. |

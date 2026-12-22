@@ -1,6 +1,6 @@
 # Implementer Brief
 
-Read this when you write the brief for an implementation spawn. The class rules (standard or hard, and which implementer each one gets) are in `SKILL.md` under Implementer choice.
+Read this when you write the brief for an implementation spawn. The class rules (standard or hard, and which implementer each one gets) are in `SKILL.md` under Dispatch.
 
 ## Brief contents
 
