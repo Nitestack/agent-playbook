@@ -447,7 +447,7 @@ done</code></pre>
 <section class="section" id="adopt" aria-labelledby="adopt-h">
   <div class="wrap" data-reveal>
     <h2 id="adopt-h">Adopt it in a new repo</h2>
-    <p class="lead measure">Start at Tier 0. Copy the templates, fill every blank with the repo's real commands, and keep only the rules the code cannot show. Or ask an agent to run <code>bootstrap-repo</code>.</p>
+    <p class="lead measure">Start at Tier 0. Copy the templates, fill every blank with the repo's real commands, and write down every invariant and trap an agent would miss. Or ask an agent to run <code>bootstrap-repo</code>.</p>
     <div class="cards cards--3">
       <article class="card">
         <h3>Tier 0: day zero</h3>
@@ -458,7 +458,7 @@ done</code></pre>
         <ul class="rules">
           <li>Fill in format, lint, test and gate commands in <code>AGENTS.md</code>.</li>
           <li><code>CLAUDE.md</code> holds one line: <code>@AGENTS.md</code>.</li>
-          <li>Copy the issue and pull request templates into <code>.github/</code>.</li>
+          <li>If work arrives as issues and lands through pull requests, copy both templates into <code>.github/</code>.</li>
           <li>Write a fail-closed CI with actions pinned to full SHAs.</li>
         </ul>
       </article>
@@ -480,7 +480,7 @@ done</code></pre>
         </ul>
       </article>
     </div>
-    <p class="note measure">Verify every file you add against the repo's own CI before you call the bootstrap done.</p>
+    <p class="note measure">Run the repo's own checks over every file you add before you call the bootstrap done.</p>
   </div>
 </section>
 
