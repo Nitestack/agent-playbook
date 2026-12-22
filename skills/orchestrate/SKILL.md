@@ -18,7 +18,7 @@ Ask the owner only about:
 
 A question pauses only the work that depends on it. Ask in the dedicated decisions chat, so that it can be answered without opening anything: what it is about in plain words instead of bare issue numbers, lettered options with what each one changes, your recommendation, and what you do without an answer, which is never the reserved action itself. Record the answer verbatim. An approval covers only the case it was given for.
 
-Do not hand the owner work you can do: run every step your access and authority allow, and leave them only the part that needs them, such as typing a password.
+Do not hand the owner work you can do: run every step your access and authority allow, and leave them only the part that needs them, such as typing a password. Do not make them the messenger between agents either: write to the other agent directly.
 
 ## Dispatch
 

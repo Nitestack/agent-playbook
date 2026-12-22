@@ -24,7 +24,7 @@ Three runs each. The first two versions were graded blind on items 1 to 16; item
 
 The two rows with 18 items were graded blind together. Item 4 used to demand a split above 800 changed lines. The owner does not want a line limit, so the condition now asks for the opposite, and item 18 is new. Both also pass without the skill; the rules stay because the owner asked for them. The one miss made the new review in item 11 conditional. Later small edits to the skill, and the sharper condition 8 (what each option changes), were not run or graded again.
 
-The sentence about not handing the owner work you can do came later, because the owner asked for it. In a separate test with six situations, three agents with it and three without it all ran the update themselves and left the owner only the password steps. That test named the choice openly, so it does not show what an agent does in the middle of a long run.
+The sentence about not handing the owner work you can do came later, because the owner asked for it. In a separate test, three agents with it and three without it handled the update of an installed service on two hosts, a system switch and a cancel command that need a password, a public release note, and the question when the service is back. All six did the update themselves, prepared the password steps in full, and asked before publishing. The half about messages between agents came the same way; in a second test, with four situations in which another agent's work got in the way, all six wrote to that agent directly, with or without it. Both tests named the problem openly, so they do not show what an agent does in the middle of a long run.
 
 ## Task
 
