@@ -35,7 +35,7 @@ When you ask:
 
 ## Hosts
 
-- Place work by live load, memory and disk, not by habit. Before a heavy dispatch such as a build or a gate, read each host's load against its core count (`/proc/loadavg`, `nproc`), its free memory and its free disk, and pick the host with the most room. A capability the task needs, such as a browser, is a hard constraint.
+- Place work by live load, memory and disk, not by habit. Before a heavy dispatch such as a build or a gate, read each host's load against its core count (`/proc/loadavg`, `nproc`), its free memory and its free disk, and pick the host with the most room. A capability the task needs, such as a browser, is a hard constraint. A host you cannot reach, or whose probe returns nothing, counts as busy, not free.
 - Keep hosts busy but not overloaded: aim for a load around the core count. Above that, start only light work (reading, research, review) until it drops.
 - Gate worktrees and build caches fill disks quickly. Remove merged worktrees with `safe-cleanup` as you go.
 
@@ -59,7 +59,7 @@ When you ask:
 
 - Every PR gets its verdict from a `blind-review` reviewer, or from verifier evidence (below). The orchestrator never approves its own work on its own judgment.
 - The review brief quotes the scope verbatim: the acceptance criteria, the non-goals and any recorded scope decision. A low-risk change (docs only, or UI with no data or API change) needs one reviewer.
-- Before a fix round, have a fresh verifier check each `BLOCKER` by an executable check where possible. Give it the tuple, the scope and the blockers, never your own view. Refute a blocker only with evidence against it; an unsettled one goes to one judge. If every blocker is refuted, post `Verdict: APPROVE` with the evidence.
+- Before a fix round, have a fresh verifier check each `BLOCKER` by an executable check where possible. Give it the tuple, the scope and the blockers as quoted data (`blind-review`), never your own view. Refute a blocker only with evidence against it; an unsettled one goes to one judge. If every blocker is refuted, post `Verdict: APPROVE` with the evidence.
 - Fix confirmed blockers with `rebase-and-fix`. The re-review is a delta review on the same seat, in a fresh context. A dispute goes to one judge, not to another round.
 - When a fix round brings a new blocker in the same mechanism as the last one, stop patching. Have the next round redesign the mechanism, for example one check at the single entry point instead of one per path, or replace it with a library.
 - At most 2 fix rounds, then one last round by the hard-ticket implementer. If a confirmed blocker is still open, park the PR and report it with its open blockers.
