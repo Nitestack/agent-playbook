@@ -43,7 +43,8 @@ When you ask:
 
 - Bundle small related tickets that touch the same area into one PR. A bundle is `hard` if any of its tickets is hard. Sequence or bundle tickets that touch the same module.
 - Keep each PR to about 400 changed lines. Split a PR with more than 800 (additions plus deletions, as `git diff --shortstat` counts them) before it goes to review.
-- When parallel tickets each add a migration or another numbered file, assign each its number in the brief. If every such change must also edit one shared list, plan a change that removes that shared edit point; until then, expect that file to conflict on each rebase.
+- When parallel tickets each add a migration or another numbered file, assign each its number in the brief.
+- When parallel changes must each edit one shared list, such as a registry or a hand-kept index, plan a change that removes that shared edit point. Until then, expect that file to conflict on each rebase.
 - Prefer an existing library over a new hand-written mechanism. Review loops grow out of new mechanisms: each round finds the next edge case.
 - Before parallel tickets each need the same new helper, such as a test fixture, land the helper first. Copies of it in several PRs conflict on every rebase.
 - When the same failure hits several runs, stop starting that kind of work and fix the cause first. Retrying burns budget and fills the queue.
