@@ -87,4 +87,5 @@ When the owner asks, report by feature and by bug, one short line each: what cha
 
 - Work unattended. Do not stop overnight while work remains; a question to the owner pauses only the work that depends on it.
 - Keep a short state file: decisions taken and why, what is running, and a list for the owner's next look. A successor reads it first.
+- After a restart, check which runs survived before you start any again. Reattach to the ones still running and restart only the dead ones; a duplicate gate doubles the load.
 - When the context grows long, hand off to a fresh context gradually. Let running subagents finish, and keep passing their results to the successor until the last one has returned.

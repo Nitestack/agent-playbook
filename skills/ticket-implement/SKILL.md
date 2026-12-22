@@ -33,8 +33,9 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held is pinned by a test or cites the existing test with its output on the head, and nothing causes harm on a realistic path. Fix what you find first. Reviews most often catch these, so check them explicitly:
    - each success test has a failing variant: an error reply, an observed value that differs from the requested one, a second version of the input;
    - no secret or key path ends up in error text, logs or stored records, and no other input does unless a criterion requires it; a test puts a marker value in each such input to prove it;
-   - the existing tests of every caller whose behaviour the change touches still pass.
-   - code that reads stored data handles rows written by earlier versions, including missing and null fields; a negated filter such as `NOT (x IN (...))` silently skips nulls.
+   - the existing tests of every caller whose behaviour the change touches still pass;
+   - code that reads stored data handles rows written by earlier versions, including missing and null fields; a negated filter such as `NOT (x IN (...))` silently skips nulls;
+   - a changed lockfile or manifest comes with every value derived from it, such as a packaging hash or a vendored checksum, so the release build still works.
 
 ## 4. Commit, Push and Exact-SHA PR Handoff
 1. Make a few clean, **signed** Conventional Commits. Never use `--no-verify` or `--no-gpg-sign`, and never switch hooks or signing off through config, such as `core.hooksPath` or `commit.gpgsign=false`. If signing fails, stop and report it; never commit unsigned. If you rebase onto `origin/<default>`, rerun the gate after the final rebase.
