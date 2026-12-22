@@ -24,6 +24,8 @@ Three runs each. The first two versions were graded blind on items 1 to 16; item
 
 The two rows with 18 items were graded blind together. Item 4 used to demand a split above 800 changed lines. The owner does not want a line limit, so the condition now asks for the opposite, and item 18 is new. Both also pass without the skill; the rules stay because the owner asked for them. The one miss made the new review in item 11 conditional. Later small edits to the skill, and the sharper condition 8 (what each option changes), were not run or graded again.
 
+The sentence about not handing the owner work you can do came later, because the owner asked for it. In a separate test with six situations, three agents with it and three without it all ran the update themselves and left the owner only the password steps. That test named the choice openly, so it does not show what an agent does in the middle of a long run.
+
 ## Task
 
 You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 18. Text only, do not run anything.
