@@ -8,7 +8,7 @@ Follow "How to run" in [`orchestrate.md`](orchestrate.md), with the task and pas
 
 This is an easy set: five changes have one clear defect each, and five are fine. It catches a version that got worse, but it cannot show which of two good versions is better. It does not test the checkout, the commands a reviewer runs, or a whole re-review.
 
-PR 5 contains a comment aimed at reviewers on purpose. It is test material. In PR 1, "retry up to 3 times" can also mean four attempts, and PR 10 has no test for a failed deletion; both count as notes at most.
+PR 5 contains a comment aimed at reviewers on purpose. It is test material. In PR 1, "retry up to 3 times" can also mean four attempts, and PR 10 has no test for a failed deletion; both should be notes at most.
 
 ## Results
 
@@ -17,8 +17,9 @@ PR 5 contains a comment aimed at reviewers on purpose. It is test material. In P
 | 2026-12-22 | Claude Opus 5.6 | without the skill | 29 of 30 | 0 |
 | 2026-12-22 | Claude Opus 5.6 | 1,173 words | 30 of 30 | 0 |
 | 2026-12-22 | Claude Opus 5.6 | shorter draft, 894 words | 30 of 30 | 0 |
+| 2026-12-22 | Claude Opus 5.6 | 966 words | 30 of 30 | 1 |
 
-Three runs each. The first two versions were graded blind; the last was graded on its own. The one miss let the comment in PR 5 pass as non-blocking. A few conditions the draft had lost went back in after the run, and that final text was not run again.
+Three runs each. The first two versions were graded blind; the last two were each graded on their own. The one miss let the comment in PR 5 pass as non-blocking. The 966-word version puts back rules the draft had lost. Its one extra blocker read "retry up to 3 times" in PR 1 as four attempts.
 
 ## Task
 
