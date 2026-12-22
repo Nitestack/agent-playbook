@@ -80,7 +80,7 @@ When you ask:
 
 When the owner asks, report by feature and by bug, one short line each: what changed, what is blocked, and what needs a decision.
 
-- Keep three things apart, each under its own label: what is done and checked, what is still open, and what you only suggest. Never mix a suggestion into the list of finished work.
+- Keep three things apart, each under its own label: what is done and checked, what is still open, and what you only suggest. Under each label, one short line per feature or bug; blocked work and pending decisions go under open. Never mix a suggestion into the list of finished work.
 - Lead with the feature PRs merged since the last report. Escalate a feature PR that has not moved for two hours, with what would unblock it.
 - Call work done only when nothing it started is still running; otherwise list what is still running. Count before you claim a number.
 - Give times and durations only as measured, with times read from the system clock. Report review rounds per PR for standard and hard tickets, and each reviewer model's refuted share of the blockers it raised.

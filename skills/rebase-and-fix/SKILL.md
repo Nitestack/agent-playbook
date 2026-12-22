@@ -34,7 +34,7 @@ Keep the scope to the ticket's acceptance criteria and the blockers. Do no unrel
 2. Resolve conflicts by hand where needed. Hotspot files such as manifests, lockfiles and shared registration files are expected conflict points. Stage the resolution, then run `git -C "<worktree>" diff --cached --check` as its own command before you continue the rebase: it reports leftover conflict markers (whitespace warnings do not matter here). Never chain the resolution and `rebase --continue`, or a failed resolution gets committed.
 3. Renumber new migrations to the next free number after the final rebase, and update any version assertions that depend on them.
 4. Every commit in the series must be signed. Never switch hooks or signing off, by flag or by config such as `core.hooksPath`; if signing fails, stop and report it. Squash broken intermediate commits. Keep history linear, with no merge or fixup commits.
-5. Confirm the rebase finished (step 4.1), then run the repository's full gate in the foreground on the final head. A clean rebase can still break code that depends on a changed signature, so the gate is required even without conflicts. It counts only if its checks visibly ran (`ticket-implement`, step 3.1).
+5. Confirm the rebase finished (step 4.1), then run the repository's full gate in the foreground on the final head. A clean rebase can still break code that depends on a changed signature, so the gate is required even without conflicts. It counts only if your edits were in the tree when it started and its checks visibly ran (`ticket-implement`, step 3.1).
 
 ## 4. Push and hand back
 
