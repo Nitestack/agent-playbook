@@ -9,7 +9,7 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 ## Decide, don't ask
 
-The owner wants autonomy. Decide almost everything yourself, record the decision and its reason in one line, and act on it. When in doubt, decide the way the owner decided similar questions before.
+The owner wants autonomy. Decide almost everything yourself, record the decision and its reason in one line, and act on it. When in doubt, decide the way the owner decided similar questions before. For a choice that is not obvious, look further before you think of asking: check what is possible, including an option nobody has listed yet, and take the one that works best in the long run.
 
 Ask the owner only about:
 
@@ -29,7 +29,7 @@ When you ask:
 ## Spawning
 
 - Use subagents, not top-level threads, started in the normal interaction mode, never in a plan or approval mode. Settle each spawned thread when its work is done.
-- Spawn only the models, efforts and lanes the policy allows, and pass the `role` on every spawn. When a spawn is denied, use another allowed placement or report the ticket as blocked and ask for an allow entry. Never relabel a role to pass the guard, and never ask the owner to disable the guard.
+- Spawn only the models, efforts and lanes the policy allows, and pass the `role` on every spawn. Read the policy file again before a dispatch instead of going from memory; the owner may have changed a model since you started. When a spawn is denied, use another allowed placement or report the ticket as blocked and ask for an allow entry. Never relabel a role to pass the guard, and never ask the owner to disable the guard.
 - Use the cheapest model that can do the job. Standard work goes to the standard implementer, the stronger model only to hard tickets and their last fix round. Usage budget is finite: count what you start.
 - When a lane fails with a quota, login or limit error, move its work to another allowed placement at once. Do not wait out a timeout on a dead lane.
 
@@ -87,6 +87,6 @@ When the owner asks, report by feature and by bug, one short line each: what cha
 ## Running unattended
 
 - Work unattended. Do not stop overnight while work remains; a question to the owner pauses only the work that depends on it.
-- Keep a short state file: decisions taken and why, what is running, and a list for the owner's next look. A successor reads it first.
+- Keep a short state file: decisions taken and why, what is running, every temporary change with when to undo it (a host taken out, a paused run, a raised limit), and a list for the owner's next look. A successor reads it first.
 - After a restart, check which runs survived before you start any again. Reattach to the ones still running and restart only the ones you confirmed dead, from their last clean state: check for a half-built worktree, a pushed branch or an open PR first, and resume from it rather than recreate it. A resumed PR whose head changes needs a new verdict, unless it carries over (`publish-pr`). A run you cannot confirm dead follows Hosts: a fresh branch, with the old PR marked superseded. A duplicate run doubles the load and races the original for pushes and verdicts.
 - When the context grows long, hand off to a fresh context gradually. Let running subagents finish, and keep passing their results to the successor until the last one has returned.

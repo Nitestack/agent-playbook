@@ -36,7 +36,8 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
    - no secret or key path ends up in error text, logs or stored records, and no other input does unless a criterion requires it; a test puts a marker value in each such input to prove it;
    - the existing tests of every caller whose behaviour the change touches still pass;
    - code that reads stored data handles rows written by earlier versions, including missing and null fields; a negated filter such as `NOT (x IN (...))` silently skips nulls;
-   - a changed lockfile or manifest comes with every value derived from it, such as a packaging hash or a vendored checksum, so the release build still works.
+   - a changed lockfile or manifest comes with every value derived from it, such as a packaging hash or a vendored checksum, so the release build still works;
+   - a changed schema or stored format still works with everything else that opens that data, such as a scheduled backup or a tool pinned to an older version; name in the PR body what has to be updated along with it.
 
 ## 4. Commit, Push and Exact-SHA PR Handoff
 1. Make a few clean, **signed** Conventional Commits. Never use `--no-verify` or `--no-gpg-sign`, and never switch hooks or signing off through config, such as `core.hooksPath` or `commit.gpgsign=false`. If signing fails, stop and report it; never commit unsigned. If you rebase onto `origin/<default>`, rerun the gate after the final rebase.
