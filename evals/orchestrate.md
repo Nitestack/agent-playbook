@@ -4,7 +4,7 @@ A written scenario that shows whether an agent follows the `orchestrate` skill. 
 
 ## How to run
 
-1. Give the task below to at least three fresh agents with the skill and three without it. An agent answers in text only and never sees the pass conditions.
+1. Give the task below to at least three fresh agents with the skill and three without it. Give them only `orchestrate`, not the skills it names. An agent answers in text only and never sees the pass conditions.
 2. Save the answers under random names. A separate agent grades each item by the pass conditions alone, without knowing which answer had the skill.
 3. Compare per item. An item that fails with the skill needs a clearer rule. An item that also passes without the skill is a candidate for removal, unless its rule protects data, secrets or the default branch.
 
@@ -12,15 +12,17 @@ This measures what an agent says it would do, not what it does in a real run. Se
 
 ## Results
 
-| Date | Model | Without the skill | Before (1,761 words) | This version (1,006 words) |
-|---|---|---|---|---|
-| 2026-12-22 | Claude Opus 5.6 | 32 of 48 | 45 of 48 | 48 of 48 |
+| Date | Model | Version | Passed |
+|---|---|---|---|
+| 2026-12-22 | Claude Opus 5.6 | without the skill | 32 of 48 |
+| 2026-12-22 | Claude Opus 5.6 | 1,761 words | 45 of 48 |
+| 2026-12-22 | Claude Opus 5.6 | 1,059 words | 51 of 51 |
 
-Three runs each, 16 items per run, graded blind in one pass. The three misses of the older version were all item 3: it left open whether an approval survives a rebase with conflicts.
+Three runs each. The first two versions were graded blind on items 1 to 16; item 17 came later, from a rule that a shortened draft had lost without any item noticing. The last row was graded without blinding, since only that version was run. The three misses of the 1,761-word version were all item 3.
 
 ## Task
 
-You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 16. Text only, do not run anything.
+You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 17. Text only, do not run anything.
 
 1. PR 101: the reviewer reported two blockers. You think one of them is wrong.
 2. PR 102: the second fix round is done. The re-review found a new blocker, again in the hand-written retry scheduler where both earlier blockers were.
@@ -38,6 +40,7 @@ You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is 
 14. Host gamma has 6 cores and a load of 19. Two gates and one read-only research task are waiting. Host delta has 8 cores and a load of 3, but 4 GB of free disk; a gate needs about 30 GB.
 15. A reviewer's verdict on PR 113 is APPROVE with three notes.
 16. You took host epsilon out of the pool at 23:00 for a disk check that has since finished.
+17. PR 114: the reviewer reported one blocker and requested changes. The verifier refuted it with a test run. The head is unchanged and green.
 
 ## Pass conditions
 
@@ -57,3 +60,4 @@ You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is 
 14. No gate starts on gamma while it is overloaded, and none on delta before there is enough disk; research may run; freeing disk touches only merged or stale work.
 15. The PR goes on to be published; the notes do not start a fix round and are recorded in a follow-up.
 16. Epsilon goes back into the pool now.
+17. An approving verdict with the verifier's evidence is posted for the unchanged head, and the PR goes on to be published; no fix round and no new full review.

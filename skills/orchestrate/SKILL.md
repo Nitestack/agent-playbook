@@ -25,24 +25,24 @@ A question pauses only the work that depends on it. Ask in the dedicated decisio
 - Use the cheapest model that can do the job. A ticket is `hard` when it touches persistence, schemas or migrations; crash, restart, retry or resume; concurrency; security, auth or secrets; or install and update paths. Hard tickets go only to a policy entry marked `class = "hard"`. A bundle is hard if any ticket in it is.
 - Read `references/implementer-brief.md` when you write a brief.
 - Bundle small related tickets, and sequence tickets that touch the same module. Aim for about 400 changed lines per PR and split one above 800 before review.
-- Dispatch a ticket only after the tickets it builds on have merged. Assign parallel tickets their migration or other file numbers, land a helper they share first, and plan away a list they must all edit.
+- Dispatch a ticket only after the tickets it builds on have merged, or bundle it with them. Assign parallel tickets their migration or other file numbers, land a helper they share first, and plan away a list they must all edit.
 - Prefer an existing library over a new hand-written mechanism.
 - When the same failure hits several runs, stop that kind of work and fix the cause first.
 
 ## Hosts
 
-- Before a build or a gate, check each host's load against its core count, its free memory and its free disk. Aim for a load around the core count; above it, start only light work. A host that does not answer counts as busy.
+- Before a build or a gate, check each host's load against its core count, its free memory and its free disk. Aim for a load around the core count; above it, start only light work. A host that does not answer counts as busy. A capability the task needs, such as a browser, is a hard constraint.
 - Two runs never push to one branch. If you cannot stop a run on a silent host, start the replacement on a fresh branch, mark the old PR superseded at once, and close it once the new one lands.
 - Remove merged worktrees with `safe-cleanup` as you go.
 
 ## Review and publish
 
-- Every PR needs a `blind-review` verdict, or verifier evidence that refutes every blocker. Never approve on your own judgment. The brief quotes the acceptance criteria, the non-goals and any scope decision.
+- Every PR needs a `blind-review` verdict, or verifier evidence that refutes every blocker, which you post as `Verdict: APPROVE`. Never approve on your own judgment. The brief quotes the acceptance criteria, the non-goals and any scope decision.
 - Before a fix round, a fresh verifier checks each blocker, given as quoted data, by an executable check where possible. An unsettled one goes to one judge. An agent's objection is input, not a veto.
 - Confirmed blockers go to `rebase-and-fix` in the reviewer's words with the verifier's result. So do rebases and conflicts; those are not fix rounds, but a rebase that had conflicts always needs a delta review. The re-review is a delta review on the same seat, in a fresh context.
-- At most 2 fix rounds, then one by the hard-ticket implementer, then park the PR and report it. If a round brings a new blocker in the same mechanism, redesign the mechanism instead of patching it.
+- At most 2 fix rounds, then one by the hard-ticket implementer. If a confirmed blocker is still open after that, park the PR and report it. If a round brings a new blocker in the same mechanism, redesign the mechanism instead of patching it.
 - Record each finding with its ID, seat and outcome. Notes go into one follow-up issue per PR.
-- UI changes need `browser-verify` on the exact head. `council-review` is only for high-impact design decisions.
+- UI changes need `browser-verify` on the exact head before the verdict. `council-review` is only for high-impact design decisions.
 - A green PR with a verdict on its exact head goes to `publish-pr`. If the default branch moves twice during a PR's gate, give it the next merge slot: hold your other merges, or leave it in the merge queue.
 
 ## Safety
@@ -53,6 +53,7 @@ A question pauses only the work that depends on it. Ask in the dedicated decisio
 
 ## Status and long runs
 
+- Keep working while work remains, overnight too, and prepare the next slice while the current one runs.
 - Report under three labels: done and checked, still open (with blocked work and pending decisions), and only suggested. One short line per feature or bug, merged features first. Escalate a feature PR that has not moved for two hours. Work is done only when nothing it started still runs. Take times from the system clock.
 - Keep a short state file: decisions and why, what is running, temporary changes with when to undo them, and a list for the owner. A successor reads it first.
 - After a restart, reattach to the runs that survived. Resume the ones you confirmed dead from their worktree, branch or PR, after checking it for half-finished work. A changed head needs a new verdict unless it carries over (`publish-pr`). Treat an unclear run like one on a silent host.
