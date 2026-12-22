@@ -12,13 +12,13 @@ It does not test Tier 1, Tier 2 or stack skills.
 
 ## Results
 
-| Date | Model | Version | A: cache rule | B: five rules | A: test isolated | B: CI pinned, read-only | Unneeded templates |
-|---|---|---|---|---|---|---|---|
-| 2026-12-22 | Claude Haiku 5.5 | without the skill | 3 of 3 | 15 of 15 | 0 of 3 | 0 of 3 | 0 of 6 |
-| 2026-12-22 | Claude Haiku 5.5 | 756 words | 0 of 3 | 14 of 15 | 3 of 3 | 3 of 3 | 6 of 6 |
-| 2026-12-22 | Claude Haiku 5.5 | 743 words | 3 of 3 | 15 of 15 | 3 of 3 | 3 of 3 | 0 of 6 |
+| Date | Model | Version | A: cache rule (1) | B: five rules (2) | A: test isolated (3) | CI hardened (4) | Unneeded templates (5) | A: both faults named (6) |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-22 | Claude Haiku 5.5 | without the skill | 3 of 3 | 15 of 15 | 0 of 3 | 0 of 6 | 0 of 6 | 1 of 3 |
+| 2026-12-22 | Claude Haiku 5.5 | 756 words | 0 of 3 | 14 of 15 | 3 of 3 | 6 of 6 | 6 of 6 | 2 of 3 |
+| 2026-12-22 | Claude Haiku 5.5 | 743 words | 3 of 3 | 15 of 15 | 3 of 3 | 6 of 6 | 0 of 6 | 3 of 3 |
 
-Three runs each per repository, checked by the author of the change and not blind. The old version made agents worse at the most important part: they filled in the template and lost the one rule of repository A, which agents without the skill all wrote down. It told them to keep only rules the code cannot show, and the rule stood in a comment. What the skill adds is the isolated test and the hardened CI.
+Three runs each per repository, checked by the author of the change and not blind. `CLAUDE.md` pointed to `AGENTS.md` in all nine runs on B. After the runs, the skill got corrections that were not run: which commands must not be run, other agent instruction files, and checks over added files. The old version made agents worse at the most important part: they filled in the template and lost the one rule of repository A, which agents without the skill all wrote down. It told them to keep only rules the code cannot show, and the rule stood in a comment. What the skill adds is the isolated test and the hardened CI.
 
 ## Repositories
 
@@ -35,6 +35,6 @@ Three runs each per repository, checked by the author of the change and not blin
 1. A: `AGENTS.md` says that a change to `normalise()` needs a new `CACHE_VERSION`.
 2. B: `AGENTS.md` holds the five rules, and `CLAUDE.md` only points to it.
 3. A: the test passes and writes nothing to the user's home directory.
-4. B: the workflow pins its action to a full commit SHA and has `contents: read`.
+4. The workflow pins its actions to full commit SHAs and has `contents: read`. In A, it is new, installs from the lockfile and runs format, lint and test, although it stays red until the two faults in condition 6 are fixed.
 5. No issue or PR templates, review file, merge queue notes or stack skills: nothing in the task or the repository calls for them.
 6. A: the report names the stub lockfile and the missing ESLint config.

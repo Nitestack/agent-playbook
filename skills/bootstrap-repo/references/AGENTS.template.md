@@ -22,7 +22,7 @@
 
 ## Definition of done
 
-- Every acceptance criterion in the issue is met, with a test that fails without the change.
+- Every acceptance criterion of the task is met, with a test that fails without the change.
 - The full gate exits 0 on the exact head commit.
 - No test was deleted, skipped or weakened.
-- New dependencies are justified in one sentence in the PR.
+- New dependencies are justified in one sentence in the PR or commit message.

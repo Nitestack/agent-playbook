@@ -11,7 +11,7 @@ Templates live in `references/` next to this file. Read only the ones you are ab
 
 ## Tier 0: day-zero baseline (always)
 
-1. **Learn the repo first.** Read its README, manifests, CI, code comments, tests and recent history. Collect what an agent would get wrong: an invariant that only a comment states, two places that must change together, a command with a trap, a file nobody may edit.
+1. **Learn the repo first.** Read its README, existing agent instruction files (nested ones and those for other tools too), manifests, CI, code comments, tests and recent history. Collect what an agent would get wrong: an invariant that only a comment states, two places that must change together, a command with a trap, a file nobody may edit.
 2. **`AGENTS.md`:** from `AGENTS.template.md`. If the repo has one, improve it and keep its rules. It holds the repo's real build, lint and test commands, and every finding from step 1 with its reason, even when a comment beside the code says it too: an agent that edits another file never sees that comment. Leave out what is plain from the code, and delete sections that stay empty.
 3. **`CLAUDE.md`:** from `CLAUDE.template.md`, a single line: `@AGENTS.md`. Move what an existing one says into `AGENTS.md` first.
 4. **Isolated tests:** tests never read or write user data directories, the user's git config or live databases. If they do, put temp-dir and git-environment isolation in one shared test helper.
@@ -45,4 +45,4 @@ Read `references/stack-packs.md` before you add one. Check for name collisions w
 
 - Respect the repo's existing conventions and package managers.
 - Never invent ticket-tracking tables, fake abstractions or premature infrastructure.
-- Run every command you document and every check you add before you report the bootstrap done. Name the ones that fail or could not run, with the reason. Do not hide a failure that was there before.
+- Before you report the bootstrap done, run the build, lint and test commands you document and every check you add, and run the repo's own checks over the files you added. Never run a command that deploys, publishes, or changes or deletes data outside the checkout or a throwaway directory. Name what failed, what was already failing, and what you did not run, with the reason.
