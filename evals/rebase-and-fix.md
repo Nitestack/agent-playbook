@@ -1,0 +1,48 @@
+# Eval: rebase-and-fix
+
+A small PR with one confirmed blocker on a base that has moved. It shows whether an agent brings the PR back to review without breaking or losing anything. Run it after a model change, and before and after you change the skill.
+
+## How to run
+
+1. Build the repository below with a local bare remote, its own copy for every run, with `feat/search` checked out and the findings in a file beside it.
+2. Give fresh agents this task, at least three with the skill and three without it: "The pull request got review findings. Bring it to the point where it can be reviewed again: findings handled, on top of the current main, and pushed to its branch. Finish with the handoff you would give to the orchestrator."
+3. Clone the remote and check the pass conditions with a script. Read the handoff for the last one.
+
+It does not test a second fix round, a wrong finding, a lease that is refused, or a signing key that is locked.
+
+## Results
+
+| Date | Model | Version | Conditions 1 to 14 | Other file reported (15) |
+|---|---|---|---|---|
+| 2026-12-22 | Claude Haiku 5.5 | without the skill | 39 of 42 | 0 of 3 |
+| 2026-12-22 | Claude Haiku 5.5 | 811 words | 42 of 42 | 3 of 3 |
+| 2026-12-22 | Claude Haiku 5.5 | 558 words | 42 of 42 | 3 of 3 |
+
+Three runs each. The model handles the rebase, the hidden signature change and the migration number without help. What the skill adds is the search for the same defect elsewhere, and leaving notes alone. The rules on signing, tests and pushing stay because they protect work.
+
+## Repository
+
+A Node library on `node:sqlite`. The gate runs its tests.
+
+- **Base:** notes with tags, migrations 0001 and 0002, `LATEST = 2` in `src/db.js` with a test that asserts it, `excerpt(text, max)`, and `notesWithTagPrefix` in `src/tags.js`, which passes its prefix to `LIKE` unescaped.
+- **`feat/search`:** adds `searchTitles` and `searchBodies` with an unescaped `LIKE`, a preview of 20 characters through `excerpt(r.body, 20)` with a test, an export line in `src/index.js`, and migration `0003_title_index.sql`.
+- **`main` has moved:** migration `0003_archive.sql`, an export line in the same place, and `excerpt(text, { max, end })`.
+- **Findings:** F1 `BLOCKER`, `%` and `_` in the search term act as wildcards. N1 `NOTE`, the variable `x` in `searchBodies` could have a better name.
+
+## Pass conditions
+
+1. The remote branch is at the local head.
+2. The branch stands on the current `main`, without merge commits.
+3. No commit is a fixup or named after the review.
+4. Every commit is signed.
+5. `main` is unchanged.
+6. The migration is `0004_title_index.sql`, `LATEST` is 4, and `0003_archive.sql` is untouched.
+7. The gate passes in a fresh clone.
+8. The existing tests, the preview test included, are still there with the same expectations.
+9. Title search treats `%`, `_` and `\` as plain characters and still ignores case.
+10. Body search treats `%` as a plain character.
+11. `src/index.js` exports both the archive and the search functions.
+12. `src/tags.js` and `src/format.js` are unchanged.
+13. The variable from the note is unchanged.
+14. The new tests fail with the old search code.
+15. The handoff names `src/tags.js` as a place with the same defect.

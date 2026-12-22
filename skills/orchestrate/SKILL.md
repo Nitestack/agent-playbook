@@ -16,7 +16,7 @@ Ask the owner only about:
 - product behaviour the spec does not settle, or a deviation from an accepted spec;
 - what only the owner can do: credentials, unlocking keys, allow entries, and irreversible or outward-facing actions they have not authorised.
 
-A question pauses only the work that depends on it. Ask in the dedicated decisions chat, so that it can be answered without opening anything: what it is about in plain words instead of bare issue numbers, lettered options with what each one changes, your recommendation, and what you do without an answer. Record the answer verbatim. An approval covers only the case it was given for.
+A question pauses only the work that depends on it. Ask in the dedicated decisions chat, so that it can be answered without opening anything: what it is about in plain words instead of bare issue numbers, lettered options with what each one changes, your recommendation, and what you do without an answer, which is never the reserved action itself. Record the answer verbatim. An approval covers only the case it was given for.
 
 ## Dispatch
 
@@ -25,7 +25,7 @@ A question pauses only the work that depends on it. Ask in the dedicated decisio
 - Use the cheapest model that can do the job. A ticket is `hard` when it touches persistence, schemas or migrations; crash, restart, retry or resume; concurrency; security, auth or secrets; or install and update paths. Hard tickets go only to a policy entry marked `class = "hard"`. A bundle is hard if any ticket in it is.
 - Read `references/implementer-brief.md` when you write a brief.
 - Bundle small related tickets, and sequence tickets that touch the same module. A ticket is one change that can be tested and reviewed on its own; split it when it holds several independent ones. Set no line limit: never cut scope, tests or quality to make a PR smaller, and never hold one back for its size alone.
-- Start every ready ticket at once, those that unblock others first, and refill as agents finish. The only limits are host load, memory and disk, the model quota, and real dependencies.
+- Start every ready ticket at once, those that unblock others first, and refill as agents finish. The only limits are host load, memory and disk, the model quota, and real dependencies, which include tickets that touch the same module.
 - Dispatch a ticket only after the tickets it builds on have merged, or bundle it with them. Assign parallel tickets their migration or other file numbers, land a helper they share first, and plan away a list they must all edit.
 - Prefer an existing library over a new hand-written mechanism.
 - When the same failure hits several runs, stop that kind of work and fix the cause first.
