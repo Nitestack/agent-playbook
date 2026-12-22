@@ -724,3 +724,62 @@ fn empty_allowlist_denies_native_spawns() {
         );
     }
 }
+
+#[test]
+fn spawn_deny_names_what_is_allowed() {
+    let policy = r#"
+[[allow]]
+role = "implementation"
+provider = "lane"
+model = "model-a"
+effort = ["high", "max"]
+class = "standard"
+
+[[allow]]
+role = "research"
+model = "model-b"
+
+[[allow]]
+role = "old"
+model = "model-c"
+until = "2020-01-01T00:00:00Z"
+"#;
+    let reason = |policy: &str, role: &str| {
+        let input = format!(
+            r#"{{"role":"{role}","target":{{"providerInstanceId":"lane","model":"model-a"}}}}"#
+        );
+        let out = run(
+            Some(policy),
+            &[],
+            &spawn("mcp__t3-code__delegate_task", &input),
+        );
+        assert_eq!(out.code, 2, "stdout: {}", out.stdout);
+        out.stderr
+    };
+
+    // A missing effort: the entry for the role shows what to add.
+    let text = reason(policy, "implementation");
+    assert!(
+        text.contains(
+            "Allowed for this role: role=implementation provider=lane model=model-a \
+             effort=high|max (for standard tickets)."
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("model-b"), "{text}");
+
+    // A role without a live entry: every live entry is named, an expired one is not.
+    for role in ["general", "old"] {
+        let text = reason(policy, role);
+        assert!(text.contains("No entry covers this role."), "{text}");
+        assert!(text.contains("role=implementation"), "{text}");
+        assert!(
+            text.contains("role=research provider=* model=model-b."),
+            "{text}"
+        );
+        assert!(!text.contains("model-c"), "{text}");
+    }
+
+    let text = reason("", "implementation");
+    assert!(text.contains("The allowlist has no valid entry."), "{text}");
+}

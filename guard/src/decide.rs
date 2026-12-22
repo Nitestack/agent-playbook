@@ -71,12 +71,14 @@ fn spawn_verdict(policy: &Policy, base: &str, input: &Value, now: Timestamp) -> 
             String::new()
         };
         return Verdict::Deny(format!(
-            "Not in the owner allowlist{at}: role={} provider={} model={} effort={}. \
-             Ask the owner in the decisions chat. Never ask to disable this guard.",
+            "Not in the owner allowlist{at}: role={} provider={} model={} effort={}. {} \
+             Retry with an entry that fits the task, under its true role. If none fits, ask the \
+             owner in the decisions chat. Never ask to disable this guard.",
             s.role,
             s.provider.unwrap_or("(none)"),
             s.model,
             s.effort.as_deref().unwrap_or("(none)"),
+            policy.alternatives(s.role, now),
         ));
     }
     Verdict::Allow

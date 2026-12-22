@@ -97,7 +97,7 @@ A denied call gets the same reason on both channels:
 - exit code `2`, with `playbook-guard: <reason>` on stderr;
 - on stdout, `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "<reason>"}}`.
 
-The spawn deny text is: `Not in the owner allowlist: role=<r> provider=<p> model=<m> effort=<e>. Ask the owner in the decisions chat. Never ask to disable this guard.` When the call has several selections, `(selection i of n)` follows `allowlist` and names the first failing one.
+The spawn deny text is: `Not in the owner allowlist: role=<r> provider=<p> model=<m> effort=<e>. Allowed for this role: <entries>. Retry with an entry that fits the task, under its true role. If none fits, ask the owner in the decisions chat. Never ask to disable this guard.` It lists the unexpired `[[allow]]` entries for the role, or `No entry covers this role. Allowed: <all entries>.` when there is none, so that an agent can correct a wrong role or a missing effort by itself. The list never changes a decision. When the call has several selections, `(selection i of n)` follows `allowlist` and names the first failing one.
 
 ## Host registration
 
