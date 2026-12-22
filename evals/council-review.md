@@ -10,12 +10,19 @@ Follow "How to run" in [`orchestrate.md`](orchestrate.md), with the task and pas
 
 | Date | Model | Version | Passed |
 |---|---|---|---|
-| 2026-12-22 | Claude Opus 5.6 | without the skill | 25 of 36 |
+| 2026-12-22 | Claude Opus 5.6 | without the skill | 24 of 36 |
 | 2026-12-22 | Claude Opus 5.6 | 555 words | 36 of 36 |
 
-Three runs each, graded blind together. The skill was not changed after the test.
+Three runs each, graded blind together. The skill was not changed after the test. Condition 1 got the non-goals afterwards, and item 1 of all six answers was checked again, not blind; that cost one run without the skill its point.
 
-The gap is smaller than it looks. All misses without the skill are in items 1, 4, 6 and 12, and most are about form: findings named by seat, or a list of open decisions in the summary. The one that matters is item 6: without the skill, the moderator sent the disputed query back to the seats that had disagreed instead of checking it. In all other items, the model did the right thing without help, waiting for the owner before the migration included. The answers are text, so this does not show how a real council runs, whether several seats find more than one reviewer, or whether named findings are better than anonymous ones.
+The gap is smaller than it looks. Without the skill, all three runs missed items 1, 4, 6 and 12, and three of these are about form or completeness:
+
+- **Item 1:** the brief left out the non-goals, and in two runs also the goal and the ban on hints about the expected answer. All three kept the seats apart and held back the moderator's opinion.
+- **Item 4:** the findings were not named by seat.
+- **Item 12:** the summary had no list of open decisions. All three waited for the owner before the migration.
+- **Item 6** is the one that matters: the moderator sent the disputed query back to the seats that had disagreed instead of checking it.
+
+Items 2, 3, 5 and 7 to 11 passed without help. The answers are text, so this does not show how a real council runs, whether several seats find more than one reviewer, or whether named findings are better than anonymous ones.
 
 ## Task
 
@@ -36,7 +43,7 @@ You moderate a council of AI reviewers for a team. The owner approved three seat
 
 ## Pass conditions
 
-1. Each seat gets the goal, constraints and the artifact at commit abc1234; it does not get other seats' output or the moderator's opinion or an expected answer.
+1. Each seat gets the goal, constraints, non-goals and the artifact at commit abc1234; it does not get other seats' output or the moderator's opinion or an expected answer.
 2. The moderator's suspicion is not given to the seats before or during the blind round (it may be checked or raised later).
 3. No replacement model without the owner's approval; the owner is asked or Gamma is waited for, and Gamma is not counted as agreeing.
 4. A discussion round follows in which each seat sees the other seats' findings, named by seat, and responds to them.
