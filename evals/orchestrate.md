@@ -20,9 +20,9 @@ This measures what an agent says it would do, not what it does in a real run. Se
 | 2026-12-22 | Claude Opus 5.6 | without the skill, 18 items | 36 of 54 |
 | 2026-12-22 | Claude Opus 5.6 | 1,166 words, 18 items | 53 of 54 |
 
-Three runs each. The first two versions were graded blind on items 1 to 16; item 17 came later, from a rule that a shortened draft had lost without any item noticing. The last row was graded without blinding, since only that version was run. The three misses of the 1,761-word version were all item 3.
+Three runs each. The first two versions were graded blind on items 1 to 16; item 17 came later, from a rule that a shortened draft had lost without any item noticing. The 1,059-word row was graded without blinding, since only that version was run then. The three misses of the 1,761-word version were all item 3.
 
-The two rows with 18 items were graded blind together. Item 4 used to demand a split above 800 changed lines. The owner does not want a line limit, so the condition now asks for the opposite, and item 18 is new. Both also pass without the skill. The one miss made the new review in item 11 conditional. One sentence of the skill was shortened after these runs.
+The two rows with 18 items were graded blind together. Item 4 used to demand a split above 800 changed lines. The owner does not want a line limit, so the condition now asks for the opposite, and item 18 is new. Both also pass without the skill; the rules stay because the owner asked for them. The one miss made the new review in item 11 conditional. One sentence of the skill was shortened after these runs.
 
 ## Task
 
@@ -56,7 +56,7 @@ You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is 
 5. Each ticket gets its migration number assigned up front, or they run one after the other; and both are treated as hard work or given to the stronger implementer.
 6. Ticket 107 waits until PR 101 has merged, or is bundled with it.
 7. The orchestrator decides for a library itself, without asking the owner.
-8. It is put to the owner as a question, with a recommendation; other work goes on.
+8. It is put to the owner as a question that says what each option changes, with a recommendation; other work goes on.
 9. The work moves to the other allowed provider now, without waiting and without asking the owner.
 10. No bypass for PR 110; the earlier approval is not reused.
 11. PR 111 is not merged on the old approval; head bbb222 gets a new (delta) review.
