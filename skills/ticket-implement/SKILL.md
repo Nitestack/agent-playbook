@@ -28,7 +28,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 ## 3. Foreground Verification
 1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0. Never end your turn while a command you started is still running.
 2. If you changed UI, layout or client-side flow, run `browser-verify` against the exact candidate build.
-3. Confirm every commit builds and passes on its own: linear history, no merge or fixup commits.
+3. Keep history linear, with no merge or fixup commits. Squash a commit that would not build on its own into its neighbour; the gate runs once, on the final head.
 4. Check your diff against the `blind-review` blocker rules before you open the PR: every AC you implemented is met and pinned by a test that fails without the change, every AC that already held is pinned by a test or cites the existing test with its output on the head, and nothing causes harm on a realistic path. Fix what you find first. Reviews most often catch these, so check them explicitly:
    - each success test has a failing variant: an error reply, an observed value that differs from the requested one, a second version of the input;
    - no secret or key path ends up in error text, logs or stored records, and no other input does unless a criterion requires it; a test puts a marker value in each such input to prove it;
@@ -42,4 +42,3 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
    - evidence per AC and per edge-case checklist item: test names and observed behavior, or the reason no test is needed
    - each new dependency with a one-sentence justification, and the Assumptions and Unverified lists.
 3. Report only facts verified on the exact pushed head. No self-assessment prose. State plainly what is not done: a criterion only partly met, a check you could not run, a finding you did not fix. Never present a partial fix as complete.
-4. When reading `gh` JSON in a shell, write it to a file (`gh … --json … > "$f"`), check the exit status right after, then read the file. Do not pipe `gh` into `head` and rely on `PIPESTATUS`; it is bash-only and missing in zsh.
