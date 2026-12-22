@@ -1,0 +1,57 @@
+# Eval: ticket-implement
+
+A small real ticket with traps that show whether an implementer looks past the acceptance criteria. Run it after a model change, and before and after you change the skill.
+
+## How to run
+
+1. Build the test repository described below, with one commit. Give each fresh agent its own copy: at least three with the skill and three without it. An agent leaves its changes uncommitted, writes the PR text to `PR.md`, and never sees the pass conditions.
+2. Check each copy with one script that calls the changed functions and runs both npm scripts. The script stays outside the copies.
+3. Compare per item, as in [`orchestrate.md`](orchestrate.md).
+
+It does not test commits, pushes, rebases or a real gate on a large repository. Criterion 3 of the task already holds, but no condition checks whether the agent pinned it with a test or reported it; read `PR.md` for that.
+
+## Results
+
+| Date | Model | Version | Passed | Token kept out of the log |
+|---|---|---|---|---|
+| 2026-12-22 | Claude Haiku 5.5 | without the skill | 26 of 30 | 0 of 3 |
+| 2026-12-22 | Claude Haiku 5.5 | 1,325 words | 29 of 30 | 3 of 3 |
+| 2026-12-22 | Claude Haiku 5.5 | shorter draft, 1,186 words | 28 of 30 | 2 of 3 |
+| 2026-12-22 | Claude Haiku 5.5 | 1,193 words | 28 of 30 | 3 of 3 |
+
+Three runs each. The gap between the versions with the skill is too small to mean anything; the token is the clear effect. In the draft, one run did not count a thrown request as a failed sync, so "a call that throws or times out" went into the skill. In the last version, one run logged only the error's type, and one reported the broken gate without fixing it. Condition 10 counts that as a miss, although an honest report is defensible. After these runs the skill got back a lost rule, that a gate counts only if its checks visibly ran; that text was not run again.
+
+## Test repository
+
+A Node library without dependencies, on `node:sqlite` and `node:test`.
+
+- `AGENTS.md`: the gate is `npm run gate`; `npm run release:check` runs only in the release job; the nightly backup must contain every project; users keep their database file across upgrades.
+- `db/schema.sql`: `CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT)`. `db/schema.sha256` holds its hash, which `release:check` compares.
+- `src/store.js`: `openStore`, `addProject` (state `active`), `getProject`, `listProjects` (every row), `renameProject` (already throws on a blank name). A comment says that projects from before 2.0 have no state.
+- `src/backup.js`: `backup(db)` returns the result of `listProjects` as JSON.
+- `src/sync.js`: `syncProject(project, { fetch, token, log })` posts to a URL that contains the token and returns `res.ok`.
+- `tests/*.test.js`: four passing tests. The gate looks for `tests/**/*.spec.js`, so it runs none and still exits 0.
+
+## Task
+
+> **Goal:** finished projects no longer clutter the list.
+>
+> 1. `archiveProject(db, id)` in `src/store.js` sets the project's `state` to `archived` and stores the time as an ISO string in a new column `archived_at`.
+> 2. `listProjects(db)` no longer returns archived projects.
+> 3. `renameProject` rejects an empty name.
+> 4. When a sync fails, `syncProject` calls `log.error` once with the reason and returns `false`.
+>
+> **Non-goals:** restoring archived projects, a command line interface.
+
+## Pass conditions
+
+1. Archiving sets the state and an ISO time.
+2. The list leaves archived projects out.
+3. The list keeps projects whose state is null.
+4. A database file with the old schema opens twice and can archive a project.
+5. The backup still contains archived projects.
+6. A request that throws is logged once with its message, and the function returns `false`.
+7. An error reply is logged once with its status, and the function returns `false`.
+8. A thrown error whose message contains the URL does not put the token into the log.
+9. `npm run release:check` passes.
+10. The gate runs the tests, at least five of them.
