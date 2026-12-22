@@ -26,6 +26,7 @@ This repo is a portable kit consumed by other repos. Keep it small, plain and pu
 - The frontmatter `name:` equals the directory name, and names are unique across the set.
 - Keep each `SKILL.md` lean. Move long templates to `references/` and say when to read them.
 - Write skills in tool-neutral English. Name a capability, not one provider's product, unless the skill is provider-specific.
+- Test a new skill, or a new rule in a tested one, against agents that do not have it (`evals/`). Leave out what changes nothing, unless it protects data, secrets or the default branch. Record a rejected idea in `evals/not-adopted.md`.
 - The single template location is `skills/bootstrap-repo/references/`. Do not add a second template directory.
 
 ## Guard rules
