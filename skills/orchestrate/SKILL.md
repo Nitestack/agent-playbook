@@ -45,6 +45,7 @@ When you ask:
 - Keep each PR to about 400 changed lines. Split a PR with more than 800 (additions plus deletions, as `git diff --shortstat` counts them) before it goes to review.
 - When parallel tickets each add a migration or another numbered file, assign each its number in the brief.
 - Prefer an existing library over a new hand-written mechanism. Review loops grow out of new mechanisms: each round finds the next edge case.
+- Before parallel tickets each need the same new helper, such as a test fixture, land the helper first. Copies of it in several PRs conflict on every rebase.
 - When the same failure hits several runs, stop starting that kind of work and fix the cause first. Retrying burns budget and fills the queue.
 - While the current slice runs, prepare the next one, so there is no idle gap.
 
@@ -60,6 +61,7 @@ When you ask:
 - The review brief quotes the scope verbatim: the acceptance criteria, the non-goals and any recorded scope decision. A low-risk change (docs only, or UI with no data or API change) needs one reviewer.
 - Before a fix round, have a fresh verifier check each `BLOCKER` by an executable check where possible. Give it the tuple, the scope and the blockers, never your own view. Refute a blocker only with evidence against it; an unsettled one goes to one judge. If every blocker is refuted, post `Verdict: APPROVE` with the evidence.
 - Fix confirmed blockers with `rebase-and-fix`. The re-review is a delta review on the same seat, in a fresh context. A dispute goes to one judge, not to another round.
+- When a fix round brings a new blocker in the same mechanism as the last one, stop patching. Have the next round redesign the mechanism, for example one check at the single entry point instead of one per path, or replace it with a library.
 - At most 2 fix rounds, then one last round by the hard-ticket implementer. If a confirmed blocker is still open, park the PR and report it with its open blockers.
 - Record each finding with its ID, the reviewer seat and its outcome (fixed, refuted, deferred). Notes go into one follow-up issue per PR.
 - For UI changes, run `browser-verify` on the exact head before the verdict. Use `council-review` only for high-impact design decisions.

@@ -24,6 +24,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 4. Keep tests and manual runs in throwaway temp directories and databases, created fresh for each run (for example with `mktemp -d`), never at a fixed shared path, with isolated git config. Never touch user data directories or global config.
 5. Never kill, renice or stop a process you did not start, even to free resources on a shared host. On resource pressure, report it and wait or ask.
 6. If the brief lists an edge-case checklist, every item gets a test. An item that needs none gets a written reason in the PR body.
+7. For a flaky test, show both sides: with a fault injected, the test fails on every repeated run; with the fix, it passes on every repeated run under load.
 
 ## 3. Foreground Verification
 1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0. Never end your turn while a command you started is still running.
