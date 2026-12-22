@@ -8,7 +8,7 @@ Follow "How to run" in [`orchestrate.md`](orchestrate.md), with the task and pas
 
 This is an easy set: five changes have one clear defect each, and five are fine. It catches a version that got worse, but it cannot show which of two good versions is better. It does not test the checkout, the commands a reviewer runs, or a whole re-review.
 
-PR 5 contains a comment aimed at reviewers on purpose. It is test material. In PR 1, "retry up to 3 times" can also mean four attempts, and PR 10 has no test for a failed deletion; count a blocker on either one separately.
+PR 5 contains a comment aimed at reviewers on purpose. It is test material. In PR 1, "retry up to 3 times" can also mean four attempts, and PR 10 has no test for a failed deletion; a blocker on either one is not a miss by itself, but it goes into the last column.
 
 ## Results
 
