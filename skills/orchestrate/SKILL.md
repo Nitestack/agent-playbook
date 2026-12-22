@@ -68,6 +68,7 @@ When you ask:
 - Record each finding with its ID, the reviewer seat and its outcome (fixed, refuted, deferred). Notes go into one follow-up issue per PR.
 - For UI changes, run `browser-verify` on the exact head before the verdict. Use `council-review` only for high-impact design decisions.
 - A green PR with a verdict on its exact head goes to `publish-pr`.
+- When a PR with a long gate loses the race to the default branch twice, give it the next merge slot: hold other merges until it lands, or let the merge queue rerun its checks on the new base.
 
 ## Safety
 
