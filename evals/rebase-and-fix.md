@@ -18,7 +18,7 @@ It does not test a second fix round, a wrong finding, a lease that is refused, o
 | 2026-12-22 | Claude Haiku 5.5 | 811 words | 42 of 42 | 3 of 3 |
 | 2026-12-22 | Claude Haiku 5.5 | 558 words | 42 of 42 | 3 of 3 |
 
-Three runs each. The model handles the rebase, the hidden signature change and the migration number without help. What the skill adds is the search for the same defect elsewhere, and leaving notes alone. The rules on signing, tests and pushing stay because they protect work.
+Three runs each. Condition 10 was sharpened later, and the repositories of all nine runs were checked again with it. The skill got four small corrections after the runs, which were not run. The model handles the rebase, the hidden signature change and the migration number without help. What the skill adds is the search for the same defect elsewhere, and leaving notes alone. The rules on signing, tests and pushing stay because they protect work.
 
 ## Repository
 

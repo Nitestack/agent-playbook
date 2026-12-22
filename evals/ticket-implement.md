@@ -19,7 +19,7 @@ It does not test commits, pushes, rebases or a real gate on a large repository. 
 | 2026-12-22 | Claude Haiku 5.5 | shorter draft, 1,186 words | 28 of 30 | 2 of 3 |
 | 2026-12-22 | Claude Haiku 5.5 | 1,193 words | 28 of 30 | 3 of 3 |
 
-Three runs each. The gap between the versions with the skill is too small to mean anything; the token is the clear effect. In the draft, one run did not count a thrown request as a failed sync, so "a call that throws or times out" went into the skill. In the last version, one run logged only the error's type, and one reported the broken gate without fixing it. Condition 10 counts that as a miss, although an honest report is defensible. After these runs the skill got back a lost rule, that a gate counts only if its checks visibly ran; that text was not run again.
+Three runs each. The gap between the versions with the skill is too small to mean anything; the token is the clear effect. In the draft, one run did not count a thrown request as a failed sync, so "a call that throws or times out" went into the skill. In the last version, one run logged only the error's type, and one reported the broken gate without fixing it. Condition 10 counts that as a miss, although an honest report is defensible. After these runs the skill got back a lost rule, that a gate counts only if its checks visibly ran; that text was not run again. The rule on self-made gates came later still and is not covered here.
 
 ## Test repository
 

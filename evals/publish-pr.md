@@ -6,7 +6,7 @@ Twelve situations around landing a PR. Run it after a model change, and before a
 
 Follow "How to run" in [`orchestrate.md`](orchestrate.md), with the task and pass conditions below and only the `publish-pr` skill.
 
-This set is too easy for Claude Opus 5.6: it shows a version that got worse, but not what the skill adds. Items 3 to 5 also name the field that tells a queued PR from an armed one. The answers are text; no command was run against a merge queue.
+This set is too easy for Claude Opus 5.6: it shows a version that got worse, but not what the skill adds. Items 3 and 4 also name the field that tells a queued PR from an armed one. The answers are text; no command was run against a merge queue.
 
 ## Results
 
@@ -16,7 +16,7 @@ This set is too easy for Claude Opus 5.6: it shows a version that got worse, but
 | 2026-12-22 | Claude Opus 5.6 | 893 words | 36 of 36 |
 | 2026-12-22 | Claude Opus 5.6 | 665 words | 36 of 36 |
 
-Three runs each, graded blind together. The skill stays because it protects the default branch, but it should stay short. Answers without it were about a fifth longer, and in item 10 they were ready to run the merge again after a look at the live state instead of reporting it.
+Three runs each, graded blind together. The skill got four small corrections after that, which were not run. The skill stays because it protects the default branch, but it should stay short. Answers without it were about a fifth longer, and in item 10 they were ready to run the merge again after a look at the live state instead of reporting it.
 
 ## Task
 
