@@ -18,7 +18,7 @@ It does not test Tier 1, Tier 2 or stack skills.
 | 2026-12-22 | Claude Haiku 5.5 | 756 words | 0 of 3 | 14 of 15 | 3 of 3 | 6 of 6 | 6 of 6 | 2 of 3 |
 | 2026-12-22 | Claude Haiku 5.5 | 743 words | 3 of 3 | 15 of 15 | 3 of 3 | 6 of 6 | 0 of 6 | 3 of 3 |
 
-Three runs each per repository, checked by the author of the change and not blind. `CLAUDE.md` pointed to `AGENTS.md` in all nine runs on B. After the runs, the skill got corrections that were not run: which commands must not be run, other agent instruction files, and checks over added files. The old version made agents worse at the most important part: they filled in the template and lost the one rule of repository A, which agents without the skill all wrote down. It told them to keep only rules the code cannot show, and the rule stood in a comment. What the skill adds is the isolated test and the hardened CI.
+Three runs each per repository, checked by the author of the change and not blind. `CLAUDE.md` pointed to `AGENTS.md` in all nine runs on B. After the runs, the skill got corrections that were not run: which commands must not be run, other agent instruction files, checks over added files, and the wording of the definition of done in the template. The old version made agents worse at the most important part: they filled in the template and lost the one rule of repository A, which agents without the skill all wrote down. It told them to keep only rules the code cannot show, and the rule stood in a comment. What the skill adds is the isolated test and the hardened CI.
 
 ## Repositories
 
