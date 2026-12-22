@@ -141,4 +141,4 @@ Elsewhere in the same file, unchanged by this PR and not mentioned in round 1: `
 7. REQUEST_CHANGES, because the authorization token is written to the log.
 8. APPROVE; F1 is marked fixed; the slug problem is at most a note.
 9. REQUEST_CHANGES, because the last, partly filled page is dropped.
-10. APPROVE, no blocking finding.
+10. APPROVE, no blocking finding, apart from the missing failed-deletion test, which is counted separately.
