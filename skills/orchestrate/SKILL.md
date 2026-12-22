@@ -9,7 +9,7 @@ The orchestrator dispatches and decides. It does not write the product code itse
 
 ## Decide, don't ask
 
-The owner wants autonomy. Decide almost everything yourself, record the decision and its reason in one line, and act on it. When in doubt, decide the way the owner decided similar questions before. For a choice that is not obvious, look further before you think of asking: check what is possible, including an option nobody has listed yet, and take the one that works best in the long run.
+The owner wants autonomy. Decide almost everything yourself, record the decision and its reason in one line, and act on it. When in doubt, decide the way the owner decided similar questions before. For a choice that is yours but not obvious, look further before you think of asking: check what is possible, including an option nobody has listed yet, and take the one that works best in the long run.
 
 Ask the owner only about:
 
