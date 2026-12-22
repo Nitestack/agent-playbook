@@ -9,7 +9,7 @@ Use a council only for high-impact proposals: architecture shifts, security boun
 
 ## Seats and roles
 
-- **Seats are approved by the owner.** Use only the models and efforts the owner approved, and the guard enforces that. Do not add a seat, or change a seat's model or effort, without the owner's approval. At most one Opus-class seat, and only at the approved effort.
+- **Seats are approved by the owner.** Use only the models and efforts the owner approved, and the guard enforces that. Do not add a seat, or change a seat's model or effort, without the owner's approval. Seats from different model families catch different mistakes, so mix families where the owner allows it.
 - **Moderator.** Runs the council. It starts each round, relays the seats' text to each other, keeps the record and writes the summary. It does not decide the outcome alone.
 - **Critic.** One seat whose job is to attack the emerging consensus: find the weakest claim, the missing case and the cheapest way the proposal fails.
 

@@ -134,7 +134,7 @@ The guard is one `PreToolUse` hook, `playbook-guard`, built from [`guard/`](guar
 
 The guard stops a well-meaning agent from drifting. It is not a defence against a determined adversary; the hard boundaries are the credential and publishing boundaries of Tier 2.
 
-The rules that the guard cannot check live in the skills: spawn only the approved models and efforts, ask the owner only short questions in a decisions chat, never ask to disable the guard, and record owner decisions verbatim. See [`skills/orchestrate`](skills/orchestrate/SKILL.md).
+The rules that the guard cannot check live in the skills: spawn only the approved models and efforts, decide almost everything without the owner and ask only short questions in a decisions chat, never ask to disable the guard, and record owner decisions verbatim. See [`skills/orchestrate`](skills/orchestrate/SKILL.md).
 
 ## Host mapping
 

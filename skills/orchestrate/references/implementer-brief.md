@@ -4,7 +4,7 @@ Read this when you write the brief for an implementation spawn. The class rules 
 
 ## Brief contents
 
-Write the brief in plain words. It names every issue it covers (all of them for a bundle) and states the class with its reason: the hard trigger that applies, such as a schema change, or that none applies. It spells out each acceptance criterion and non-goal, and for a hard class it carries the edge-case checklist below. It asks for the repository's full gate in the foreground, and for evidence on the exact head as `ticket-implement` requires. It names the library to use where one fits, instead of a new hand-written mechanism. It asks the implementer to check the change against the `blind-review` blocker rules before opening the PR. The spawn uses role `implementation` with the implementer the class gets; a hard spawn is still one seat, so the one-Opus-seat limit still applies.
+Write the brief in plain words. It names every issue it covers (all of them for a bundle) and states the class with its reason: the hard trigger that applies, such as a schema change, or that none applies. It spells out each acceptance criterion and non-goal, and for a hard class it carries the edge-case checklist below. It asks for the repository's full gate in the foreground, and for evidence on the exact head as `ticket-implement` requires. It names the library to use where one fits, instead of a new hand-written mechanism. It asks the implementer to check the change against the `blind-review` blocker rules before opening the PR. The spawn uses role `implementation` with the implementer the class gets.
 
 ## Edge-case checklist (hard tickets)
 
