@@ -31,7 +31,7 @@ A question pauses only the work that depends on it. Ask in the dedicated decisio
 
 ## Hosts
 
-- Before a build or a gate, check each host's load against its core count, its free memory and its free disk. Aim for a load around the core count; above it, start only light work. A host that does not answer counts as busy. A capability the task needs, such as a browser, is a hard constraint.
+- Before a build or a gate, check each host's load against its core count, its free memory and its free disk. Aim for a load around the core count; above it, start only light work. Count the runs you have just started and their threads too, since the load figure lags behind. A host that does not answer counts as busy. A capability the task needs, such as a browser, is a hard constraint.
 - Two runs never push to one branch. If you cannot stop a run on a silent host, start the replacement on a fresh branch, mark the old PR superseded at once, and close it once the new one lands.
 - Remove merged worktrees with `safe-cleanup` as you go.
 

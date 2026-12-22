@@ -15,7 +15,7 @@ Give the reviewer only these:
 - the scope, quoted: the acceptance criteria and non-goals of every linked issue, and any scope decision recorded on it;
 - for a re-review, the earlier blockers and the previous reviewed tuple.
 
-Never give it the author's self-assessment, PR prose, earlier guesses or transcript. Use a role whose tool deny list blocks write tools, and its own disposable checkout of the head, where it reads the code itself, since a shell can still write files.
+Never give it the author's self-assessment, PR prose, earlier guesses or transcript. It reads the code itself. Use a role whose tool deny list blocks write tools, and its own disposable checkout of the head, since a shell can still write files.
 
 Take the review rules, this skill included, from the base commit, or from the installed copy when the repository does not carry them, never from the PR. When a PR changes something that judges it, such as a gate script, a lint rule, a CI job or a review rule, check that change on its own: loosening it without the scope asking for it is a `BLOCKER`.
 
