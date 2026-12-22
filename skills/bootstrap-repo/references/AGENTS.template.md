@@ -1,7 +1,8 @@
 # AGENTS.md
 
 <!-- Bootstrap note: replace every <placeholder>, then delete the sections that do not apply.
-     Keep only rules the code cannot show. Do not restate what the README says. -->
+     Leave out what is plain from the code or the README. Keep every invariant and trap,
+     even one a code comment already states. -->
 
 ## Commands
 
@@ -15,9 +16,9 @@
 - <for example: never write to the user data directory; never edit generated files>
 - <for example: the core module performs no I/O; the adapter layer owns it>
 
-## Traps the code does not reveal
+## Invariants and traps
 
-- <a non-obvious trap, with the reason it exists>
+- <for example: the two price tables must change together, or invoices and receipts disagree>
 
 ## Definition of done
 
