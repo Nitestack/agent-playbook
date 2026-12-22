@@ -169,8 +169,8 @@ impl Policy {
     }
 
     /// What the unexpired entries allow, for the deny text: the entries for
-    /// `role`, or all of them when none covers that role.
-    pub fn alternatives(&self, role: &str, now: Timestamp) -> String {
+    /// `role`, or all of them when none covers that role. `None` without any live entry.
+    pub fn alternatives(&self, role: &str, now: Timestamp) -> Option<String> {
         let live = || {
             self.allow
                 .iter()
@@ -182,13 +182,16 @@ impl Policy {
         };
         let own: Vec<&Allow> = live().filter(|a| glob(&a.role, role)).collect();
         if !own.is_empty() {
-            return format!("Allowed for this role: {}.", list(own));
+            return Some(format!("Allowed for this role: {}.", list(own)));
         }
         let all: Vec<&Allow> = live().collect();
         if all.is_empty() {
-            return "The allowlist has no valid entry.".into();
+            return None;
         }
-        format!("No entry covers this role. Allowed: {}.", list(all))
+        Some(format!(
+            "No entry covers this role. Allowed: {}.",
+            list(all)
+        ))
     }
 
     /// The deny pattern that blocks `tool` for this session, described for the message.
@@ -208,8 +211,9 @@ impl Allow {
             "role={} provider={} model={}",
             self.role, self.provider, self.model
         );
-        if let Some(effort) = &self.effort {
-            text += &format!(" effort={}", effort.join("|"));
+        match &self.effort {
+            Some(effort) => text += &format!(" effort={}", effort.join("|")),
+            None => text += " effort=any",
         }
         if let Some(class) = &self.class {
             text += &format!(" (for {class} tickets)");

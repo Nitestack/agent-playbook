@@ -774,12 +774,47 @@ until = "2020-01-01T00:00:00Z"
         assert!(text.contains("No entry covers this role."), "{text}");
         assert!(text.contains("role=implementation"), "{text}");
         assert!(
-            text.contains("role=research provider=* model=model-b."),
+            text.contains("role=research provider=* model=model-b effort=any."),
             "{text}"
         );
         assert!(!text.contains("model-c"), "{text}");
     }
 
+    // Nothing to retry with: only the owner can help.
     let text = reason("", "implementation");
-    assert!(text.contains("The allowlist has no valid entry."), "{text}");
+    assert!(
+        text.contains("The allowlist has no valid entry. Ask the owner in the decisions chat."),
+        "{text}"
+    );
+    assert!(!text.contains("Retry"), "{text}");
+
+    // Several selections: the list follows the first one that fails, here through a glob role.
+    let policy = r#"
+[[allow]]
+role = "impl*"
+provider = "lane"
+model = "model-a"
+
+[[allow]]
+role = "research"
+model = "model-b"
+"#;
+    let children = r#"{"threads":[
+        {"role":"research","target":{"providerInstanceId":"lane","model":"model-b"}},
+        {"role":"implementation","target":{"providerInstanceId":"lane","model":"model-z"}}
+    ]}"#;
+    let out = run(
+        Some(policy),
+        &[],
+        &spawn("mcp__t3-code__create_threads", children),
+    );
+    assert_eq!(out.code, 2, "stdout: {}", out.stdout);
+    assert!(
+        out.stderr.contains(
+            "Allowed for this role: role=impl* provider=lane model=model-a effort=any. Retry"
+        ),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("model-b"), "{}", out.stderr);
 }
