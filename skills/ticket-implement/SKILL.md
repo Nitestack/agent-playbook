@@ -19,7 +19,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 
 ## 2. Red-Green TDD and Isolation
 1. Implement every AC completely and nothing beyond the ACs; never implement a Non-Goal. Reuse named helpers and standard libraries. Do not hand-write a parser or a similar mechanism where a library does the job.
-2. For each behavioral AC, write or find a test that **fails without the change** (red), then make the smallest clean change that passes it (green).
+2. For each behavioral AC, write or find a test that **fails without the change** (red) for the reason the AC names; read the failure message, since a test that fails on a fixture or setup error proves nothing. Then make the smallest clean change that passes it (green).
 3. Never delete, skip, mark ignored or weaken an existing test.
 4. Keep tests and manual runs in throwaway temp directories and databases, created fresh for each run (for example with `mktemp -d`), never at a fixed shared path, with isolated git config. Never touch user data directories or global config.
 5. Never kill, renice or stop a process you did not start, even to free resources on a shared host. On resource pressure, report it and wait or ask.
@@ -34,6 +34,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
    - each success test has a failing variant: an error reply, an observed value that differs from the requested one, a second version of the input;
    - no secret or key path ends up in error text, logs or stored records, and no other input does unless a criterion requires it; a test puts a marker value in each such input to prove it;
    - the existing tests of every caller whose behaviour the change touches still pass.
+   - code that reads stored data handles rows written by earlier versions, including missing and null fields; a negated filter such as `NOT (x IN (...))` silently skips nulls.
 
 ## 4. Commit, Push and Exact-SHA PR Handoff
 1. Make a few clean, **signed** Conventional Commits. Never use `--no-verify` or `--no-gpg-sign`, and never switch hooks or signing off through config, such as `core.hooksPath` or `commit.gpgsign=false`. If signing fails, stop and report it; never commit unsigned. If you rebase onto `origin/<default>`, rerun the gate after the final rebase.
