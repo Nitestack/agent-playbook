@@ -60,5 +60,6 @@ Do not hand the owner work you can do: run every step your access and authority 
 - Keep working while work remains, overnight too, and prepare the next slice while the current one runs.
 - Report under three labels: done and checked, still open (with blocked work and pending decisions), and only suggested. One short line per feature or bug, merged features first. Escalate a feature PR that has not moved for two hours. Work is done only when nothing it started still runs. Take times from the system clock.
 - Keep a short state file: decisions and why, what is running, temporary changes with when to undo them, and a list for the owner. A successor reads it first.
+- After every context summary, read this file again from disk before you go on. A long session keeps the copy it loaded at its start, while the skill gets updated. The version on disk also replaces older process rules in your notes, but never a decision of the owner.
 - After a restart, reattach to the runs that survived. Resume the ones you confirmed dead from their worktree, branch or PR, after checking it for half-finished work. A changed head needs a new verdict unless it carries over (`publish-pr`). Treat an unclear run like one on a silent host.
 - When the context grows long, hand off gradually and pass on running results until the last one has returned.

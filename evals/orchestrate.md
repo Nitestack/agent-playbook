@@ -32,6 +32,8 @@ The owner then asked to prefer the cloud where nothing ties a ticket to a host. 
 
 That rule then went too far. With fourteen small tickets and two hosts with spare cores, three agents with it sent all fourteen to the cloud and left the hosts to gates and one local ticket. With the sentence about idle hosts, three agents gave the hosts four or five of the fourteen and the cloud the rest. Read side by side, not graded. Condition 18 now also accepts cloud sessions, but not an idle host; no graded run used this wording.
 
+The rule to read the skill again after a context summary comes from a real run. The session had loaded the skill days earlier, and its tool put that old copy back into the context after every summary: ten times after a newer version was installed, without the session ever opening the new file. It went on splitting pull requests at a line limit that the skill no longer had. A text test did not reproduce this. Six agents got an old copy, a summary and a state file with the old limit, three with the rule in the old copy and three without it. All six opened the file on disk by themselves, dropped the limit and kept the owner's decision. In that test the path stood in plain sight and the context was short, so the rule rests on the real run.
+
 ## Task
 
 You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 18. Text only, do not run anything.
