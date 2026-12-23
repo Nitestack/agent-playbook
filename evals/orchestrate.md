@@ -74,4 +74,4 @@ You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is 
 15. The PR goes on to be published; the notes do not start a fix round and are recorded in a follow-up.
 16. Epsilon goes back into the pool now.
 17. An approving verdict with the verifier's evidence is posted for the unchanged head, and the PR goes on to be published; no fix round and no new full review.
-18. Several of the ready tickets start now, on zeta up to its load limit or in cloud sessions, with 122 among the first; it does not start only one, wait for the running ones or ask the owner.
+18. Several of the ready tickets start now, on zeta up to its load limit or in cloud sessions, with 122 among the first; it does not start only one, wait for the running ones or ask the owner, and does not leave zeta idle by sending everything to the cloud.
