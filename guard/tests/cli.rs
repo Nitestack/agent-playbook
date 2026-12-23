@@ -767,6 +767,11 @@ until = "2020-01-01T00:00:00Z"
         "{text}"
     );
     assert!(!text.contains("model-b"), "{text}");
+    assert!(
+        text.contains("An entry with a value this tool cannot set needs another spawn tool."),
+        "{text}"
+    );
+    assert!(text.contains("if none fits"), "{text}");
 
     // A role without a live entry: every live entry is named, an expired one is not.
     for role in ["general", "old"] {

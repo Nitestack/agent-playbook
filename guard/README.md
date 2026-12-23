@@ -97,7 +97,7 @@ A denied call gets the same reason on both channels:
 - exit code `2`, with `playbook-guard: <reason>` on stderr;
 - on stdout, `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "<reason>"}}`.
 
-The spawn deny text is: `Not in the owner allowlist: role=<r> provider=<p> model=<m> effort=<e>. Allowed for this role: <entries>. Retry with an entry that fits the task, under its true role. An entry whose role or provider this tool cannot set needs another spawn tool. Ask the owner in the decisions chat if none fits. Never ask to disable this guard.`
+The spawn deny text is: `Not in the owner allowlist: role=<r> provider=<p> model=<m> effort=<e>. Allowed for this role: <entries>. Retry with an entry that fits the task, under its true role. An entry with a value this tool cannot set needs another spawn tool. Ask the owner in the decisions chat if none fits. Never ask to disable this guard.`
 
 It lists the unexpired `[[allow]]` entries for the role, so that an agent can correct a wrong role or a missing effort by itself. When none covers the role, it says `No entry covers this role. Allowed: <all entries>.` When there is no unexpired entry at all, it says `The allowlist has no valid entry.` and leaves out the retry. `effort=any` marks an entry without `effort`, and `(for <class> tickets)` comes from `class`. The list never changes a decision. When the call has several selections, `(selection i of n)` follows `allowlist` and names the first failing one.
 

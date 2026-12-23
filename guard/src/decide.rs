@@ -75,7 +75,7 @@ fn spawn_verdict(policy: &Policy, base: &str, input: &Value, now: Timestamp) -> 
             Some(entries) => (
                 format!(
                     "{entries} Retry with an entry that fits the task, under its true role. An \
-                     entry whose role or provider this tool cannot set needs another spawn tool."
+                     entry with a value this tool cannot set needs another spawn tool."
                 ),
                 " if none fits",
             ),
