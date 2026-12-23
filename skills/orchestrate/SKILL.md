@@ -35,7 +35,7 @@ Do not hand the owner work you can do: run every step your access and authority 
 ## Hosts
 
 - Before a build or a gate, check each host's load against its core count, its free memory and its free disk. Aim for a load around the core count; above it, start only light work. Count the runs you have just started and their threads too, since the load figure lags behind. A host that does not answer counts as busy. A capability the task needs, such as a browser, is a hard constraint.
-- When your hosts are full and the provider offers cloud sessions, use them as one more host, unless the owner or the policy rules it out. Send work that needs only the repository, never secrets or local services. They draw on the same model quota, and their PRs still need your gate and review, so plan those too. For Claude, read `references/claude-cloud.md` first.
+- When the provider offers cloud sessions, prefer them for tickets that need only the repository, even while your hosts are free, unless the owner or the policy rules it out. That keeps the hosts for gates, large builds and work that needs local secrets, services or devices, which never goes to the cloud. Research and reviews that put no load on a host can stay local. Cloud sessions draw on the same model quota, and their PRs still need your gate and review, so plan those too. For Claude, read `references/claude-cloud.md` first.
 - Two runs never push to one branch. If you cannot stop a run on a silent host, start the replacement on a fresh branch, mark the old PR superseded at once, and close it once the new one lands.
 - Remove merged worktrees with `safe-cleanup` as you go.
 

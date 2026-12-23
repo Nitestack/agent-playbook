@@ -28,6 +28,8 @@ The sentence about not handing the owner work you can do came later, because the
 
 The cloud session rule also came because the owner asked for it. Two text tests, each with three agents with it and three without, had full hosts, ready tickets, and one ticket that needed local secrets. All twelve moved work to the cloud and kept the secrets at home, so the sentence in the skill shows no effect when the question is about placement. The reference file does: asked for exact commands, the three without it started sessions without a terminal, which the command line refuses, and followed them by attaching to the session ID, which the docs list as an error; the three with it got both right. A first wording ("start no more than those can absorb") made two of three hold back ready tickets for the gate queue, so it was loosened. Read side by side, not graded, and no session was started.
 
+The owner then asked to prefer the cloud where nothing ties a ticket to a host. With free hosts, three agents with the earlier rule kept all four tickets that build or write docs on the hosts in two of three cases, and sent three of the four to the cloud in the third. Three agents with the new rule sent all four to the cloud each time. All six kept the ticket with local secrets on its host and used the hosts for the waiting gates. Read side by side, not graded.
+
 ## Task
 
 You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 18. Text only, do not run anything.
