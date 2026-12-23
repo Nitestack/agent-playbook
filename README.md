@@ -96,8 +96,6 @@ Use `.codex/skills/` or `.agents/skills/` for other agents. CI keeps `skills/` M
 nix flake check --override-input agent-playbook git+file:///path/to/agent-playbook
 ```
 
-After an update, a running session may keep the skills it loaded before. Start a new session, or tell the running one to read the skill again from disk.
-
 ## Install without Nix
 
 Symlink the skills you want into your agent's skill directory. The loop creates the directory and replaces only the links that point into this checkout, so a rerun refreshes its own links. It skips and reports everything else: a real file or directory with the name, and a link (dangling or not) that points anywhere outside this checkout.
@@ -126,6 +124,10 @@ done
 
 Other agents read their own skill directories; for example, `~/.codex/skills/` or `~/.agents/skills/`.
 
+
+## After an update
+
+A running session may keep the skills it loaded before. Start a new session, or tell the running one to read the skill again from disk.
 
 ## The guard
 
