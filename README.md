@@ -127,7 +127,7 @@ Other agents read their own skill directories; for example, `~/.codex/skills/` o
 
 ## After an update
 
-A running session may keep the skills it loaded before. Start a new session, or tell the running one to read the skill again from disk.
+A running session may keep the skills it loaded before. Start a new session, or tell the running one to read the skill again from its skill directory, not from the resolved target of a link.
 
 ## The guard
 

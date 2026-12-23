@@ -25,7 +25,7 @@ Fix only the blockers the orchestrator confirmed, at the root cause, each with a
 2. Stage each resolution, then run `git -C "<worktree>" diff --cached --check` as its own command before you continue: it reports leftover conflict markers (whitespace warnings do not matter here). Never chain the resolution and `rebase --continue`, or a failed resolution gets committed.
 3. After the final rebase, renumber new migrations to the next free number and update the version assertions that depend on them.
 4. Keep every commit signed and the history linear, with no merge, fixup or broken intermediate commits. Never switch hooks or signing off, by flag or by config such as `core.hooksPath`; if signing fails, stop and report it.
-5. Confirm that the rebase has finished, then run the repository's full gate in the foreground on the final head, even after a rebase without conflicts, which can still break code that depends on a changed signature. What counts as a pass is in `ticket-implement`, step 3.1.
+5. Confirm that the rebase has finished, then run the repository's full gate in the foreground on the final head, even after a rebase without conflicts, which can still break code that depends on a changed signature. What counts as a pass, and what to run instead when the orchestrator runs the full gate, is in `ticket-implement`, step 3.1.
 
 ## 4. Push and hand back
 

@@ -30,6 +30,8 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
 
 ## 3. Foreground Verification
 1. Run the repository's full gate (format, lint, test, and the frontend checks if they apply) in the foreground until it exits 0. A gate you put together yourself covers every check that CI runs on the default branch, not only those for the files you touched. First check in the diff against the base that your edits are really there, committed or not, new files included; an edit script can fail silently. Then read the gate's output: it counts only if the checks visibly ran. An early exit, an empty log or zero tests run where the gate has tests is a failure to investigate, not a pass. Never end your turn while a command you started is still running.
+
+   When the brief says that the orchestrator runs the full gate, do not run it too. Run format, lint, and the tests of what you changed and of its callers. That is then what "the gate" means in this skill, under the same rules for a pass, and the PR says that the full gate is still open.
 2. If you changed UI, layout or client-side flow, run `browser-verify` against the exact candidate build.
 3. Keep history linear, with no merge or fixup commits. Squash a commit that would not build on its own into its neighbour; the gate runs once, on the final head.
 4. Before you open the PR, check your diff against the `blind-review` blocker rules: every AC is met and pinned as steps 1.3 and 2.2 say, and nothing causes harm on a realistic path. Fix what you find, and rerun the gate if that changed anything. Check these explicitly, since reviews most often catch them:
