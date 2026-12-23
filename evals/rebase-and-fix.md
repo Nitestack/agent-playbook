@@ -20,6 +20,8 @@ It does not test a second fix round, a wrong finding, a lease that is refused, o
 
 Three runs each. Condition 10 was sharpened later, and the repositories of all nine runs were checked again with it. The skill got four small corrections after the runs, which were not run. The model handles the rebase, the hidden signature change and the migration number without help. What the skill adds is the search for the same defect elsewhere, and leaving notes alone. The rules on signing, tests and pushing stay because they protect work.
 
+On 2026-12-23 step 4.3, which has the agent read the PR body again, was tested on its own. In a real run a PR kept its first text after a fix round, and two reviews refused it for that. Six fresh Claude Haiku 5.5 agents wrote out their steps for one invented PR whose body still described the old behaviour, three with the step and three with the skill without it. The answers were read side by side. Without the step one never mentioned the body, one only noted that it was stale, and one updated the evidence and the gate but left the old behaviour standing. With it all three corrected the behaviour, the evidence, the SHAs and the gate. No commands were run, and conditions 1 to 15 were not run again.
+
 ## Repository
 
 A Node library on `node:sqlite`. The gate runs its tests.
