@@ -12,7 +12,7 @@ Land exactly the head that was approved, or stop. Only the orchestrator or a ded
 Check these against live state, on the PR's own host and repository from its URL, and stop at the first one that fails:
 
 1. The PR is open and its head is the exact expected SHA (a full 40-character SHA, never a branch name or `HEAD`).
-2. CI is green on that head. If the PR says that the full gate is still open, the orchestrator's run of it on that head is green too.
+2. CI is green on that head. If the PR says that the full gate is still open, a comment on the PR shows the orchestrator's run of it green on that head too.
 3. The newest verdict comment for that head is `Verdict: APPROVE` and names it, directly or as a carry-over (below).
 
 A failing check or a `REQUEST_CHANGES` goes back to review or to `rebase-and-fix`. A PR that conflicts with its base goes to `rebase-and-fix`; do not rebase it here.
