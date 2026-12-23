@@ -9,7 +9,7 @@
 - Format: `<format command>`
 - Lint: `<lint command>`
 - Test: `<test command>`
-- Full gate (run before every push, must exit 0): `<gate command>`
+- Full gate (must exit 0; run before every push, unless the orchestrator runs it on the pushed head): `<gate command>`
 
 ## Safety and architecture boundaries
 

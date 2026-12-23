@@ -41,7 +41,7 @@ Do not hand the owner work you can do: run every step your access and authority 
 
 ## Review and publish
 
-- Decide who runs the full gate, so that nobody repeats it on the same head. When it is slow or needs a host to itself, run it yourself on the pushed head and say so in the brief; implementers then run only the checks for what they touched. Merge nothing before it is green on the exact head.
+- Decide who runs the full gate, so that nobody repeats it on the same head. When it is slow or needs a host to itself, run it yourself on the pushed head and say so in the brief; implementers then run only the smaller set in `ticket-implement`, step 3.1. Merge nothing before it is green on the exact head.
 - Every PR needs a `blind-review` verdict, or verifier evidence that refutes every blocker, which you post as `Verdict: APPROVE`. Never approve on your own judgment. The brief quotes the acceptance criteria, the non-goals and any scope decision.
 - Before a fix round, a fresh verifier checks each blocker, given as quoted data, by an executable check where possible. An unsettled one goes to one judge. An agent's objection is input, not a veto.
 - Confirmed blockers go to `rebase-and-fix` in the reviewer's words with the verifier's result. So do rebases and conflicts; those are not fix rounds, but a rebase that had conflicts always needs a delta review. The re-review is a delta review on the same seat, in a fresh context.
