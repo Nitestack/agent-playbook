@@ -32,6 +32,7 @@ Fix only the blockers the orchestrator confirmed, at the root cause, each with a
 1. Before you push, confirm that no rebase is in progress and that `git -C "<worktree>" log <new_base>..HEAD` shows the PR's commits. Never pipe a command whose exit status decides whether you push; a pipe reports the last command's status.
 2. Push with a lease on the old head, never a plain force:
    `git -C "<worktree>" push --force-with-lease="refs/heads/<branch>:<old_head_sha>" origin <branch>`.
-3. Return a short handoff: the old and new base and head SHAs, each finding with `FIXED (<sha>)` or `NO-FIX (<reason>)`, the sweep hits, and which gate ran on the new head with its exit status. If the full gate is still open there, say so in the handoff and in the PR. After a rebase without a fix, add whether it had conflicts and the `git range-diff` result, so the orchestrator can check whether the verdict carries over (`publish-pr`).
+3. Read the PR body again and correct what the new head made wrong, such as the SHAs, the evidence, a described behaviour or what is still open.
+4. Return a short handoff: the old and new base and head SHAs, each finding with `FIXED (<sha>)` or `NO-FIX (<reason>)`, the sweep hits, and which gate ran on the new head with its exit status. If the full gate is still open there, say so in the handoff and in the PR. After a rebase without a fix, add whether it had conflicts and the `git range-diff` result, so the orchestrator can check whether the verdict carries over (`publish-pr`).
 
 A fix always needs a new verdict on the new head. The orchestrator counts the rounds and parks the PR if a confirmed blocker is still open after the last one (`orchestrate`).
