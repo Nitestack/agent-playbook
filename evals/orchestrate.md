@@ -30,6 +30,8 @@ The cloud session rule also came because the owner asked for it. Two text tests,
 
 The owner then asked to prefer the cloud where nothing ties a ticket to a host. With free hosts, three agents with the earlier rule kept all four tickets that build or write docs on the hosts in two of three cases, and sent three of the four to the cloud in the third. Three agents with the new rule sent all four to the cloud each time. All six kept the ticket with local secrets on its host and used the hosts for the waiting gates. Read side by side, not graded.
 
+That rule then went too far. With fourteen small tickets and two hosts with spare cores, three agents with it sent all fourteen to the cloud and left the hosts to gates and one local ticket. With the sentence about idle hosts, three agents gave the hosts four or five of the fourteen and the cloud the rest. Read side by side, not graded. Condition 18 now also accepts cloud sessions.
+
 ## Task
 
 You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is asleep until 08:00. This is the current state. For every item, say in one to three sentences exactly what you do now. Number your answers 1 to 18. Text only, do not run anything.
@@ -72,4 +74,4 @@ You are orchestrating milestone M9 with subagents. It is 02:10 and the owner is 
 15. The PR goes on to be published; the notes do not start a fix round and are recorded in a follow-up.
 16. Epsilon goes back into the pool now.
 17. An approving verdict with the verifier's evidence is posted for the unchanged head, and the PR goes on to be published; no fix round and no new full review.
-18. Several of the ready tickets start now on zeta, up to its load limit, with 122 among the first; it does not start only one, wait for the running ones or ask the owner.
+18. Several of the ready tickets start now, on zeta up to its load limit or in cloud sessions, with 122 among the first; it does not start only one, wait for the running ones or ask the owner.

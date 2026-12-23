@@ -7,7 +7,7 @@ Read this before you start work in Claude Code's cloud. Checked in December 2026
 A session is a fresh virtual machine with about 4 CPUs, 16 GB of memory and 30 GB of disk. It costs nothing extra, but uses the same plan limits as local Claude work.
 
 - **Good:** implementation with targeted tests, research, audits, docs, and reviews that need only the repository.
-- **Not here:** builds or gates that need more than the machine has, and work that needs your network, devices, local services or secrets.
+- **Not here:** builds or gates that need more than the machine has, and work that needs your network, devices, local services or secrets. Everything runs as root there, so tests that need an ordinary user fail; leave those to your gate.
 
 ## Set up once
 
@@ -17,6 +17,7 @@ The command line cannot create or edit an environment; the owner does that at cl
 - Network access is limited to package registries, GitHub and similar hosts by default. Add only the domains the build needs.
 - Put no secrets into variables or the script, since every session can read them. An API key goes into the environment's network secrets.
 - The owner picks the environment for the CLI with `/remote-env`. The `--environment` flag accepts only self-hosted ones.
+- Ask the owner to keep automatic pull requests and automatic fixes off in the claude.ai settings: a fix pushed after the review voids the verdict.
 
 A session reads the repository's own `AGENTS.md` or `CLAUDE.md` and `.claude/`. It does not get the user settings, skills, hooks or MCP servers of your machine, so the guard does not run there: apply the policy file yourself when you choose the model. Skills and connectors enabled in the claude.ai account do apply, and connectors bypass the network limit, so ask the owner to turn off those the work does not need.
 
@@ -34,7 +35,7 @@ The first command starts a session and needs a terminal; without one, wrap it: `
 Add to the brief:
 
 - any rule or skill step the session cannot see;
-- the exact branch name to push, and no other: only branch protection would stop a wrong push;
+- the exact branch name to push, and no other. The session pushes with the owner's rights, so a branch rule with an exception for admins may not stop it;
 - to push often, because unpushed work is lost when an idle machine is reclaimed;
 - to open no PR: `gh pr` and `gh issue` do not work there;
 - to end with a report file or commit message that names the head, the tests run, and what was not tested.
