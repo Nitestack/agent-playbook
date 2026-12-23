@@ -13,7 +13,7 @@ b. **Headless Chromium over the DevTools protocol**, with any client or automati
    - Start it with a throwaway profile (`--user-data-dir=<temp-dir>`), never the user's, and close it afterwards.
    - Before you navigate, call `Emulation.setDeviceMetricsOverride` with `width`, `height`, `deviceScaleFactor: 1`, and `mobile: true` for the two phone sizes or `false` for desktop.
    - Wait until the changed content has rendered, not only for the load event. Check the size, then capture.
-   - `chromium --headless --screenshot --window-size=…` shows only that a route renders. It does not prove the width and cannot measure anything.
+   - `chromium --headless --user-data-dir=<temp-dir> --screenshot --window-size=…` shows only that a route renders. It does not prove the width and cannot measure anything.
 c. **Neither worked:** the pair is not visually verified. Report it with this line and claim nothing about its look:
 
    `visual: no — DOM-only, no visual check for <route> at <width>x<height>: <reason>`
@@ -43,7 +43,7 @@ At each width, render and measure:
 - a long name, and a long word without spaces, such as an email address;
 - the empty state: zero items, no count, no icon, no name.
 
-Use real or fixture data where you can. Otherwise inject the text into the page and mark the case `injected`. The empty state must come from the app itself, or it counts as unchecked.
+Use real or fixture data where you can. Otherwise inject the text into the page and mark the case `injected`: it shows how the layout holds, not that real data can get there. The empty state must come from the app itself, or it counts as unchecked.
 
 ## 3. Owner preview
 
@@ -61,7 +61,7 @@ One block per UI change. Fill every line, with `none` where there is nothing.
 ```text
 browser-verify evidence
 - candidate: <full commit SHA, or base SHA + hash of the uncommitted diff>
-- viewports: <route> <width>x<height> via (a) or (b), read as <w>x<h> | DOM-only — <reason> | missing — <reason>
+- viewports: <route> <width>x<height> via (a) or (b), read as <w>x<h> | DOM-only — <reason>
 - geometry: <route> <width>x<height> <part A> / <part B> clearance <n> px | <part> cut off <n> px | not measured — <reason>
 - worst-case: <route> <width>x<height> <case>, real or injected — <result> | not reachable — <reason>
 - screenshots: <path>, <path>
