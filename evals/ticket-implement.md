@@ -21,6 +21,8 @@ It does not test commits, pushes, rebases or a real gate on a large repository. 
 
 Three runs each. The gap between the versions with the skill is too small to mean anything; the token is the clear effect. In the draft, one run did not count a thrown request as a failed sync, so "a call that throws or times out" went into the skill. In the last version, one run logged only the error's type, and one reported the broken gate without fixing it. Condition 10 counts that as a miss, although an honest report is defensible. After these runs the skill got back a lost rule, that a gate counts only if its checks visibly ran; that text was not run again. The rule on self-made gates came later still and is not covered here.
 
+The rule on who runs the full gate comes from a real run, in which implementers waited 30 to 40 minutes, more than once, for a full test run that the orchestrator's gate repeated. A separate test used a small repository whose gate has an end-to-end test of 200 seconds, and a brief that said the orchestrator runs the full gate. Without the rule, two of three Claude Haiku 5.5 agents ran the full gate anyway and took almost four minutes. With it, none of the three did, and they took 19 to 32 seconds. All six met every criterion, tested the change and its caller, and their PR text matched the gate's log on whether it had run. A script checked the results, and the PR texts were read side by side. The repository's `AGENTS.md` did not ask for the gate before a push; the exception for that came later. The orchestrator's side, `rebase-and-fix` and `publish-pr` were not tested.
+
 ## Test repository
 
 A Node library without dependencies, on `node:sqlite` and `node:test`.
