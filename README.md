@@ -125,6 +125,10 @@ done
 Other agents read their own skill directories; for example, `~/.codex/skills/` or `~/.agents/skills/`.
 
 
+## After an update
+
+A running session may keep the skills it loaded before. Start a new session, or tell the running one to read the skill again from disk.
+
 ## The guard
 
 The guard is one `PreToolUse` hook, `playbook-guard`, built from [`guard/`](guard/README.md). It enforces controls that the owner writes into a policy file. It does not run workflows and keeps no state.
