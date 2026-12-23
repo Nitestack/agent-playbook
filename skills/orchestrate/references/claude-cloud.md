@@ -31,7 +31,7 @@ claude --model <model> --effort <effort> --cloud "$(cat brief.md)"
 claude -p "<message>" --cloud <session-id> --output-format json
 ```
 
-The first command starts a session and needs a terminal; without one, wrap it: `script -qefc '<command>' <log>`. Note the session ID it prints in the state file. The second sends a message and returns at once, without an answer. The first time in a repository, try one small ticket before you start the rest, and check that it ran on the model you chose.
+The first command starts a session and needs a terminal (seen); without one, wrap it: `script -qefc '<command>' <log>`. Note the session ID it prints in the state file. The second sends a message and returns at once, without an answer. The first time in a repository, try one small ticket before you start the rest, and check that it ran on the model you chose.
 
 Add to the brief:
 
@@ -41,8 +41,8 @@ Add to the brief:
 - to open no PR: `gh pr` and `gh issue` do not work there;
 - to end, also when it is blocked, with a report file or commit message that names the head, the tests run, and what was not tested.
 
-You get no completion event, and a session that hangs says nothing, so watch the remote for both. Send review findings back to the session that wrote the code. The owner can watch every session at claude.ai/code.
+You get no completion event, and a session that hangs says nothing, so watch the remote for both. The owner can watch every session at claude.ai/code.
 
 ## Bring it back
 
-Commits carry the cloud machine's signature, not the owner's (seen). Where the repository wants the owner's, fetch the branch, read the diff, sign the commits again on a host that has the key, drop a `Claude-Session:` link from the messages if the history should not carry it, and open the PR from there. From then on it is a normal PR: full gate, `blind-review` on the exact head, `publish-pr`.
+Commits carry the cloud machine's signature, not the owner's (seen). Where the repository wants the owner's, fetch the branch, read the diff, sign the commits again on a host that has the key, drop a `Claude-Session:` link from the messages if the history should not carry it, and open the PR from there. From then on it is a normal PR: full gate, `blind-review` on the exact head, `publish-pr`. Confirmed blockers can go back to the session that wrote the code. After re-signing, its clone no longer matches the PR, so tell it to fetch the PR's current head and push the fix from there to a new branch.
