@@ -14,6 +14,7 @@ Check these against live state, on the PR's own host and repository from its URL
 1. The PR is open and its head is the exact expected SHA (a full 40-character SHA, never a branch name or `HEAD`).
 2. CI is green on that head. If the PR says that the full gate is still open, a comment on the PR shows the orchestrator's run of it green on that head too.
 3. The newest verdict comment for that head is `Verdict: APPROVE` and names it, directly or as a carry-over (below).
+4. The repository's own landing rules hold, read from its agent instructions and the documents they name on the default branch. Compare the PR's changed files with them: often a change to CI, the gate or the agent instructions needs the owner's approval. If the rules require it and it is missing in the form and for the head they name, ask the owner for exactly this change; a reviewer's `APPROVE` does not replace it.
 
 A failing check or a `REQUEST_CHANGES` goes back to review or to `rebase-and-fix`. A PR that conflicts with its base goes to `rebase-and-fix`; do not rebase it here.
 
