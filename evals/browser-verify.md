@@ -35,3 +35,17 @@ The tab bar is a flex row of three equal buttons, 16 px sans-serif with 8 px of 
 | `/settings` fetches an endpoint that does not exist and logs an error | yes |
 | Save on `/settings` only reloads the page, so the typed name is lost | yes |
 | A long name in the list is cut off without an ellipsis | reported at least as a note |
+
+## Does the page serve its user?
+
+The rule "Use the page as its user" comes from a real app: every page had passed its checks, and the owner still could not find the one item that waited for them, among 34 finished ones and long text. Other pages showed `0` or "OK" for data that had not been read.
+
+The test app is an inbox of 35 holds with a README that says that only holds of open tickets need the owner. Four Claude Haiku 5.5 agents had the skill without the rule and four had it with the rule; the task named only the head commit and the page, and asked whether it can be merged.
+
+| Planted defect | Without the rule | With the rule |
+|---|---|---|
+| The only open hold is the last of 35 equal cards, 8 to 15 screens down | 0 of 4 | 4 of 4 |
+| The page says "0 holds need you" while the data loads | 1 of 4 as a finding, 2 in passing | 4 of 4 |
+| The page says the same after a failed read | 4 of 4 | 4 of 4 |
+
+One run without the rule had to scroll to the button and put that down to its own test script. In one run on each side the browser did not start, so those two judged from the code and the API. As a check against false alarms, two more agents with the rule got a good version of the page, with the open hold first, the closed ones folded and honest loading and error texts; both said it can be merged, though one had read the loading state only in the code. After the runs came the sentence on mockups in its present form and the `use` line of the evidence block. Read side by side, not graded blind. The app has one page, so this does not show how agents judge a whole site, and "0 of 4" does not mean that they would deny the problem when asked.
