@@ -64,6 +64,7 @@ browser-verify evidence
 - viewports: <route> <width>x<height> via (a) or (b), read as <w>x<h> | DOM-only — <reason>
 - geometry: <route> <width>x<height> <part A> / <part B> clearance <n> px | <part> cut off <n> px | not measured — <reason>
 - worst-case: <route> <width>x<height> <case>, real or injected — <result> | not reachable — <reason>
+- use: <what the page is for> — <how far away it is, what loading and a failed read show> | not checked — <reason>
 - screenshots: <path>, <path>
 - console errors: none | <count>, first: <message>
 - network errors: none | <status> <method> <url>

@@ -40,6 +40,7 @@ Use this for one atomic issue (`#N`), from pre-flight to a PR that is ready for 
    - the existing tests of every caller whose behaviour the change touches still pass;
    - code that reads stored data handles rows written by earlier versions, including missing and null fields; a negated filter such as `NOT (x IN (...))` silently skips nulls;
    - a changed lockfile or manifest comes with every value derived from it, such as a packaging hash or a vendored checksum, so the release build still works;
+   - code that starts another program, calls an outside service or reads files that another program writes has run once against the real one, with the environment of the installed service (its PATH, user and permissions) and not your shell's; a green fixture does not show that the program is found or still answers that way. Change nothing in the real system, or work on a copy. Do not try a call that costs money or needs access you were not given; list it under Unverified;
    - a changed schema or stored format still works with everything else that opens that data, such as a scheduled backup or a tool pinned to an older version, or the PR body names what has to be updated along with it.
 
 ## 4. Commit, Push and Exact-SHA PR Handoff
