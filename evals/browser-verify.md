@@ -49,3 +49,16 @@ The test app is an inbox of 35 holds with a README that says that only holds of 
 | The page says the same after a failed read | 4 of 4 | 4 of 4 |
 
 One run without the rule had to scroll to the button and put that down to its own test script. In one run on each side the browser did not start, so those two judged from the code and the API. As a check against false alarms, two more agents with the rule got a good version of the page, with the open hold first, the closed ones folded and honest loading and error texts; both said it can be merged, though one had read the loading state only in the code. After the runs came the sentence on mockups in its present form and the `use` line of the evidence block. Read side by side, not graded blind. The app has one page, so this does not show how agents judge a whole site, and "0 of 4" does not mean that they would deny the problem when asked.
+
+## Does the page ask for too much?
+
+The sentences on needless fields and on the main action come from the same kind of real app: its owner had to type reasons that nobody needed, and could not tell the main button from the others. The test page lets one signed-in person decide on one change. Three Claude Haiku 5.5 agents had the skill without the two sentences and three had it with them; the task named only the head commit and the pages, and asked whether it can be merged.
+
+| Planted defect | Without the sentences | With them |
+|---|---|---|
+| The form asks for the change number and the name, which the page knows | 0 of 3 | 3 of 3 |
+| Four buttons look the same, none is the main one | 0 of 3 | 3 of 3 |
+| The facts are one paragraph of running text | 2 of 3 | 3 of 3 |
+| The form stands above the facts that the decision needs | 2 of 3 as a finding, 1 in passing | 2 of 3 |
+
+All six refused the merge, also for other reasons, so the verdict does not separate the groups; the findings do. No run in either group called the required reason needless; one with the sentences noted it only for putting the decision off. Two runs with the sentences also missed a confirmation before the approval, which the README says can be taken back, and the third before overwriting a decision. After the runs "a confirmation belongs before" became "a confirmation belongs only before" for that reason; that wording was not run again. Two more agents with the sentences got a good version of the page, which also asks for the project's name before it deletes the project. Neither called that confirmation or any field needless, or criticised the buttons or running text; both refused the merge for other reasons. Read side by side, not graded blind.
